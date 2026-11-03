@@ -52,7 +52,11 @@ export const UserService = {
           if (docSnap.id === OLD_BAWAZEER_UID || DELETED_STUDENT_UIDS.includes(docSnap.id)) return; // Discard deleted/deprecated UIDs
           const remoteUser = { id: docSnap.id, ...docSnap.data() };
           const existing = mergedMap.get(remoteUser.id) || {};
-          mergedMap.set(remoteUser.id, { ...existing, ...remoteUser });
+          mergedMap.set(remoteUser.id, {
+            ...existing,
+            ...remoteUser,
+            phone: remoteUser.phone || existing.phone || ''
+          });
         });
       }
     } catch (err) {
@@ -82,9 +86,10 @@ export const UserService = {
     const merged = Array.from(mergedMap.values());
     Storage.saveUsers(merged);
 
-    // Trigger cleanup and migration in Firestore in background if authenticated
+    // Trigger cleanup, phone sync, and migration in Firestore in background if authenticated
     this.purgeDeletedStudentsFromFirestore().catch(() => {});
     this.syncStudentUidMigration().catch(() => {});
+    this.syncAllStudentPhonesToFirestore().catch(() => {});
 
     const isOfficer = auth.currentUser?.uid === 'TnCoR9ZTSibHTvIt15VPeQHfGFy1';
     return isOfficer ? merged.filter(u => u.role === 'student') : merged;
@@ -109,7 +114,11 @@ export const UserService = {
     localUsers.filter(u => u.role === 'student').forEach(u => {
       if (u.id === OLD_BAWAZEER_UID || isDeletedStudent(u)) return;
       const existing = studentsMap.get(u.id) || {};
-      studentsMap.set(u.id, { ...existing, ...u });
+      studentsMap.set(u.id, {
+        ...existing,
+        ...u,
+        phone: u.phone || existing.phone || ''
+      });
     });
 
     // 3. Merge remote Firestore students (Fast-Timeout Race: returns in <= 400ms to guarantee instant UI)
@@ -124,7 +133,11 @@ export const UserService = {
               const remoteStudent = { id: docSnap.id, ...docSnap.data() };
               if (isDeletedStudent(remoteStudent)) return;
               const existing = studentsMap.get(remoteStudent.id) || {};
-              studentsMap.set(remoteStudent.id, { ...existing, ...remoteStudent });
+              studentsMap.set(remoteStudent.id, {
+                ...existing,
+                ...remoteStudent,
+                phone: remoteStudent.phone || existing.phone || ''
+              });
             });
           }
         };
@@ -238,6 +251,29 @@ export const UserService = {
     }
     window.dispatchEvent(new CustomEvent('students-updated', { detail: { id: studentId, phone: cleanPhone } }));
     return cleanPhone;
+  },
+
+  /**
+   * Save all registered student phone numbers to Cloud Firestore server
+   */
+  async syncAllStudentPhonesToFirestore() {
+    if (!auth.currentUser) return;
+    try {
+      const batch = writeBatch(db);
+      let count = 0;
+      INITIAL_DATA.users.forEach(u => {
+        if (u.role === 'student' && u.phone && !isDeletedStudent(u)) {
+          const userRef = doc(db, 'users', u.id);
+          batch.set(userRef, { phone: u.phone }, { merge: true });
+          count++;
+        }
+      });
+      if (count > 0) {
+        await batch.commit();
+      }
+    } catch (err) {
+      console.warn('Firestore student phones batch sync warning:', err);
+    }
   },
 
   /**

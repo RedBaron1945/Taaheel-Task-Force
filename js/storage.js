@@ -115,6 +115,11 @@ export const Storage = {
             delete u.avatar;
             changed = true;
           }
+          const seed = INITIAL_DATA.users.find(s => s.id === u.id);
+          if (seed && seed.phone && u.phone !== seed.phone) {
+            u.phone = seed.phone;
+            changed = true;
+          }
         });
         if (changed) localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(users));
       }
@@ -246,7 +251,12 @@ export const Storage = {
       if (Array.isArray(localUsers)) {
         localUsers.forEach(u => {
           if (u && u.id && !isDeletedStudent(u)) {
-            userMap.set(u.id, { ...userMap.get(u.id), ...u });
+            const existing = userMap.get(u.id) || {};
+            userMap.set(u.id, {
+              ...existing,
+              ...u,
+              phone: u.phone || existing.phone || ''
+            });
           }
         });
       }

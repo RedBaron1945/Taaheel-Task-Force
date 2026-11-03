@@ -59,8 +59,8 @@ service cloud.firestore {
       // الحذف: للمشرف فقط
       allow delete: if isSupervisor();
 
-      // التعديل: للمشرف، أو لصاحب الحساب في وثيقته فقط بشرط أن يبقى حقل role كما هو دون تغيير
-      allow update: if isSupervisor() || (
+      // التعديل: للمشرف أو مسؤول التحضير، أو لصاحب الحساب في وثيقته فقط بشرط أن يبقى حقل role كما هو دون تغيير
+      allow update: if isSupervisor() || isAttendanceOfficer() || (
         isAuthenticated() && 
         request.auth.uid == userId && 
         request.resource.data.role == resource.data.role

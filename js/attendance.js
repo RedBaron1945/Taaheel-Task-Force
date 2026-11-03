@@ -1243,12 +1243,13 @@ export const AttendanceView = {
 
   /**
    * Helper: Clean and format phone number for WhatsApp wa.me direct linking
+   * Handles Saudi (+966 / 05...), Yemeni (+967...), and general international formats
    */
   cleanSaudiPhone(phone) {
     if (!phone) return '';
     let clean = String(phone).replace(/[^0-9]/g, '');
-    if (clean.startsWith('00966')) clean = clean.substring(2);
-    else if (clean.startsWith('05')) clean = '966' + clean.substring(1);
+    if (clean.startsWith('00')) clean = clean.substring(2);
+    if (clean.startsWith('05') && clean.length === 10) clean = '966' + clean.substring(1);
     else if (clean.startsWith('5') && clean.length === 9) clean = '966' + clean;
     return clean;
   },
@@ -1325,8 +1326,10 @@ export const AttendanceView = {
         : 'text-[11px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md';
     }
 
-    // Prepared Message template according to user specifications
-    const rawMessage = `💔افتقدناك بلقاء اليوم\n\nتم تسجيلك كـ "غائب" بلقاء اليوم ${dateFormatted}`;
+    // Prepared Message template with explicit Unicode broken heart emoji (💔 \u{1F494}) with proper spacing
+    const brokenHeart = '\u{1F494}';
+    const rawMessage = `${brokenHeart} افتقدناك بلقاء اليوم\n\nتم تسجيلك كـ "غائب" بلقاء اليوم ${dateFormatted}`;
+    const encodedMessage = encodeURIComponent(rawMessage);
 
     const renderList = () => {
       if (absentStudents.length === 0) {
@@ -1344,13 +1347,14 @@ export const AttendanceView = {
         <div class="space-y-2">
           ${absentStudents.map((st, idx) => {
             const cleanPhone = this.cleanSaudiPhone(st.phone);
+            // Use direct api.whatsapp.com/send to bypass wa.me redirect bug that corrupts 4-byte UTF-8 emojis into ''
             const waUrl = cleanPhone 
-              ? `https://wa.me/${cleanPhone}?text=${encodeURIComponent(rawMessage)}`
-              : `https://wa.me/?text=${encodeURIComponent(rawMessage)}`;
+              ? `https://api.whatsapp.com/send?phone=${cleanPhone}&text=${encodedMessage}`
+              : `https://api.whatsapp.com/send?text=${encodedMessage}`;
 
             return `
               <div class="p-3 sm:p-3.5 rounded-2xl border border-stone-200 bg-white hover:border-stone-300 transition-all flex items-center justify-between gap-2.5 sm:gap-3 shadow-2xs">
-                <!-- Student Number, Full Name & Mahad -->
+                <!-- Student Number, Full Name & Mahad (Phone hidden from display) -->
                 <div class="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
                   <span class="w-6 h-6 sm:w-7 sm:h-7 rounded-full bg-stone-100 text-stone-600 font-mono text-xs font-bold inline-flex items-center justify-center shrink-0 border border-stone-200/70">
                     ${idx + 1}
@@ -1359,7 +1363,7 @@ export const AttendanceView = {
                     <h4 class="text-xs sm:text-sm font-bold text-slate-900 leading-snug break-words">
                       ${Utils.escapeHtml(st.name)}
                     </h4>
-                    <div class="mt-0.5 flex items-center">
+                    <div class="mt-1 flex items-center gap-1.5 flex-wrap">
                       <span class="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-stone-100 text-stone-600 border border-stone-200/80 shrink-0">
                         ${Utils.escapeHtml(st.mahadName || 'المحضن')}
                       </span>
@@ -1372,7 +1376,7 @@ export const AttendanceView = {
                    target="_blank" 
                    rel="noopener noreferrer" 
                    class="px-3 sm:px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white font-bold text-xs shadow-2xs flex items-center gap-1.5 cursor-pointer transition-all border border-emerald-700/30 shrink-0" 
-                   title="مراسلة الطالب عبر واتساب">
+                   title="مراسلة الطالب مباشرة عبر واتساب">
                   <svg class="w-4 h-4 fill-current shrink-0" viewBox="0 0 24 24"><path d="M12.04 2C6.58 2 2.13 6.45 2.13 11.91C2.13 13.66 2.59 15.36 3.45 16.86L2.05 22L7.3 20.63C8.75 21.41 10.38 21.83 12.04 21.83C17.5 21.83 21.95 17.38 21.95 11.92C21.95 9.27 20.92 6.78 19.05 4.91C17.18 3.03 14.69 2 12.04 2M12.05 3.67C14.25 3.67 16.31 4.53 17.87 6.09C19.42 7.65 20.28 9.72 20.28 11.92C20.28 16.46 16.58 20.15 12.04 20.15C10.56 20.15 9.11 19.76 7.85 19L7.55 18.83L4.43 19.65L5.26 16.61L5.06 16.29C4.24 15 3.8 13.47 3.8 11.91C3.81 7.37 7.5 3.67 12.05 3.67M9.53 7.35C9.35 7.35 9.06 7.42 8.81 7.69C8.56 7.96 7.85 8.63 7.85 9.97C7.85 11.31 8.83 12.61 8.96 12.79C9.1 12.97 10.87 15.84 13.67 16.93C15.91 17.81 16.36 17.63 16.85 17.59C17.34 17.54 18.42 16.95 18.64 16.32C18.86 15.69 18.86 15.15 18.8 15.04C18.73 14.93 18.55 14.86 18.28 14.73C18 14.59 16.67 13.93 16.42 13.84C16.18 13.75 16 13.71 15.82 13.97C15.65 14.24 15.14 14.86 14.99 15.04C14.84 15.22 14.69 15.24 14.42 15.11C14.15 14.97 13.29 14.69 12.27 13.78C11.47 13.07 10.93 12.2 10.79 11.93C10.64 11.66 10.77 11.51 10.91 11.38C11.03 11.26 11.18 11.06 11.31 10.91C11.45 10.76 11.5 10.65 11.59 10.47C11.68 10.29 11.63 10.13 11.57 10C11.5 9.87 11 8.64 10.79 8.13C10.59 7.64 10.38 7.71 10.21 7.71C10.06 7.7 9.88 7.7 9.71 7.7C9.53 7.7 9.53 7.35 9.53 7.35Z"/></svg>
                   <span>واتساب</span>
                 </a>

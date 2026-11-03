@@ -1209,7 +1209,7 @@ export const SupervisorView = {
                   </div>
                 </div>
 
-                <!-- Line 3: Compact Combined Attendance in Single Line with Chevron and Archive Action -->
+                <!-- Line 3: Compact Combined Attendance in Single Line with Chevron -->
                 <div class="flex items-center justify-between text-[11px] text-stone-600 pt-1.5 border-t border-stone-50">
                   <div class="flex items-center gap-1 tabular-nums">
                     <span>حضور <strong class="${att.presentCount > 0 ? 'text-emerald-700 font-bold' : 'text-stone-400 font-normal'}">${presText}</strong></span>
@@ -1219,11 +1219,7 @@ export const SupervisorView = {
                     <span>معتذر <strong class="${att.excusedCount > 0 ? 'text-amber-700 font-bold' : 'text-stone-400 font-normal'}">${excText}</strong></span>
                   </div>
 
-                  <div class="flex items-center gap-1.5">
-                    <button type="button" class="student-archive-btn px-2 py-0.5 rounded-md bg-amber-50 hover:bg-amber-100 text-amber-950 border border-amber-300 font-bold text-[10px] flex items-center gap-1 shadow-2xs cursor-pointer" data-student-id="${st.id}" onclick="event.stopPropagation();" title="عرض الأرشيف">
-                      <span>📋</span>
-                      <span>الأرشيف</span>
-                    </button>
+                  <div class="flex items-center">
                     <svg class="w-3.5 h-3.5 text-stone-400 rotate-180 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/></svg>
                   </div>
                 </div>
@@ -1320,16 +1316,10 @@ export const SupervisorView = {
                     </td>
                     <!-- Action -->
                     <td class="py-3 px-3 text-center whitespace-nowrap">
-                      <div class="inline-flex items-center gap-1.5">
-                        <button class="p-1.5 px-2.5 text-xs font-semibold text-blue-950 bg-blue-50/80 hover:bg-blue-100 rounded-lg transition-colors border border-blue-200 student-modal-btn cursor-pointer inline-flex items-center gap-1 shadow-2xs" data-student-id="${st.id}" title="عرض ملف وتفاصيل الطالب">
-                          <svg class="w-3.5 h-3.5 text-blue-800" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/></svg>
-                          <span class="text-[11px] font-bold">الملف</span>
-                        </button>
-                        <button class="p-1.5 px-2 text-xs font-semibold text-amber-950 bg-amber-50 hover:bg-amber-100 rounded-lg transition-colors border border-amber-300/90 student-archive-btn cursor-pointer inline-flex items-center gap-1 shadow-2xs" data-student-id="${st.id}" title="عرض الأرشيف">
-                          <span class="text-xs">📋</span>
-                          <span class="text-[11px] font-bold">الأرشيف</span>
-                        </button>
-                      </div>
+                      <button class="p-1.5 px-2.5 text-xs font-semibold text-blue-950 bg-blue-50/80 hover:bg-blue-100 rounded-lg transition-colors border border-blue-200 student-modal-btn cursor-pointer inline-flex items-center gap-1 shadow-2xs" data-student-id="${st.id}" title="عرض ملف وتفاصيل الطالب">
+                        <svg class="w-3.5 h-3.5 text-blue-800" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/></svg>
+                        <span class="text-[11px] font-bold">الملف</span>
+                      </button>
                     </td>
                   </tr>
                 `;
@@ -1390,14 +1380,6 @@ export const SupervisorView = {
     content.querySelectorAll('.student-modal-btn').forEach(btn => {
       btn.addEventListener('click', () => {
         this.openStudentDetailModal(btn.dataset.studentId);
-      });
-    });
-
-    // Hook student archive modal (سجل الإنجاز)
-    content.querySelectorAll('.student-archive-btn').forEach(btn => {
-      btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        this.openStudentArchiveModal(btn.dataset.studentId);
       });
     });
   },
@@ -3019,9 +3001,17 @@ export const SupervisorView = {
               <div data-filter="absent" class="follow-filter-card p-4 rounded-2xl border transition-all cursor-pointer select-none ${subFilter === 'absent' ? 'bg-red-50/80 border-red-600 shadow-xs ring-2 ring-red-600/10' : 'bg-stone-50/80 hover:bg-white border-stone-200 hover:border-red-300 shadow-2xs'}">
                 <div class="flex items-center justify-between">
                   <span class="text-xs font-bold ${subFilter === 'absent' ? 'text-red-950' : 'text-stone-600'}">تنبيهات الغياب المتكرر</span>
-                  <span class="text-[10px] font-bold px-2 py-0.5 rounded-md ${subFilter === 'absent' ? 'bg-red-600 text-white' : 'bg-red-100 text-red-700'}">
-                    غياب حرج
-                  </span>
+                  <div class="flex items-center gap-1.5">
+                    ${absentStudents.length > 0 ? `
+                      <button type="button" class="btn-copy-absent-report p-1 px-2 rounded-lg bg-white/90 hover:bg-white text-red-900 border border-red-200 font-bold text-[10px] flex items-center gap-1 shadow-2xs cursor-pointer active:scale-95" title="نسخ تقرير الغياب" onclick="event.stopPropagation();">
+                        <svg class="w-3 h-3 text-red-700" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 5H6a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2v-1M8 5a2 2 0 002 2h2a2 2 0 002-2M8 5a2 2 0 012-2h2a2 2 0 012 2m0 0h2a2 2 0 012 2v3m2 4H10m0 0l3-3m-3 3l3 3"/></svg>
+                        <span>نسخ</span>
+                      </button>
+                    ` : ''}
+                    <span class="text-[10px] font-bold px-2 py-0.5 rounded-md ${subFilter === 'absent' ? 'bg-red-600 text-white' : 'bg-red-100 text-red-700'}">
+                      غياب حرج
+                    </span>
+                  </div>
                 </div>
                 <div class="text-2xl font-black ${absentStudents.length > 0 ? 'text-red-600' : 'text-slate-900'} tabular-nums mt-2">${absentStudents.length}</div>
                 <div class="text-[11px] text-stone-500 mt-0.5">${absentStudents.length > 0 ? `طالب تجاوزوا المعدل المقبول للغياب` : `لا توجد حالات غياب حرجة حالياً`}</div>
@@ -3057,12 +3047,19 @@ export const SupervisorView = {
               <!-- Category 1: غياب حرج (N) -->
               ${(subFilter === 'all' || subFilter === 'absent') ? `
                 <div class="space-y-3">
-                  <div class="flex items-center justify-between pb-2 border-b border-stone-200">
+                  <div class="flex items-center justify-between pb-2 border-b border-stone-200 gap-2 flex-wrap">
                     <div class="flex items-center gap-2">
                       <span class="w-2.5 h-2.5 rounded-full bg-red-600"></span>
                       <h4 class="text-sm font-bold text-slate-900">غياب حرج (${absentStudents.length})</h4>
+                      <span class="text-xs text-stone-400 hidden sm:inline">· تجاوزوا معدل الغياب المقبول</span>
                     </div>
-                    <span class="text-xs text-stone-400 hidden sm:inline">تجاوزوا معدل الغياب المقبول</span>
+
+                    ${absentStudents.length > 0 ? `
+                      <button type="button" class="btn-copy-absent-report px-3 py-1.5 rounded-xl bg-red-50 hover:bg-red-100 text-red-900 border border-red-200 hover:border-red-300 font-bold text-xs flex items-center gap-1.5 transition-all shadow-2xs cursor-pointer active:scale-95" title="نسخ تقرير حالات الغياب المتكرر">
+                        <svg class="w-3.5 h-3.5 text-red-700 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 5H6a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2v-1M8 5a2 2 0 002 2h2a2 2 0 002-2M8 5a2 2 0 012-2h2a2 2 0 012 2m0 0h2a2 2 0 012 2v3m2 4H10m0 0l3-3m-3 3l3 3"/></svg>
+                        <span>نسخ تقرير الغياب</span>
+                      </button>
+                    ` : ''}
                   </div>
                   ${absentStudents.length === 0 ? `
                     <div class="text-center py-6 px-4 bg-stone-50 rounded-xl border border-stone-200 text-xs text-stone-500">
@@ -3124,6 +3121,66 @@ export const SupervisorView = {
         this.openStudentDetailModal(row.dataset.studentId);
       });
     });
+
+    // Hook copy absence report buttons
+    content.querySelectorAll('.btn-copy-absent-report').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.copyAbsenceReport(absentStudents);
+      });
+    });
+  },
+
+  /**
+   * Copy Official Absence Report to Clipboard
+   */
+  async copyAbsenceReport(absentStudents) {
+    if (!absentStudents || absentStudents.length === 0) {
+      Utils.showToast('لا توجد حالات غياب حرجة لنسخ تقريرها حالياً ✓', 'info');
+      return;
+    }
+
+    const today = new Date();
+    const dateFormatted = today.toLocaleDateString('ar-SA', {
+      weekday: 'long',
+      year: 'numeric',
+      month: 'long',
+      day: 'numeric'
+    });
+
+    const totalSessions = this.cachedCohortAttendanceMetrics?.cohortTotalSessions || 0;
+    const header = `🚨 تقرير تنبيهات الغياب المتكرر (غياب حرج)\nمرحلة التأهيل — الدفعة 48\nالتاريخ: ${dateFormatted}\nإجمالي الحالات: ${absentStudents.length} ${absentStudents.length === 1 ? 'طالب' : 'طلاب'}\n----------------------------------------`;
+
+    const studentsLines = absentStudents.map((item, idx) => {
+      const st = item.student || {};
+      const att = item.attendance || {};
+      const s = item.stats || {};
+      const evalRes = item.evalRes || {};
+      const sessions = evalRes.totalRecordedSessions || totalSessions;
+      
+      const name = (st.name || `طالب ${idx + 1}`).trim();
+      const mahad = st.mahadName ? ` (${st.mahadName})` : '';
+      const absText = sessions > 0 ? `غائب ${att.absentCount || 0} من ${sessions} لقاءات` : `الغياب: ${att.absentCount || 0}`;
+      
+      const extraDetails = [];
+      if (att.presentCount > 0) extraDetails.push(`حضور: ${att.presentCount}`);
+      if (att.excusedCount > 0) extraDetails.push(`اعتذار: ${att.excusedCount}`);
+      const detailsStr = extraDetails.length > 0 ? ` [${extraDetails.join(' · ')}]` : '';
+      
+      const progText = s.overallPercentage > 0 ? `إنجاز التكاليف: ${s.overallPercentage}%` : 'لم ينجز شيئاً من التكاليف';
+
+      return `${idx + 1}. ${name}${mahad}\n   • ${absText}${detailsStr}\n   • ${progText}`;
+    }).join('\n\n');
+
+    const footer = `----------------------------------------\nتم الاستخراج آلياً من منصة «مرحلة التأهيل»`;
+    const fullReport = `${header}\n\n${studentsLines}\n\n${footer}`;
+
+    const ok = await Utils.copyToClipboard(fullReport);
+    if (ok) {
+      Utils.showToast(`✓ تم نسخ تقرير الغياب (${absentStudents.length} طالب) إلى الحافظة بنجاح`, 'success');
+    } else {
+      Utils.showToast('تم نسخ التقرير', 'info');
+    }
   },
 
   /**
@@ -3635,10 +3692,6 @@ export const SupervisorView = {
             </div>
           </div>
           <div class="flex items-center gap-3 shrink-0">
-            <button type="button" id="modal-student-archive-btn" class="min-h-[38px] px-3 py-1.5 text-xs font-bold text-amber-950 bg-amber-50 hover:bg-amber-100 border border-amber-300 rounded-xl transition-all shadow-2xs flex items-center gap-1.5 cursor-pointer active:scale-95" title="عرض الأرشيف الكامل للطالب">
-              <span>📋</span>
-              <span>الأرشيف</span>
-            </button>
             <div class="text-left">
               <div class="text-[11px] font-medium text-slate-500">إجمالي النقاط</div>
               <div class="text-lg sm:text-xl font-bold font-mono text-emerald-800 tabular-nums">${stats.totalEarnedPoints} / ${stats.totalMaxPoints}</div>
@@ -3784,15 +3837,6 @@ export const SupervisorView = {
       });
     });
 
-    // Hook student archive button in modal header
-    const archiveBtn = modalContent.querySelector('#modal-student-archive-btn');
-    if (archiveBtn) {
-      archiveBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        this.openStudentArchiveModal(studentId);
-      });
-    }
-
     modal.classList.remove('hidden');
     modal.classList.add('active');
     modal.style.removeProperty('display');
@@ -3814,563 +3858,6 @@ export const SupervisorView = {
         closeModal();
       }
     };
-  },
-
-  /**
-   * Open Student Achievement Archive Modal (سجل الإنجاز وأرشيف التكاليف الشامل)
-   * Displays all assignments since the beginning with start and end dates (even if expired)
-   * Displays title + exact status: منجز / جزئي / غير منجز
-   * Allows historical reference, search, filter, and printable report
-   */
-  async openStudentArchiveModal(studentId) {
-    if (typeof window !== 'undefined') {
-      window.openStudentArchiveModal = (sId) => this.openStudentArchiveModal(sId);
-    }
-
-    const modal = document.getElementById('student-archive-modal');
-    const content = document.getElementById('student-archive-content');
-    const titleEl = document.getElementById('student-archive-title');
-    const closeBtn = document.getElementById('student-archive-close');
-    const printBtn = document.getElementById('student-archive-print-btn');
-    if (!modal || !content) return;
-
-    // (1) الرأس: العنوان فقط (بدون شارات مكررة)
-    if (titleEl) {
-      titleEl.textContent = 'الأرشيف';
-    }
-
-    // Show clean loading state
-    content.innerHTML = `
-      <div class="py-14 text-center text-slate-500 space-y-2.5">
-        <div class="w-8 h-8 mx-auto border-3 border-amber-500 border-t-transparent rounded-full animate-spin"></div>
-        <p class="text-xs font-bold text-slate-700">جارٍ تحميل الأرشيف...</p>
-      </div>
-    `;
-
-    modal.classList.remove('hidden');
-    modal.classList.add('active');
-    modal.style.removeProperty('display');
-    modal.style.display = 'flex';
-
-    const closeModal = () => {
-      modal.classList.add('hidden');
-      modal.classList.remove('active');
-      modal.style.display = 'none';
-    };
-
-    if (closeBtn) closeBtn.onclick = closeModal;
-    modal.onclick = (e) => {
-      if (e.target === modal) closeModal();
-    };
-
-    // Fetch student & assignments data
-    const student = await UserService.getUserById(studentId);
-    if (!student) {
-      content.innerHTML = `<div class="p-6 text-center text-red-600 text-xs font-bold">تعذر العثور على بيانات الطالب.</div>`;
-      return;
-    }
-
-    const allAssignments = await AssignmentService.getAllAssignments();
-    const allProgress = await ProgressService.getAllProgress();
-    const studentProgress = allProgress[studentId] || {};
-
-    // Map each assignment
-    const archiveRecords = allAssignments.map((asg, index) => {
-      const subtasks = asg.subtasks || [];
-      const totalSubtasks = subtasks.length;
-      const completedSubtaskIds = studentProgress[asg.id] || [];
-      const completedCount = completedSubtaskIds.length;
-      const isExpired = AssignmentService.isExpired(asg);
-
-      let earnedPoints = 0;
-      subtasks.forEach(st => {
-        if (completedSubtaskIds.includes(st.id)) {
-          earnedPoints += Number(st.points) || 0;
-        }
-      });
-      const totalPoints = Number(asg.points) || subtasks.reduce((sum, s) => sum + (Number(s.points) || 0), 0);
-      const percentage = totalPoints > 0 
-        ? Math.round((earnedPoints / totalPoints) * 100) 
-        : (totalSubtasks > 0 ? Math.round((completedCount / totalSubtasks) * 100) : 0);
-
-      let statusKey = 'not_completed';
-      let statusLabel = 'غير منجز';
-
-      if (totalSubtasks > 0 && completedCount === totalSubtasks) {
-        statusKey = 'completed';
-        statusLabel = 'منجز';
-      } else if (completedCount > 0) {
-        statusKey = 'partial';
-        statusLabel = 'جزئي';
-      }
-
-      // (4) الفترة: e.g. "26 سبتمبر – 26 أكتوبر"
-      let periodText = '';
-      if (asg.startDate && asg.endDate) {
-        periodText = `${Utils.formatShortDate(asg.startDate)} – ${Utils.formatShortDate(asg.endDate)}`;
-      } else if (asg.endDate) {
-        periodText = `حتى ${Utils.formatShortDate(asg.endDate)}`;
-      } else {
-        periodText = 'غير محدد';
-      }
-
-      return {
-        assignment: asg,
-        index: index + 1,
-        totalSubtasks,
-        completedCount,
-        completedSubtaskIds,
-        earnedPoints,
-        totalPoints,
-        percentage,
-        isExpired,
-        statusKey,
-        statusLabel,
-        periodText
-      };
-    });
-
-    const totalCount = archiveRecords.length;
-    const completedCount = archiveRecords.filter(r => r.statusKey === 'completed').length;
-    const partialCount = archiveRecords.filter(r => r.statusKey === 'partial').length;
-    const notCompletedCount = archiveRecords.filter(r => r.statusKey === 'not_completed').length;
-    const totalEarnedPoints = archiveRecords.reduce((sum, r) => sum + r.earnedPoints, 0);
-    const totalMaxPoints = archiveRecords.reduce((sum, r) => sum + r.totalPoints, 0) || 100;
-    const overallPct = totalMaxPoints > 0 ? Math.round((totalEarnedPoints / totalMaxPoints) * 100) : 0;
-
-    // (2) لا تعرض «جزئي» أو «غير منجز» إلا عند وجود قيمة
-    const breakdownParts = [];
-    if (partialCount > 0) {
-      breakdownParts.push(`${partialCount} جزئي`);
-    }
-    if (notCompletedCount > 0) {
-      breakdownParts.push(`${notCompletedCount} غير منجز`);
-    }
-    const breakdownText = breakdownParts.length > 0 ? breakdownParts.join(' · ') : '';
-
-    let activeFilter = 'all'; // 'all' | 'completed' | 'partial' | 'not_completed'
-    let searchQuery = '';
-
-    const renderArchiveList = () => {
-      const filtered = archiveRecords.filter(r => {
-        if (searchQuery && totalCount > 10) {
-          const q = searchQuery.toLowerCase().trim();
-          const titleMatch = (r.assignment.title || '').toLowerCase().includes(q);
-          const descMatch = (r.assignment.description || '').toLowerCase().includes(q);
-          if (!titleMatch && !descMatch) return false;
-        }
-
-        if (activeFilter === 'completed') return r.statusKey === 'completed';
-        if (activeFilter === 'partial') return r.statusKey === 'partial';
-        if (activeFilter === 'not_completed') return r.statusKey === 'not_completed';
-        return true;
-      });
-
-      const listContainer = content.querySelector('#archive-records-list');
-      if (!listContainer) return;
-
-      if (filtered.length === 0) {
-        listContainer.innerHTML = `
-          <div class="py-8 px-4 text-center bg-stone-50 rounded-2xl border border-stone-200 text-stone-500 text-xs">
-            لا توجد تكاليف تطابق هذا التحديد
-          </div>
-        `;
-        return;
-      }
-
-      listContainer.innerHTML = filtered.map(r => {
-        const asg = r.assignment;
-        const subtasks = asg.subtasks || [];
-        const hasMultipleSteps = subtasks.length > 1;
-
-        // (5) أظهر شارة «سارٍ حالياً» فقط للتكليف غير المكتمل
-        const showActiveBadge = !r.isExpired && r.statusKey !== 'completed';
-
-        // (6) إطار البطاقة رمادي فاتح، والأخضر لـ✓ والنقاط فقط
-        const pointsBadge = r.statusKey === 'completed'
-          ? `<span class="font-mono text-xs font-bold text-emerald-700">${r.earnedPoints} ن</span>`
-          : `<span class="font-mono text-xs font-bold text-slate-700">${r.earnedPoints} / ${r.totalPoints} ن</span>`;
-
-        let statusBadgeHtml = '';
-        if (r.statusKey === 'completed') {
-          statusBadgeHtml = `
-            <span class="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-800 bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-200">
-              <span class="text-emerald-600 font-extrabold">✓</span>
-              <span>منجز</span>
-            </span>
-          `;
-        } else if (r.statusKey === 'partial') {
-          statusBadgeHtml = `
-            <span class="inline-flex items-center text-[11px] font-bold text-amber-800 bg-amber-50 px-2 py-0.5 rounded-md border border-amber-200">
-              جزئي (${r.percentage}%)
-            </span>
-          `;
-        } else {
-          statusBadgeHtml = `
-            <span class="inline-flex items-center text-[11px] font-bold text-stone-500 bg-stone-100 px-2 py-0.5 rounded-md border border-stone-200">
-              غير منجز
-            </span>
-          `;
-        }
-
-        return `
-          <!-- (4) بطاقة التكليف سطران: إطار رمادي فاتح، الأخضر لـ✓ والنقاط فقط -->
-          <div class="archive-card rounded-2xl border border-stone-200 bg-white p-3.5 shadow-2xs hover:border-stone-300 transition-all ${hasMultipleSteps ? 'cursor-pointer select-none group' : ''}" data-target="archive-steps-${r.index}">
-            <!-- السطر الأول: رقم + اسم + النقاط + الحالة -->
-            <div class="flex items-center justify-between gap-2.5">
-              <div class="flex items-center gap-2 min-w-0 flex-1">
-                <span class="text-xs font-bold text-stone-400 font-mono shrink-0">${r.index}.</span>
-                <h4 class="text-xs sm:text-sm font-bold text-slate-900 truncate">
-                  ${Utils.escapeHtml(asg.title)}
-                </h4>
-              </div>
-
-              <div class="flex items-center gap-2 shrink-0">
-                ${pointsBadge}
-                ${statusBadgeHtml}
-              </div>
-            </div>
-
-            <!-- السطر الثاني: الفترة «26 سبتمبر – 26 أكتوبر» + شارة سارٍ حالياً فقط لغير المكتمل -->
-            <div class="flex items-center justify-between gap-2 pt-1 text-[11px] text-stone-500">
-              <div class="flex items-center gap-2 flex-wrap">
-                <span class="font-mono text-stone-600">${r.periodText}</span>
-                ${showActiveBadge ? `
-                  <span class="inline-flex items-center text-[10px] font-bold text-blue-900 bg-blue-50 px-1.5 py-0.2 rounded border border-blue-200">
-                    سارٍ حالياً
-                  </span>
-                ` : ''}
-              </div>
-
-              ${hasMultipleSteps ? `
-                <div class="text-[10px] text-stone-400 group-hover:text-blue-900 flex items-center gap-1 transition-colors">
-                  <span>${r.completedCount} من ${r.totalSubtasks} خطوات</span>
-                  <svg class="step-chevron w-3 h-3 transition-transform" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
-                </div>
-              ` : ''}
-            </div>
-
-            <!-- تفاصيل الخطوات تُعرض فقط إن زادت عن واحدة وتُفتح بالضغط -->
-            ${hasMultipleSteps ? `
-              <div id="archive-steps-${r.index}" class="hidden mt-2.5 pt-2 border-t border-stone-100 space-y-1">
-                ${subtasks.map((st, sIdx) => {
-                  const isDone = r.completedSubtaskIds.includes(st.id);
-                  return `
-                    <div class="flex items-center justify-between text-xs py-1 px-2 rounded-lg ${isDone ? 'bg-emerald-50/60 text-emerald-950 font-medium' : 'bg-stone-50/60 text-stone-500'}">
-                      <div class="flex items-center gap-1.5 min-w-0 flex-1">
-                        <span class="${isDone ? 'text-emerald-700 font-bold' : 'text-stone-300'} shrink-0">${isDone ? '✓' : '○'}</span>
-                        <span class="text-[11px] truncate">${sIdx + 1}. ${Utils.escapeHtml(st.title)}</span>
-                      </div>
-                      <span class="font-mono text-[10px] shrink-0 mr-2 ${isDone ? 'text-emerald-700 font-bold' : 'text-stone-400'}">${st.points} ن</span>
-                    </div>
-                  `;
-                }).join('')}
-              </div>
-            ` : ''}
-          </div>
-        `;
-      }).join('');
-
-      // Wire card click for expanding steps (if hasMultipleSteps)
-      listContainer.querySelectorAll('.archive-card[data-target]').forEach(card => {
-        card.addEventListener('click', () => {
-          const targetId = card.dataset.target;
-          const stepsEl = card.querySelector(`#${targetId}`);
-          const chevron = card.querySelector('.step-chevron');
-          if (stepsEl) {
-            const isHidden = stepsEl.classList.contains('hidden');
-            if (isHidden) {
-              stepsEl.classList.remove('hidden');
-              chevron?.classList.add('rotate-180');
-            } else {
-              stepsEl.classList.add('hidden');
-              chevron?.classList.remove('rotate-180');
-            }
-          }
-        });
-      });
-    };
-
-    // (2) أبقِ البطاقة الكحلية واحذف بطاقات الملخص الأربع
-    // وأضف تحت النقاط سطراً «أنجز N من M تكاليف»، ولا تعرض «جزئي» أو «غير منجز» إلا عند وجود قيمة
-    content.innerHTML = `
-      <div class="space-y-3">
-        <!-- البطاقة الكحلية -->
-        <div class="p-4 sm:p-5 rounded-2xl bg-gradient-to-l from-slate-950 via-slate-900 to-blue-950 text-white shadow-md border border-amber-400/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div class="space-y-1 flex-1 min-w-0">
-            <div class="flex items-center gap-2 flex-wrap">
-              <h3 class="text-base sm:text-lg font-black text-white">${Utils.escapeHtml(student.name)}</h3>
-              ${this.getMahadBadgeHtml(student.mahadId, student.mahadName)}
-            </div>
-            ${breakdownText ? `
-              <div class="text-xs text-amber-200/90 font-medium">
-                ${breakdownText}
-              </div>
-            ` : ''}
-          </div>
-
-          <div class="flex flex-col items-start sm:items-end gap-1 shrink-0">
-            <div class="flex items-center gap-3 bg-white/10 px-3.5 py-2 rounded-xl border border-amber-400/30 backdrop-blur-xs">
-              <div class="text-right">
-                <div class="text-[10px] text-amber-200 font-medium">إجمالي النقاط</div>
-                <div class="text-lg sm:text-xl font-black text-amber-300 font-mono tabular-nums">${totalEarnedPoints} / ${totalMaxPoints}</div>
-              </div>
-              <div class="w-px h-6 bg-amber-400/30"></div>
-              <div class="text-right">
-                <div class="text-[10px] text-amber-200 font-medium">نسبة الإنجاز</div>
-                <div class="text-lg sm:text-xl font-black text-white font-mono tabular-nums">${overallPct}%</div>
-              </div>
-            </div>
-            <!-- سطر أنجز N من M تكاليف تحت النقاط -->
-            <div class="text-xs font-bold text-amber-300/95 tabular-nums">
-              أنجز ${completedCount} من ${totalCount} تكاليف
-            </div>
-          </div>
-        </div>
-
-        <!-- (3) الفلاتر صف واحد + الفلتر ذو العدد صفر معطل رمادي + البحث يظهر فقط عند أكثر من 10 تكاليف -->
-        <div id="archive-filter-row" class="flex items-center justify-between gap-2 overflow-x-auto py-0.5">
-          <!-- Filter Buttons (صف واحد) -->
-          <div class="flex items-center gap-1.5 flex-nowrap shrink-0" id="archive-filter-buttons">
-            <button type="button" data-filter="all" class="btn-archive-filter px-3 py-1.5 text-xs font-bold rounded-xl transition-all cursor-pointer bg-blue-900 text-white shadow-2xs whitespace-nowrap">
-              الكل (${totalCount})
-            </button>
-
-            <button type="button" data-filter="completed" ${completedCount === 0 ? 'disabled' : ''} class="btn-archive-filter px-3 py-1.5 text-xs rounded-xl transition-all whitespace-nowrap ${
-              completedCount === 0 
-                ? 'text-stone-400 bg-stone-100 border border-stone-200 opacity-50 cursor-not-allowed pointer-events-none' 
-                : 'text-slate-700 bg-white hover:text-slate-950 border border-stone-200 font-bold hover:bg-stone-50 cursor-pointer'
-            }">
-              منجز (${completedCount})
-            </button>
-
-            <button type="button" data-filter="partial" ${partialCount === 0 ? 'disabled' : ''} class="btn-archive-filter px-3 py-1.5 text-xs rounded-xl transition-all whitespace-nowrap ${
-              partialCount === 0 
-                ? 'text-stone-400 bg-stone-100 border border-stone-200 opacity-50 cursor-not-allowed pointer-events-none' 
-                : 'text-slate-700 bg-white hover:text-slate-950 border border-stone-200 font-bold hover:bg-stone-50 cursor-pointer'
-            }">
-              جزئي (${partialCount})
-            </button>
-
-            <button type="button" data-filter="not_completed" ${notCompletedCount === 0 ? 'disabled' : ''} class="btn-archive-filter px-3 py-1.5 text-xs rounded-xl transition-all whitespace-nowrap ${
-              notCompletedCount === 0 
-                ? 'text-stone-400 bg-stone-100 border border-stone-200 opacity-50 cursor-not-allowed pointer-events-none' 
-                : 'text-slate-700 bg-white hover:text-slate-950 border border-stone-200 font-bold hover:bg-stone-50 cursor-pointer'
-            }">
-              غير منجز (${notCompletedCount})
-            </button>
-          </div>
-
-          <!-- (3) البحث يظهر فقط عند أكثر من 10 تكاليف -->
-          ${totalCount > 10 ? `
-            <div id="archive-search-container" class="relative w-40 sm:w-48 shrink-0">
-              <input type="text" id="archive-search-input" placeholder="بحث في التكاليف..." class="w-full text-xs p-1.5 pr-7 rounded-xl bg-white border border-stone-200 focus:outline-hidden focus:ring-2 focus:ring-blue-900 shadow-2xs">
-              <svg class="w-3.5 h-3.5 text-stone-400 absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
-            </div>
-          ` : ''}
-        </div>
-
-        <!-- Assignments List Container (7: أزل overflow الداخلي) -->
-        <div id="archive-records-list" class="space-y-2">
-          <!-- Populated by renderArchiveList -->
-        </div>
-      </div>
-    `;
-
-    // Hook filter buttons
-    content.querySelectorAll('.btn-archive-filter:not([disabled])').forEach(btn => {
-      btn.addEventListener('click', () => {
-        content.querySelectorAll('.btn-archive-filter:not([disabled])').forEach(b => {
-          b.className = 'btn-archive-filter px-3 py-1.5 text-xs rounded-xl transition-all whitespace-nowrap text-slate-700 bg-white hover:text-slate-950 border border-stone-200 font-bold hover:bg-stone-50 cursor-pointer';
-        });
-        btn.className = 'btn-archive-filter px-3 py-1.5 text-xs font-bold rounded-xl transition-all whitespace-nowrap bg-blue-900 text-white shadow-2xs cursor-pointer';
-        activeFilter = btn.dataset.filter;
-        renderArchiveList();
-      });
-    });
-
-    // Hook search input (if rendered)
-    const searchInp = content.querySelector('#archive-search-input');
-    if (searchInp) {
-      searchInp.addEventListener('input', (e) => {
-        searchQuery = e.target.value;
-        renderArchiveList();
-      });
-    }
-
-    renderArchiveList();
-
-    // Hook print button
-    if (printBtn) {
-      printBtn.onclick = () => {
-        this.printStudentArchive(student, archiveRecords, {
-          totalEarnedPoints,
-          totalMaxPoints,
-          overallPct,
-          completedCount,
-          partialCount,
-          notCompletedCount
-        });
-      };
-    }
-  },
-
-  /**
-   * Print Official Student Achievement Archive Document
-   */
-  printStudentArchive(student, archiveRecords, summary) {
-    const customLogo = Storage.getCustomLogo();
-    const today = new Date();
-    const dateFormatted = today.toLocaleDateString('ar-SA', {
-      year: 'numeric',
-      month: 'long',
-      day: 'numeric'
-    });
-
-    let logoHtml = '';
-    if (customLogo) {
-      logoHtml = `<img src="${customLogo}" alt="شعار مرحلة التأهيل" style="max-height: 56px; max-width: 140px; object-fit: contain;" />`;
-    } else {
-      logoHtml = `
-        <div style="font-weight: 900; font-size: 16px; color: #1e3a8a;">
-          مرحلة التأهيل <span style="color: #c4973b;">✦</span>
-        </div>
-      `;
-    }
-
-    const printHtml = `
-      <div style="direction: rtl; font-family: 'Cairo', 'Amiri', system-ui, sans-serif; color: #0f172a; line-height: 1.5; padding: 15px;">
-        <!-- Header -->
-        <div style="border-bottom: 2px solid #1e3a8a; padding-bottom: 12px; margin-bottom: 16px; display: flex; align-items: center; justify-content: space-between;">
-          <div>
-            <div style="font-size: 15px; font-weight: 900; color: #1e3a8a;">مشروع مرحلة التأهيل - الدفعة 48</div>
-            <div style="font-size: 12px; font-weight: bold; color: #64748b; margin-top: 2px;">أرشيف التكاليف للطالب</div>
-          </div>
-          <div>${logoHtml}</div>
-          <div style="text-align: left; font-size: 11px; color: #64748b;">
-            <div>التاريخ: <strong style="color: #0f172a;">${dateFormatted}</strong></div>
-            <div>الحالة: <strong style="color: #1e3a8a;">كشف معتمد</strong></div>
-          </div>
-        </div>
-
-        <!-- Student Info Box -->
-        <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 10px; padding: 12px 16px; margin-bottom: 16px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
-          <div>
-            <div style="font-size: 11px; color: #64748b;">اسم الطالب:</div>
-            <div style="font-size: 15px; font-weight: 900; color: #0f172a;">${Utils.escapeHtml(student.name)}</div>
-          </div>
-          <div>
-            <div style="font-size: 11px; color: #64748b;">المحضن:</div>
-            <div style="font-size: 13px; font-weight: bold; color: #1e3a8a;">${Utils.escapeHtml(student.mahadName || '—')}</div>
-          </div>
-          <div>
-            <div style="font-size: 11px; color: #64748b;">النقاط الإجمالية:</div>
-            <div style="font-size: 14px; font-weight: 900; color: #047857;">${summary.totalEarnedPoints} / ${summary.totalMaxPoints} نقطة (${summary.overallPct}%)</div>
-          </div>
-          <div>
-            <div style="font-size: 11px; color: #64748b;">ملخص الحالات:</div>
-            <div style="font-size: 12px; font-weight: bold;">
-              <span style="color: #047857;">${summary.completedCount} منجز</span> · 
-              <span style="color: #b45309;">${summary.partialCount} جزئي</span> · 
-              <span style="color: #be123c;">${summary.notCompletedCount} غير منجز</span>
-            </div>
-          </div>
-        </div>
-
-        <!-- Table of All Assignments -->
-        <table style="width: 100%; border-collapse: collapse; font-size: 12px; text-align: right; margin-bottom: 20px;">
-          <thead>
-            <tr style="background: #f1f5f9; border-bottom: 2px solid #cbd5e1; color: #334155;">
-              <th style="padding: 8px 10px; width: 35px;">#</th>
-              <th style="padding: 8px 10px;">اسم التكليف</th>
-              <th style="padding: 8px 10px; width: 180px;">الفترة المحددة</th>
-              <th style="padding: 8px 10px; text-align: center; width: 110px;">حالة الإنجاز</th>
-              <th style="padding: 8px 10px; text-align: center; width: 110px;">الخطوات والنقاط</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${archiveRecords.map((r, idx) => {
-              let statusBg = '#f1f5f9';
-              let statusColor = '#475569';
-              if (r.statusKey === 'completed') {
-                statusBg = '#dcfce7';
-                statusColor = '#166534';
-              } else if (r.statusKey === 'partial') {
-                statusBg = '#fef3c7';
-                statusColor = '#92400e';
-              } else {
-                statusBg = '#fee2e2';
-                statusColor = '#991b1b';
-              }
-
-              return `
-                <tr style="border-bottom: 1px solid #e2e8f0;">
-                  <td style="padding: 8px 10px; font-weight: bold; color: #64748b;">${idx + 1}</td>
-                  <td style="padding: 8px 10px; font-weight: bold; color: #0f172a;">
-                    ${Utils.escapeHtml(r.assignment.title)}
-                  </td>
-                  <td style="padding: 8px 10px; color: #475569; font-size: 11px;">
-                    ${r.startDateFormatted} ← ${r.endDateFormatted}
-                    ${r.isExpired ? '<br><span style="color: #94a3b8; font-size: 10px;">(منتهي الصلاحية)</span>' : (!r.isExpired && r.statusKey !== 'completed' ? '<br><span style="color: #2563eb; font-size: 10px;">(سارٍ حالياً)</span>' : '')}
-                  </td>
-                  <td style="padding: 8px 10px; text-align: center;">
-                    <span style="display: inline-block; padding: 2px 8px; border-radius: 6px; font-size: 11px; font-weight: bold; background: ${statusBg}; color: ${statusColor};">
-                      ${r.statusLabel} ${r.statusKey === 'partial' ? `(${r.percentage}%)` : ''}
-                    </span>
-                  </td>
-                  <td style="padding: 8px 10px; text-align: center; font-size: 11px; font-family: monospace;">
-                    <strong>${r.earnedPoints}</strong> / ${r.totalPoints} ن
-                    <br><span style="color: #64748b; font-size: 10px;">(${r.completedCount} من ${r.totalSubtasks})</span>
-                  </td>
-                </tr>
-              `;
-            }).join('')}
-          </tbody>
-        </table>
-
-        <!-- Signatures / Footer -->
-        <div style="margin-top: 30px; padding-top: 15px; border-top: 1px dashed #cbd5e1; display: flex; justify-content: space-between; align-items: flex-end; font-size: 11px; color: #64748b;">
-          <div>
-            <div>الجهة المشرفة: <strong>إدارة مرحلة التأهيل</strong></div>
-            <div>نظام المتابعة والأرشفة الإلكتروني</div>
-          </div>
-          <div style="text-align: center;">
-            <div style="margin-bottom: 25px;">ختم / اعتماد المشرف</div>
-            <div>...................................</div>
-          </div>
-        </div>
-      </div>
-    `;
-
-    // Render to leaderboard-pdf-paper and print
-    const modal = document.getElementById('leaderboard-pdf-modal');
-    const paper = document.getElementById('leaderboard-pdf-paper');
-    const titleEl = document.getElementById('pdf-preview-title');
-    const subtitleEl = document.getElementById('pdf-preview-subtitle');
-
-    if (modal && paper) {
-      if (titleEl) titleEl.textContent = `معاينة أرشيف الطالب: ${student.name}`;
-      if (subtitleEl) subtitleEl.textContent = 'أرشيف التكاليف الشامل مع التواريخ والحالات';
-      paper.innerHTML = printHtml;
-      modal.classList.remove('hidden');
-      modal.style.display = 'flex';
-
-      const origTitle = document.title;
-      document.title = `أرشيف_${student.name.replace(/\s+/g, '_')}_مرحلة_التأهيل`;
-      Utils.showToast('جاري فتح نافذة الطباعة لأرشيف الطالب...', 'info');
-
-      setTimeout(() => {
-        try {
-          window.print();
-        } catch (err) {
-          console.error('Print error:', err);
-        } finally {
-          setTimeout(() => {
-            document.title = origTitle;
-          }, 1500);
-        }
-      }, 300);
-    }
   },
 
   /**
