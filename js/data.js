@@ -33,6 +33,15 @@ export const INITIAL_DATA = {
       role: 'attendance',
       createdAt: '2026-09-01T08:00:00Z'
     },
+    // 3. مشرفو المحاضن
+    {
+      id: 'OMMQ3zkyVFMVkNxf86pdJS7SHnL2',
+      name: 'مشرفو المحاضن',
+      email: 'mahad.supervisors@taaheeltaskforce.com',
+      role: 'mahad_supervisor',
+      aliases: ['ommq3zkyvfmvknxf86pdjs7shnl2', 'mahad_supervisor', 'mahad.supervisors'],
+      createdAt: '2026-09-01T08:00:00Z'
+    },
 
     // ----------------------------------------------------
     // حسابات الطلاب (54 طالباً) موزعين على المحاضن الـ 7

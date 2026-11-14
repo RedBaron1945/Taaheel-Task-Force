@@ -81,6 +81,42 @@ export const App = {
           }
         });
         this.realtimeUnsubs.push(u1, u2, u3, u4);
+      } else if (user.role === 'mahad_supervisor') {
+        const triggerLivePortalRefresh = () => {
+          const portalRoot = document.getElementById('mahad-portal-root');
+          if (portalRoot) {
+            const openModal = document.querySelector('[id$="-modal"]:not(.hidden), [id$="-modal"][style*="display: flex"], [id$="-modal"][style*="display: block"]');
+            const activeEl = document.activeElement;
+            const isTyping = activeEl && ['INPUT', 'TEXTAREA', 'SELECT'].includes(activeEl.tagName);
+            if (openModal || isTyping) return;
+
+            clearTimeout(sectionRemountTimer);
+            sectionRemountTimer = setTimeout(() => {
+              const modalCheck = document.querySelector('[id$="-modal"]:not(.hidden), [id$="-modal"][style*="display: flex"], [id$="-modal"][style*="display: block"]');
+              if (!modalCheck) {
+                SupervisorView.refreshLiveDataSilently();
+                window.dispatchEvent(new CustomEvent('app-sync-status', {
+                  detail: { status: 'synced', lastSyncTime: new Date().toISOString() }
+                }));
+              }
+            }, 300);
+          } else {
+            safeMountCurrentSection(['mahad_portal']);
+          }
+        };
+
+        const u1 = UserService.subscribeToStudents(triggerLivePortalRefresh);
+        const u2 = AssignmentService.subscribeToAssignments(triggerLivePortalRefresh);
+        const u3 = ProgressService.subscribeToProgress(triggerLivePortalRefresh);
+        const u4 = AttendanceService.subscribeToAttendance(triggerLivePortalRefresh);
+        const handleCrossTabStorage = (e) => {
+          if (!e.key || e.key.startsWith('taheel_')) {
+            triggerLivePortalRefresh();
+          }
+        };
+        window.addEventListener('storage', handleCrossTabStorage);
+        const uStorage = () => window.removeEventListener('storage', handleCrossTabStorage);
+        this.realtimeUnsubs.push(u1, u2, u3, u4, uStorage);
       } else if (user.role === 'attendance' || user.role === 'attendanceAdmin') {
         const uAtt = AttendanceService.subscribeToAttendance(() => {
           if (window.AttendanceView && typeof window.AttendanceView.refreshDataSilently === 'function') {
@@ -110,6 +146,8 @@ export const App = {
       if (user) {
         if (user.role === 'supervisor') {
           if (!this.activeSection || this.activeSection === 'home') this.activeSection = 'hub';
+        } else if (user.role === 'mahad_supervisor') {
+          this.activeSection = 'mahad_portal';
         } else if (user.role === 'attendance' || user.role === 'attendanceAdmin') {
           if (!this.activeSection || this.activeSection === 'home') this.activeSection = 'attendance';
         } else {
@@ -353,6 +391,9 @@ export const App = {
     if (role === 'supervisor') {
       roleLabel = 'مشرف عام';
       roleBadgeClass = 'text-amber-800 bg-amber-50 border-amber-300';
+    } else if (role === 'mahad_supervisor') {
+      roleLabel = 'مشرفو المحاضن';
+      roleBadgeClass = 'text-blue-900 bg-blue-50 border-blue-200';
     } else if (role === 'attendance' || role === 'attendanceAdmin') {
       roleLabel = 'مسؤول الحضور';
       roleBadgeClass = 'text-sky-800 bg-sky-50 border-sky-300';
@@ -589,6 +630,13 @@ export const App = {
           </button>
         </div>
       `;
+    } else if (role === 'mahad_supervisor') {
+      return `
+        <div class="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-blue-50 text-blue-950 border border-blue-200/90 font-bold text-xs sm:text-sm shadow-2xs">
+          <svg class="w-4 h-4 text-blue-800" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"/></svg>
+          <span>بوابة مشرفي المحاضن · الإحصائيات المباشرة</span>
+        </div>
+      `;
     } else if (role === 'attendance' || role === 'attendanceAdmin') {
       return `
         <div class="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-sky-50 text-sky-900 border border-sky-200/90 font-bold text-xs sm:text-sm shadow-2xs">
@@ -683,6 +731,10 @@ export const App = {
     if (role === 'student') {
       this.activeSection = 'home';
       await StudentView.render(container, this.currentUser);
+    } else if (role === 'mahad_supervisor') {
+      // Dedicated Live Statistics Portal exclusively for Mahad Supervisors (UID: OMMQ3zkyVFMVkNxf86pdJS7SHnL2)
+      this.activeSection = 'mahad_portal';
+      await SupervisorView.renderMahadSupervisorsPortal(container);
     } else if (role === 'attendance' || role === 'attendanceAdmin') {
       // Security guard: Attendance officer is strictly directed to attendance only, never to hub or student data
       this.activeSection = 'attendance';
@@ -777,7 +829,7 @@ export const App = {
                 مرحبًا بك، ${Utils.escapeHtml(this.currentUser?.name || 'أخي المشرف')}
               </h1>
               <p class="text-xs sm:text-sm text-slate-600 font-medium">
-                متابعة موفقة لمهام الإشراف الأسبوعية وجلسات التأهيل.
+                متابعة مثمرة لتقدم التكاليف و الحضور لمرحلة التأهيل
               </p>
             </div>
 

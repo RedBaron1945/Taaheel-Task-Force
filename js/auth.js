@@ -77,12 +77,24 @@ export const Auth = {
                 createdAt: '2026-09-01T08:00:00Z'
               };
             }
+            if (fbUser.uid === 'OMMQ3zkyVFMVkNxf86pdJS7SHnL2') {
+              user = {
+                ...(user || {}),
+                id: 'OMMQ3zkyVFMVkNxf86pdJS7SHnL2',
+                name: user?.name || 'مشرفو المحاضن',
+                email: fbUser.email || user?.email || 'mahad.supervisors@taaheeltaskforce.com',
+                role: 'mahad_supervisor',
+                createdAt: user?.createdAt || '2026-09-01T08:00:00Z'
+              };
+            }
             if (user) {
               user.email = fbUser.email || user.email;
               Storage.addStudent(user);
-              try {
-                await setDoc(doc(db, 'users', fbUser.uid), user, { merge: true });
-              } catch (_) {}
+              if (user.role !== 'mahad_supervisor') {
+                try {
+                  await setDoc(doc(db, 'users', fbUser.uid), user, { merge: true });
+                } catch (_) {}
+              }
             }
             this.notifyListeners(user);
           } else {
@@ -201,16 +213,28 @@ export const Auth = {
               createdAt: '2026-09-01T08:00:00Z'
             };
           }
+          if (cred.user.uid === 'OMMQ3zkyVFMVkNxf86pdJS7SHnL2') {
+            user = {
+              ...(user || {}),
+              id: 'OMMQ3zkyVFMVkNxf86pdJS7SHnL2',
+              name: user?.name || 'مشرفو المحاضن',
+              email: cred.user.email || user?.email || 'mahad.supervisors@taaheeltaskforce.com',
+              role: 'mahad_supervisor',
+              createdAt: user?.createdAt || '2026-09-01T08:00:00Z'
+            };
+          }
           if (user) {
             user.email = cred.user.email || user.email;
             Storage.addStudent(user);
             Storage.setCurrentUserId(user.id);
 
-            // Self-heal document directly in Cloud Firestore
-            try {
-              await setDoc(doc(db, 'users', cred.user.uid), user, { merge: true });
-            } catch (fsErr) {
-              console.warn('Auto-sync user doc to Firestore notice:', fsErr);
+            // Self-heal document directly in Cloud Firestore (skip for read-only mahad_supervisor role)
+            if (user.role !== 'mahad_supervisor') {
+              try {
+                await setDoc(doc(db, 'users', cred.user.uid), user, { merge: true });
+              } catch (fsErr) {
+                console.warn('Auto-sync user doc to Firestore notice:', fsErr);
+              }
             }
 
             this.notifyListeners(user);

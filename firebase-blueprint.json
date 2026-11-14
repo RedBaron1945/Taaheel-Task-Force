@@ -8,10 +8,12 @@
         "id": { "type": "string", "maxLength": 128 },
         "name": { "type": "string", "maxLength": 120 },
         "email": { "type": "string", "format": "email", "maxLength": 120 },
-        "role": { "type": "string", "enum": ["supervisor", "attendance", "student"] },
+        "role": { "type": "string", "enum": ["supervisor", "attendance", "mahad_supervisor", "student"] },
+        "phone": { "type": "string", "maxLength": 40 },
         "avatar": { "type": "string", "maxLength": 60 },
         "mahadId": { "type": "string", "maxLength": 80 },
         "mahadName": { "type": "string", "maxLength": 120 },
+        "hasAcknowledgedWelcomeNotice": { "type": "boolean" },
         "createdAt": { "type": "string" }
       },
       "required": ["id", "name", "role"]
@@ -57,12 +59,10 @@
         "id": { "type": "string", "maxLength": 128 },
         "studentId": { "type": "string", "maxLength": 128 },
         "assignmentId": { "type": "string", "maxLength": 128 },
-        "subtaskId": { "type": "string", "maxLength": 128 },
-        "completed": { "type": "boolean" },
-        "completedAt": { "type": "string" },
-        "notes": { "type": "string", "maxLength": 500 }
+        "completedSubtaskIds": { "type": "array" },
+        "updatedAt": { "type": "string" }
       },
-      "required": ["id", "studentId", "assignmentId", "subtaskId"]
+      "required": ["id", "studentId", "assignmentId", "completedSubtaskIds"]
     },
     "Mahad": {
       "title": "Mahad",

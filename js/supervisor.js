@@ -20,15 +20,21 @@ import { INITIAL_DATA } from './data.js';
 import * as XLSX from 'xlsx';
 
 export const SupervisorView = {
-  activeTab: 'leaderboard', // 'leaderboard' | 'mahaden_comparison' | 'follow_up' | 'manage_assignments'
+  activeTab: 'leaderboard', // 'leaderboard' | 'assignments_breakdown' | 'mahaden_comparison' | 'statistics' | 'follow_up' | 'manage_assignments'
   selectedMahadFilter: 'all', // 'all' or mahadId
+  assignmentsBreakdownMahadFilter: 'all', // 'all' or mahadId for التكاليف في أرقام
   followUpSubFilter: 'all', // 'all' | 'absent' | 'low_progress'
   lowProgressThreshold: 20, // default 20%
   absenceAlertMode: '20', // dynamic threshold: 20% of held sessions or 2x cohort average
   leaderboardSearchQuery: '',
   leaderboardSortColumn: 'points', // 'rank' | 'name' | 'mahad' | 'points' | 'progress' | 'attendance'
   leaderboardSortDirection: 'desc', // 'desc' | 'asc'
+  statsDayTableOpen: false,
   editingAssignmentId: null,
+  isMahadPortalMode: false,
+  _isRefreshingLive: false,
+  _pendingLiveRefresh: false,
+  _manageCountdownInterval: null,
 
   /**
    * Return distinct color badge classes for each Mahad
@@ -71,6 +77,7 @@ export const SupervisorView = {
    */
   async render(container) {
     if (!container) return;
+    this.isMahadPortalMode = false;
 
     const mahaden = await UserService.getMahaden();
 
@@ -193,6 +200,11 @@ export const SupervisorView = {
               <span>مقارنة المحاضن (7)</span>
             </button>
 
+            <button data-tab="statistics" class="sup-nav-tab group px-3.5 py-2 text-xs sm:text-sm font-bold rounded-xl transition-all ${this.activeTab === 'statistics' ? 'active-tab bg-white text-blue-950 shadow-2xs' : 'text-stone-600 hover:text-slate-900 hover:bg-white/60'} whitespace-nowrap flex items-center gap-1.5 cursor-pointer">
+              <svg class="tab-icon w-4 h-4 ${this.activeTab === 'statistics' ? 'text-amber-600' : 'text-stone-400 group-hover:text-stone-600'} transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M16 8v8m-4-5v5m-4-2v2m-2 4h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
+              <span>الإحصائيات</span>
+            </button>
+
             <button data-tab="follow_up" class="sup-nav-tab group px-3.5 py-2 text-xs sm:text-sm font-bold rounded-xl transition-all ${this.activeTab === 'follow_up' ? 'active-tab bg-white text-amber-950 shadow-2xs' : 'text-stone-600 hover:text-slate-900 hover:bg-white/60'} whitespace-nowrap flex items-center gap-1.5 cursor-pointer">
               <svg class="tab-icon w-4 h-4 ${this.activeTab === 'follow_up' ? 'text-amber-600' : 'text-stone-400 group-hover:text-stone-600'} transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/></svg>
               <span>يحتاج متابعة</span>
@@ -280,6 +292,200 @@ export const SupervisorView = {
     }
 
     await this.loadAll();
+  },
+
+  /**
+   * Render Separate Live Statistics Portal for Mahad Supervisors (UID: OMMQ3zkyVFMVkNxf86pdJS7SHnL2)
+   * Linked directly to General Supervisor datasets and live-updated via Firestore snapshots.
+   */
+  async renderMahadSupervisorsPortal(container) {
+    if (!container) return;
+    this.isMahadPortalMode = true;
+
+    const allowedTabs = ['leaderboard', 'assignments_breakdown', 'mahaden_comparison', 'statistics'];
+    if (!allowedTabs.includes(this.activeTab)) {
+      this.activeTab = 'leaderboard';
+    }
+
+    container.innerHTML = `
+      <div id="mahad-portal-root" class="space-y-6">
+        <!-- Dedicated Hero Banner for Mahad Supervisors -->
+        <section class="card bg-gradient-to-l from-slate-950 via-slate-900 to-blue-950 text-white p-6 sm:p-8 rounded-2xl shadow-md border border-amber-500/30 relative overflow-hidden">
+          <div class="flex flex-col md:flex-row md:items-center justify-between gap-4 relative z-10">
+            <div class="space-y-2.5">
+              <div class="inline-flex items-center gap-2 text-xs font-bold text-amber-300 bg-white/10 border border-amber-400/30 px-3 py-1 rounded-lg">
+                <span>بوابة مشرفي المحاضن</span>
+              </div>
+              <h1 class="text-2xl sm:text-3xl font-black tracking-tight text-white leading-snug">
+                حيّاكم الله، مشرفي المحاضن
+              </h1>
+            </div>
+
+            <div class="flex items-center gap-2.5 shrink-0">
+              <div class="bg-white/10 border border-white/15 rounded-xl px-4 py-2.5 text-center backdrop-blur-xs">
+                <span class="text-[11px] text-blue-100/80 font-semibold block">المحاضن</span>
+                <span class="text-base font-black text-white tabular-nums">7 محاضن</span>
+              </div>
+              <div class="bg-white/10 border border-white/15 rounded-xl px-4 py-2.5 text-center backdrop-blur-xs">
+                <span class="text-[11px] text-blue-100/80 font-semibold block">حالة البيانات</span>
+                <span class="text-sm font-bold text-amber-300">محدّثة مباشرة</span>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Top Operational KPI Statistics Grid (Live-synced with General Supervisor) -->
+        <section class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4" id="sup-kpi-grid">
+          <div class="card p-4 sm:p-5 rounded-2xl border border-stone-200 bg-white flex flex-col justify-between shadow-2xs hover:shadow-xs transition-shadow" id="kpi-card-attendance">
+            <div>
+              <div class="flex items-center justify-between gap-1 mb-1.5">
+                <span class="text-xs font-bold text-stone-600 flex items-center gap-1.5">
+                  <span class="w-2 h-2 rounded-full bg-emerald-500"></span>
+                  <span>نسبة الحضور والالتزام</span>
+                </span>
+                <span class="text-[10px] text-stone-400 font-medium">جلسات الأحد والثلاثاء والخميسية</span>
+              </div>
+              <div class="flex items-baseline gap-2 mt-1">
+                <div class="text-2xl sm:text-3xl font-black tabular-nums text-slate-900 font-mono tracking-tight" id="kpi-attendance">—%</div>
+                <div class="text-xs font-semibold" id="kpi-attendance-sub"><span class="text-stone-400">بانتظار الرصد</span></div>
+              </div>
+            </div>
+            <div class="mt-3.5 pt-2.5 border-t border-stone-100">
+              <div class="w-full bg-stone-100 rounded-full h-2.5 overflow-hidden p-0.5 border border-stone-200/70">
+                <div id="kpi-attendance-bar" class="h-full rounded-full transition-all duration-700 bg-stone-300" style="width: 0%"></div>
+              </div>
+              <div class="flex items-center justify-between text-[10px] text-stone-500 mt-1 font-mono">
+                <span>0%</span>
+                <span id="kpi-attendance-label" class="font-bold text-stone-700">معدل الحضور العام</span>
+                <span>100%</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="card p-4 sm:p-5 rounded-2xl border border-stone-200 bg-white flex flex-col justify-between shadow-2xs hover:shadow-xs transition-shadow" id="kpi-card-progress">
+            <div>
+              <div class="flex items-center justify-between gap-1 mb-1.5">
+                <span class="text-xs font-bold text-stone-600 flex items-center gap-1.5">
+                  <span class="w-2 h-2 rounded-full bg-blue-600"></span>
+                  <span>متوسط إنجاز التكاليف</span>
+                </span>
+                <span class="text-[10px] text-stone-400 font-medium">معدل الدفعة ككل</span>
+              </div>
+              <div class="flex items-baseline gap-2 mt-1">
+                <div class="text-2xl sm:text-3xl font-black tabular-nums text-slate-900 font-mono tracking-tight" id="kpi-avg-progress">—%</div>
+                <div class="text-xs font-semibold" id="kpi-avg-progress-sub"><span class="text-stone-400">بانتظار بدء الرصد</span></div>
+              </div>
+            </div>
+            <div class="mt-3.5 pt-2.5 border-t border-stone-100">
+              <div class="w-full bg-stone-100 rounded-full h-2.5 overflow-hidden p-0.5 border border-stone-200/70">
+                <div id="kpi-avg-progress-bar" class="h-full rounded-full transition-all duration-700 bg-stone-300" style="width: 0%"></div>
+              </div>
+              <div class="flex items-center justify-between text-[10px] text-stone-500 mt-1 font-mono">
+                <span>0%</span>
+                <span id="kpi-avg-progress-label" class="font-bold text-stone-700">معدل إنجاز المهام</span>
+                <span>100%</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="card p-4 sm:p-5 rounded-2xl border border-stone-200 bg-white flex flex-col justify-between shadow-2xs hover:shadow-xs transition-shadow" id="kpi-card-active-asg">
+            <div>
+              <div class="flex items-center justify-between gap-1 mb-1.5">
+                <span class="text-xs font-bold text-stone-600 flex items-center gap-1.5">
+                  <span class="w-2 h-2 rounded-full bg-amber-500"></span>
+                  <span>التكاليف المقررة</span>
+                </span>
+                <span class="text-[10px] text-stone-400 font-medium">الدفعة 48</span>
+              </div>
+              <div class="flex items-baseline gap-1.5 mt-2">
+                <div class="text-2xl sm:text-3xl font-black tabular-nums text-slate-900 font-mono tracking-tight" id="kpi-active-asg">—</div>
+                <span class="text-xs font-bold text-stone-500">مقررات نشطة</span>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Linked 4-Tab Navigation Bar -->
+        <div class="flex items-center gap-1.5 p-2 bg-stone-100/90 rounded-2xl border border-stone-200/80 overflow-x-auto shadow-2xs flex-wrap" id="sup-nav-tabs">
+          <button data-tab="leaderboard" class="sup-nav-tab group px-3.5 py-2 text-xs sm:text-sm font-bold rounded-xl transition-all ${this.activeTab === 'leaderboard' ? 'active-tab bg-white text-blue-950 shadow-2xs' : 'text-stone-600 hover:text-slate-900 hover:bg-white/60'} whitespace-nowrap flex items-center gap-1.5 cursor-pointer">
+            <svg class="tab-icon w-4 h-4 ${this.activeTab === 'leaderboard' ? 'text-amber-600' : 'text-stone-400 group-hover:text-stone-600'} transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 3v4M3 5h4M6 17v4m-2-2h4m5-16l2.286 6.857L21 12l-5.714 2.143L13 21l-2.286-6.857L5 12l5.714-2.143L13 3z"/></svg>
+            <span>الترتيب العام</span>
+          </button>
+
+          <button data-tab="assignments_breakdown" class="sup-nav-tab group px-3.5 py-2 text-xs sm:text-sm font-bold rounded-xl transition-all ${this.activeTab === 'assignments_breakdown' ? 'active-tab bg-white text-blue-950 shadow-2xs' : 'text-stone-600 hover:text-slate-900 hover:bg-white/60'} whitespace-nowrap flex items-center gap-1.5 cursor-pointer">
+            <svg class="tab-icon w-4 h-4 ${this.activeTab === 'assignments_breakdown' ? 'text-amber-600' : 'text-stone-400 group-hover:text-stone-600'} transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"/></svg>
+            <span>التكاليف في أرقام</span>
+          </button>
+
+          <button data-tab="mahaden_comparison" class="sup-nav-tab group px-3.5 py-2 text-xs sm:text-sm font-bold rounded-xl transition-all ${this.activeTab === 'mahaden_comparison' ? 'active-tab bg-white text-blue-950 shadow-2xs' : 'text-stone-600 hover:text-slate-900 hover:bg-white/60'} whitespace-nowrap flex items-center gap-1.5 cursor-pointer">
+            <svg class="tab-icon w-4 h-4 ${this.activeTab === 'mahaden_comparison' ? 'text-amber-600' : 'text-stone-400 group-hover:text-stone-600'} transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"/></svg>
+            <span>مقارنة المحاضن (7)</span>
+          </button>
+
+          <button data-tab="statistics" class="sup-nav-tab group px-3.5 py-2 text-xs sm:text-sm font-bold rounded-xl transition-all ${this.activeTab === 'statistics' ? 'active-tab bg-white text-blue-950 shadow-2xs' : 'text-stone-600 hover:text-slate-900 hover:bg-white/60'} whitespace-nowrap flex items-center gap-1.5 cursor-pointer">
+            <svg class="tab-icon w-4 h-4 ${this.activeTab === 'statistics' ? 'text-amber-600' : 'text-stone-400 group-hover:text-stone-600'} transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M16 8v8m-4-5v5m-4-2v2m-2 4h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
+            <span>الإحصائيات</span>
+          </button>
+        </div>
+
+        <!-- Linked Content Body (Exact same views as General Supervisor) -->
+        <div id="sup-content-body" class="min-h-[300px]">
+          <!-- Rendered dynamically -->
+        </div>
+      </div>
+    `;
+
+    // Hook tab switches
+    const tabs = container.querySelectorAll('#sup-nav-tabs .sup-nav-tab');
+    tabs.forEach(tab => {
+      tab.addEventListener('click', () => {
+        this.activeTab = tab.dataset.tab;
+        this.renderActiveSection();
+      });
+    });
+
+    // Hook KPI card navigation to Assignments In Numbers
+    const kpiProgress = container.querySelector('#kpi-card-progress');
+    if (kpiProgress) {
+      kpiProgress.classList.add('cursor-pointer');
+      kpiProgress.setAttribute('title', 'انقر للانتقال المباشر إلى قسم التكاليف في أرقام');
+      kpiProgress.addEventListener('click', () => {
+        this.activeTab = 'assignments_breakdown';
+        this.renderActiveSection();
+      });
+    }
+
+    const kpiActiveAsg = container.querySelector('#kpi-card-active-asg');
+    if (kpiActiveAsg) {
+      kpiActiveAsg.classList.add('cursor-pointer');
+      kpiActiveAsg.setAttribute('title', 'انقر للانتقال المباشر إلى قسم التكاليف في أرقام');
+      kpiActiveAsg.addEventListener('click', () => {
+        this.activeTab = 'assignments_breakdown';
+        this.renderActiveSection();
+      });
+    }
+
+    await this.loadAll();
+  },
+
+  /**
+   * Refresh live data silently without tearing down hero or losing active tab/filter state
+   */
+  async refreshLiveDataSilently() {
+    if (this._isRefreshingLive) {
+      this._pendingLiveRefresh = true;
+      return;
+    }
+    this._isRefreshingLive = true;
+    try {
+      await this.loadAll();
+    } finally {
+      this._isRefreshingLive = false;
+      if (this._pendingLiveRefresh) {
+        this._pendingLiveRefresh = false;
+        setTimeout(() => this.refreshLiveDataSilently(), 150);
+      }
+    }
   },
 
   /**
@@ -644,6 +850,7 @@ export const SupervisorView = {
     this.cachedAssignments = assignments;
     this.cachedMahadenStats = mahadenStats;
     this.cachedMahaden = mahaden;
+    this.cachedAttendanceRecords = attendanceRecords;
 
     this.updateFollowUpBadge();
     await this.renderActiveSection();
@@ -676,12 +883,21 @@ export const SupervisorView = {
       }
     });
 
+    if (this.isMahadPortalMode) {
+      const allowedTabs = ['leaderboard', 'assignments_breakdown', 'mahaden_comparison', 'statistics'];
+      if (!allowedTabs.includes(this.activeTab)) {
+        this.activeTab = 'leaderboard';
+      }
+    }
+
     if (this.activeTab === 'leaderboard' || this.activeTab === 'students') {
       this.renderLeaderboard(content);
     } else if (this.activeTab === 'assignments_breakdown' || this.activeTab === 'assignments_stats') {
       this.renderAssignmentsBreakdown(content);
     } else if (this.activeTab === 'mahaden_comparison') {
       this.renderMahadenComparison(content);
+    } else if (this.activeTab === 'statistics') {
+      this.renderStatistics(content);
     } else if (this.activeTab === 'follow_up' || this.activeTab === 'absentees' || this.activeTab === 'low_progress') {
       this.renderFollowUp(content);
     } else if (this.activeTab === 'manage_assignments') {
@@ -1027,6 +1243,549 @@ export const SupervisorView = {
         this.openStudentDetailModal(studentId);
       });
     });
+  },
+
+  /**
+   * 1. General Statistics & Visual Analytics Section
+   * - Cumulative past sessions attendance stats (Total present, Total absent, Total excused)
+   * - Key Mahaden highlights: Most absent, Most present, Top task completion
+   * - Day-of-week attendance graph (Sunday, Tuesday, Thursday) with note on most absent day
+   */
+  renderStatistics(content) {
+    const allRecords = this.cachedAttendanceRecords || Storage.getAttendance() || [];
+    const mahadenStats = this.cachedMahadenStats || [];
+    const students = this.cachedAggregates || [];
+
+    // 1. Cumulative Past Sessions Stats (إحصائيات الحضور للقاءات المنصرمة)
+    let totalPresent = 0;
+    let totalAbsent = 0;
+    let totalExcused = 0;
+    const uniqueSessionDates = new Set();
+
+    for (const r of allRecords) {
+      if (!r) continue;
+      if (r.date) uniqueSessionDates.add(r.date);
+      if (r.status === 'present') totalPresent++;
+      else if (r.status === 'absent') totalAbsent++;
+      else if (r.status === 'excused') totalExcused++;
+    }
+
+    const totalRecordedSessions = totalPresent + totalAbsent + totalExcused;
+    const totalAttOrAbs = totalPresent + totalAbsent;
+    const overallAttRate = totalAttOrAbs > 0 ? Math.round((totalPresent / totalAttOrAbs) * 100) : 0;
+    const overallAbsRate = totalAttOrAbs > 0 ? Math.round((totalAbsent / totalAttOrAbs) * 100) : 0;
+    const overallExcRate = totalRecordedSessions > 0 ? Math.round((totalExcused / totalRecordedSessions) * 100) : 0;
+    const totalHeldSessions = uniqueSessionDates.size;
+
+    // 2. Day-of-Week Attendance (الأحد، الثلاثاء، الخميسية)
+    const dayStats = {
+      sunday: {
+        name: 'الأحد',
+        subName: 'جلسة الأحد',
+        icon: '☀️',
+        dates: new Set(),
+        present: 0,
+        absent: 0,
+        excused: 0
+      },
+      tuesday: {
+        name: 'الثلاثاء',
+        subName: 'جلسة الثلاثاء',
+        icon: '📖',
+        dates: new Set(),
+        present: 0,
+        absent: 0,
+        excused: 0
+      },
+      thursday: {
+        name: 'الخميسية',
+        subName: 'لقاء الخميس',
+        icon: '🕌',
+        dates: new Set(),
+        present: 0,
+        absent: 0,
+        excused: 0
+      }
+    };
+
+    for (const r of allRecords) {
+      if (!r || !r.date) continue;
+      const [y, m, d] = r.date.split('-').map(Number);
+      const dt = new Date(y, m - 1, d);
+      const day = dt.getDay();
+
+      let target = null;
+      if (day === 0) target = dayStats.sunday;
+      else if (day === 2) target = dayStats.tuesday;
+      else if (day === 4) target = dayStats.thursday;
+
+      if (target) {
+        target.dates.add(r.date);
+        if (r.status === 'present') target.present++;
+        else if (r.status === 'absent') target.absent++;
+        else if (r.status === 'excused') target.excused++;
+      }
+    }
+
+    const daysList = [dayStats.sunday, dayStats.tuesday, dayStats.thursday].map(d => {
+      const heldCount = d.dates.size;
+      const totalChecks = d.present + d.absent + d.excused;
+      const totalPresAbs = d.present + d.absent;
+      const attRate = totalPresAbs > 0 ? Math.round((d.present / totalPresAbs) * 100) : 0;
+      const absRate = totalPresAbs > 0 ? Math.round((d.absent / totalPresAbs) * 100) : 0;
+      const excRate = totalChecks > 0 ? Math.round((d.excused / totalChecks) * 100) : 0;
+
+      return {
+        ...d,
+        heldCount,
+        totalChecks,
+        totalPresAbs,
+        attRate,
+        absRate,
+        excRate
+      };
+    });
+
+    // 3. Finding the Day with highest absence (ملاحظة بسيطة حول اليوم الأكثر غياباً)
+    let mostAbsentDay = null;
+    let maxAbsCount = 0;
+    for (const d of daysList) {
+      if (d.absent > maxAbsCount) {
+        maxAbsCount = d.absent;
+        mostAbsentDay = d;
+      } else if (d.absent === maxAbsCount && maxAbsCount > 0 && mostAbsentDay) {
+        if (d.absRate > mostAbsentDay.absRate) {
+          mostAbsentDay = d;
+        }
+      }
+    }
+
+    let mostAbsentNoteHtml = '';
+    if (mostAbsentDay && maxAbsCount > 0) {
+      mostAbsentNoteHtml = `
+        <div class="p-3.5 sm:p-4 rounded-2xl bg-gradient-to-r from-rose-50 to-amber-50/60 border border-rose-200/90 text-slate-800 flex items-center gap-3 shadow-2xs">
+          <div class="w-8 h-8 rounded-xl bg-rose-100 text-rose-700 font-bold flex items-center justify-center shrink-0 shadow-2xs text-base">
+            ⚠️
+          </div>
+          <div class="text-xs">
+            <h5 class="font-bold text-slate-900 flex items-center gap-2 flex-wrap">
+              <span>اليوم الأكثر غياباً: <strong class="text-rose-700 font-black text-sm">${mostAbsentDay.name}</strong></span>
+              <span class="text-[10px] px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 border border-rose-200 font-bold font-mono">
+                ${mostAbsentDay.absRate}% نسبة غياب
+              </span>
+            </h5>
+          </div>
+        </div>
+      `;
+    } else {
+      mostAbsentNoteHtml = `
+        <div class="p-3.5 sm:p-4 rounded-2xl bg-emerald-50/80 border border-emerald-200 text-emerald-950 flex items-center gap-3 shadow-2xs text-xs">
+          <span class="w-8 h-8 rounded-xl bg-emerald-100 text-emerald-700 font-bold flex items-center justify-center shrink-0 shadow-2xs text-base">
+            ✓
+          </div>
+          <div>
+            <h5 class="font-bold text-slate-900">سجل مثالي لجميع الأيام</h5>
+            <p class="text-stone-600 mt-0.5">لا توجد أي حالات غياب مسجلة حتى الآن في أيام الأحد أو الثلاثاء أو الخميسية 🌿</p>
+          </div>
+        </div>
+      `;
+    }
+
+    // 4. Mahaden Highlights (المحضن الأكثر غياباً، الأكثر حضوراً، الأكثر إنجازاً)
+    let mostAbsentMahad = null;
+    let mostPresentMahad = null;
+    let topProgressMahad = null;
+
+    if (mahadenStats.length > 0) {
+      // Sort by total absent descending
+      const sortedByAbs = [...mahadenStats].sort((a, b) => {
+        if (b.totalAbsent !== a.totalAbsent) return b.totalAbsent - a.totalAbsent;
+        const totA = a.totalPresent + a.totalAbsent;
+        const totB = b.totalPresent + b.totalAbsent;
+        const rateA = totA > 0 ? (a.totalAbsent / totA) : 0;
+        const rateB = totB > 0 ? (b.totalAbsent / totB) : 0;
+        return rateB - rateA;
+      });
+      mostAbsentMahad = sortedByAbs[0];
+
+      // Sort by attendanceRate descending, then by totalPresent
+      const sortedByAtt = [...mahadenStats].sort((a, b) => {
+        if (b.attendanceRate !== a.attendanceRate) return b.attendanceRate - a.attendanceRate;
+        return b.totalPresent - a.totalPresent;
+      });
+      mostPresentMahad = sortedByAtt[0];
+
+      // Sort by avgProgress descending, then by avgPoints
+      const sortedByProg = [...mahadenStats].sort((a, b) => {
+        if (b.avgProgress !== a.avgProgress) return b.avgProgress - a.avgProgress;
+        return b.avgPoints - a.avgPoints;
+      });
+      topProgressMahad = sortedByProg[0];
+    }
+
+    const mostAbsentTot = mostAbsentMahad ? (mostAbsentMahad.totalPresent + mostAbsentMahad.totalAbsent) : 0;
+    const mostAbsentRate = mostAbsentTot > 0 ? Math.round((mostAbsentMahad.totalAbsent / mostAbsentTot) * 100) : 0;
+
+    content.innerHTML = `
+      <div class="space-y-6">
+        <!-- Section Header -->
+        <div class="card p-5 sm:p-6 rounded-2xl border border-stone-200 bg-white space-y-1 shadow-2xs">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h3 class="text-lg sm:text-xl font-black text-slate-900 flex items-center gap-2">
+                <span>الإحصائيات والتحليلات العامة</span>
+              </h3>
+            </div>
+          </div>
+        </div>
+
+        <!-- 1. Cumulative Past Sessions Stats (إحصائيات الحضور للقاءات المنصرمة) -->
+        <div class="space-y-3">
+          <div class="flex items-center justify-between pb-1">
+            <h4 class="text-sm sm:text-base font-bold text-slate-900 flex items-center gap-2">
+              <span class="w-2.5 h-2.5 rounded-full bg-blue-900"></span>
+              <span>إحصائيات الحضور للقاءات المنصرمة</span>
+            </h4>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+            <!-- 1. عدد إجمالي الحضور -->
+            <div class="card p-4 sm:p-5 rounded-2xl border border-emerald-200 bg-gradient-to-br from-white to-emerald-50/40 shadow-2xs hover:shadow-xs transition-shadow">
+              <div class="flex items-center justify-between gap-1 mb-1.5">
+                <span class="text-xs font-bold text-emerald-950 flex items-center gap-1.5">
+                  <span class="w-2 h-2 rounded-full bg-emerald-600"></span>
+                  <span>عدد إجمالي الحضور</span>
+                </span>
+                <span class="text-[10px] font-bold px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-900 border border-emerald-300/80 font-mono">
+                  ${overallAttRate}%
+                </span>
+              </div>
+              <div class="text-2xl sm:text-3xl font-black tabular-nums text-emerald-900 font-mono tracking-tight mt-1">
+                ${totalPresent}
+              </div>
+            </div>
+
+            <!-- 2. إجمالي الغياب -->
+            <div class="card p-4 sm:p-5 rounded-2xl border border-rose-200 bg-gradient-to-br from-white to-rose-50/40 shadow-2xs hover:shadow-xs transition-shadow">
+              <div class="flex items-center justify-between gap-1 mb-1.5">
+                <span class="text-xs font-bold text-rose-950 flex items-center gap-1.5">
+                  <span class="w-2 h-2 rounded-full bg-rose-600"></span>
+                  <span>إجمالي الغياب</span>
+                </span>
+                <span class="text-[10px] font-bold px-2 py-0.5 rounded-md ${totalAbsent > 0 ? 'bg-rose-100 text-rose-900 border border-rose-300/80' : 'bg-stone-100 text-stone-600'} font-mono">
+                  ${overallAbsRate}%
+                </span>
+              </div>
+              <div class="text-2xl sm:text-3xl font-black tabular-nums ${totalAbsent > 0 ? 'text-rose-700' : 'text-slate-800'} font-mono tracking-tight mt-1">
+                ${totalAbsent}
+              </div>
+            </div>
+
+            <!-- 3. إجمالي المعتذرين -->
+            <div class="card p-4 sm:p-5 rounded-2xl border border-amber-200 bg-gradient-to-br from-white to-amber-50/40 shadow-2xs hover:shadow-xs transition-shadow">
+              <div class="flex items-center justify-between gap-1 mb-1.5">
+                <span class="text-xs font-bold text-amber-950 flex items-center gap-1.5">
+                  <span class="w-2 h-2 rounded-full bg-amber-600"></span>
+                  <span>إجمالي المعتذرين</span>
+                </span>
+                <span class="text-[10px] font-bold px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 border border-amber-300/80 font-mono">
+                  ${overallExcRate}%
+                </span>
+              </div>
+              <div class="text-2xl sm:text-3xl font-black tabular-nums text-amber-900 font-mono tracking-tight mt-1">
+                ${totalExcused}
+              </div>
+            </div>
+
+            <!-- 4. اللقاءات المنعقدة والالتزام العام -->
+            <div class="card p-4 sm:p-5 rounded-2xl border border-stone-200 bg-white shadow-2xs hover:shadow-xs transition-shadow">
+              <div class="flex items-center justify-between gap-1 mb-1.5">
+                <span class="text-xs font-bold text-stone-700 flex items-center gap-1.5">
+                  <span class="w-2 h-2 rounded-full bg-blue-600"></span>
+                  <span>إجمالي اللقاءات المنعقدة</span>
+                </span>
+              </div>
+              <div class="text-2xl sm:text-3xl font-black tabular-nums text-slate-900 font-mono tracking-tight mt-1">
+                ${totalHeldSessions}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 2. Visual Graph of Day-of-Week Attendance (رسم بياني لمعدل الحضور يوم الأحد، الثلاثاء، الخميسية) -->
+        <div class="card p-5 sm:p-6 rounded-2xl border border-stone-200 bg-white space-y-5 shadow-2xs">
+          <!-- Graph Header -->
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3.5 border-b border-stone-100">
+            <h4 class="text-base font-bold text-slate-900">
+              رسم بياني لمعدل الحضور: الأحد · الثلاثاء · الخميسية
+            </h4>
+            <div class="flex items-center gap-4 text-xs text-stone-600 shrink-0">
+              <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-xs bg-emerald-600"></span>حضور</span>
+              <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-xs bg-rose-600"></span>غياب</span>
+              <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-xs bg-amber-500"></span>اعتذار</span>
+            </div>
+          </div>
+
+          <!-- Unified Grouped Columns Chart -->
+          <div id="stats-day-chart-canvas" class="pt-1">
+            ${this.renderDayAttendanceChartCanvas(daysList)}
+          </div>
+
+          <!-- Collapsible Detailed Day Statistics Dropdown -->
+          <div class="pt-3 border-t border-stone-200/70">
+            <button type="button" id="btn-toggle-day-stats-table" aria-expanded="${this.statsDayTableOpen ? 'true' : 'false'}" aria-controls="day-stats-table-panel" class="w-full min-h-[42px] px-3.5 py-2 rounded-xl bg-stone-50 hover:bg-stone-100/90 border border-stone-200/80 flex items-center justify-between gap-3 text-xs font-bold text-slate-800 transition-colors cursor-pointer">
+              <span class="flex items-center gap-2">
+                <svg class="w-4 h-4 text-blue-900 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 10h18M3 14h18m-9-4v8m-7 0h14a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z"/></svg>
+                <span>الإحصائيات المفصّلة للأيام</span>
+              </span>
+              <svg id="day-stats-table-chevron" class="w-4 h-4 text-stone-500 transition-transform duration-200 ${this.statsDayTableOpen ? 'rotate-180' : ''}" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M19 9l-7 7-7-7"/>
+              </svg>
+            </button>
+
+            <div id="day-stats-table-panel" class="${this.statsDayTableOpen ? '' : 'hidden'} pt-3 overflow-x-auto">
+              <table class="w-full text-right text-xs border-collapse">
+                <thead>
+                  <tr class="text-stone-500 border-b border-stone-200/70">
+                    <th class="py-2 pl-3 font-semibold">اليوم</th>
+                    <th class="py-2 px-3 font-semibold text-center">اللقاءات</th>
+                    <th class="py-2 px-3 font-semibold text-center text-emerald-800">حضور</th>
+                    <th class="py-2 px-3 font-semibold text-center text-rose-800">غياب</th>
+                    <th class="py-2 px-3 font-semibold text-center text-amber-800">معتذر</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-stone-100">
+                  ${daysList.map(d => `
+                    <tr class="hover:bg-stone-50/80 transition-colors">
+                      <td class="py-2.5 pl-3 font-bold text-slate-900 whitespace-nowrap">
+                        <span>${d.name}</span>
+                      </td>
+                      <td class="py-2.5 px-3 text-center font-mono tabular-nums text-stone-700">${d.heldCount}</td>
+                      <td class="py-2.5 px-3 text-center font-mono tabular-nums font-bold text-emerald-700">${d.present}</td>
+                      <td class="py-2.5 px-3 text-center font-mono tabular-nums font-bold ${d.absent > 0 ? 'text-rose-700' : 'text-stone-400'}">${d.absent}</td>
+                      <td class="py-2.5 px-3 text-center font-mono tabular-nums font-bold text-amber-700">${d.excused}</td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Highlight Note regarding Most Absent Day (ملاحظة بسيطة حول اليوم الأكثر غيابًا) -->
+          <div class="pt-1">
+            ${mostAbsentNoteHtml}
+          </div>
+        </div>
+
+        <!-- 3. Key Mahaden Highlights (المحضن الأكثر غيابًا، الأكثر حضورًا، الأكثر إنجازًا) -->
+        <div class="space-y-3">
+          <div class="flex items-center justify-between pb-1">
+            <h4 class="text-sm sm:text-base font-bold text-slate-900 flex items-center gap-2">
+              <span class="w-2.5 h-2.5 rounded-full bg-amber-600"></span>
+              <span>المحاضن المتميزة والأكثر حاجة للمتابعة</span>
+            </h4>
+          </div>
+
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <!-- 1. المحضن الأكثر غياباً -->
+            <div class="card p-5 rounded-2xl border border-rose-200 bg-gradient-to-br from-white to-rose-50/40 space-y-3 shadow-2xs hover:shadow-xs transition-shadow">
+              <div class="flex items-center justify-between">
+                <span class="text-xs font-bold text-rose-950 flex items-center gap-1.5">
+                  <span class="w-2 h-2 rounded-full bg-rose-600"></span>
+                  <span>المحضن الأكثر غياباً:</span>
+                </span>
+                <span class="text-[10px] font-bold px-2 py-0.5 rounded-md bg-rose-100 text-rose-900 border border-rose-300">
+                  متابعة وتنبيه
+                </span>
+              </div>
+
+              ${mostAbsentMahad ? `
+                <div class="space-y-2">
+                  <div class="flex items-center gap-2">
+                    <span class="text-xs font-bold text-slate-900">${Utils.escapeHtml(mostAbsentMahad.mahad.name || '')}</span>
+                  </div>
+                  <div class="flex items-baseline gap-2">
+                    <div class="text-2xl sm:text-3xl font-black font-mono text-rose-700 tabular-nums">
+                      ${mostAbsentMahad.totalAbsent}
+                    </div>
+                    <span class="text-xs font-bold text-rose-900">حالة غياب مسجلة</span>
+                  </div>
+                  <div class="text-xs text-stone-600 pt-2 border-t border-rose-100/80 space-y-1">
+                    <div class="flex justify-between">
+                      <span>نسبة الغياب بالمحضن:</span>
+                      <strong class="font-mono text-rose-700">${mostAbsentRate}%</strong>
+                    </div>
+                    <div class="flex justify-between">
+                      <span>الطلاب المقيدون:</span>
+                      <strong class="font-mono text-slate-800">${mostAbsentMahad.studentCount} طلاب</strong>
+                    </div>
+                  </div>
+                </div>
+              ` : `
+                <div class="text-xs text-stone-400 py-4 text-center">لا توجد بيانات متاحة</div>
+              `}
+            </div>
+
+            <!-- 2. المحضن الأكثر حضوراً -->
+            <div class="card p-5 rounded-2xl border border-emerald-200 bg-gradient-to-br from-white to-emerald-50/40 space-y-3 shadow-2xs hover:shadow-xs transition-shadow">
+              <div class="flex items-center justify-between">
+                <span class="text-xs font-bold text-emerald-950 flex items-center gap-1.5">
+                  <span class="w-2 h-2 rounded-full bg-emerald-600"></span>
+                  <span>المحضن الأكثر حضوراً:</span>
+                </span>
+                <span class="text-[10px] font-bold px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-900 border border-emerald-300">
+                  الأعلى التزاماً 🏆
+                </span>
+              </div>
+
+              ${mostPresentMahad ? `
+                <div class="space-y-2">
+                  <div class="flex items-center gap-2">
+                    <span class="text-xs font-bold text-slate-900">${Utils.escapeHtml(mostPresentMahad.mahad.name || '')}</span>
+                  </div>
+                  <div class="flex items-baseline gap-2">
+                    <div class="text-2xl sm:text-3xl font-black font-mono text-emerald-800 tabular-nums">
+                      ${mostPresentMahad.attendanceRate}%
+                    </div>
+                    <span class="text-xs font-bold text-emerald-900">نسبة الحضور</span>
+                  </div>
+                  <div class="text-xs text-stone-600 pt-2 border-t border-emerald-100/80 space-y-1">
+                    <div class="flex justify-between">
+                      <span>إجمالي الحضور الفعلي:</span>
+                      <strong class="font-mono text-emerald-800">${mostPresentMahad.totalPresent} يوم حضور</strong>
+                    </div>
+                    <div class="flex justify-between">
+                      <span>الطلاب المقيدون:</span>
+                      <strong class="font-mono text-slate-800">${mostPresentMahad.studentCount} طلاب</strong>
+                    </div>
+                  </div>
+                </div>
+              ` : `
+                <div class="text-xs text-stone-400 py-4 text-center">لا توجد بيانات متاحة</div>
+              `}
+            </div>
+
+            <!-- 3. المحضن الأكثر إنجازاً للتكاليف -->
+            <div class="card p-5 rounded-2xl border border-blue-200 bg-gradient-to-br from-white to-blue-50/40 space-y-3 shadow-2xs hover:shadow-xs transition-shadow">
+              <div class="flex items-center justify-between">
+                <span class="text-xs font-bold text-blue-950 flex items-center gap-1.5">
+                  <span class="w-2 h-2 rounded-full bg-blue-600"></span>
+                  <span>المحضن الأكثر إنجازاً للتكاليف:</span>
+                </span>
+                <span class="text-[10px] font-bold px-2 py-0.5 rounded-md bg-blue-100 text-blue-900 border border-blue-300">
+                  المتصدر في المهام 🌟
+                </span>
+              </div>
+
+              ${topProgressMahad ? `
+                <div class="space-y-2">
+                  <div class="flex items-center gap-2">
+                    <span class="text-xs font-bold text-slate-900">${Utils.escapeHtml(topProgressMahad.mahad.name || '')}</span>
+                  </div>
+                  <div class="flex items-baseline gap-2">
+                    <div class="text-2xl sm:text-3xl font-black font-mono text-blue-950 tabular-nums">
+                      ${topProgressMahad.avgProgress}%
+                    </div>
+                    <span class="text-xs font-bold text-blue-900">متوسط الإنجاز</span>
+                  </div>
+                </div>
+              ` : `
+                <div class="text-xs text-stone-400 py-4 text-center">لا توجد بيانات متاحة</div>
+              `}
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+
+    const toggleDayStatsBtn = content.querySelector('#btn-toggle-day-stats-table');
+    const dayStatsPanel = content.querySelector('#day-stats-table-panel');
+    const dayStatsChevron = content.querySelector('#day-stats-table-chevron');
+    if (toggleDayStatsBtn && dayStatsPanel) {
+      toggleDayStatsBtn.addEventListener('click', () => {
+        this.statsDayTableOpen = !this.statsDayTableOpen;
+        toggleDayStatsBtn.setAttribute('aria-expanded', this.statsDayTableOpen ? 'true' : 'false');
+        dayStatsPanel.classList.toggle('hidden', !this.statsDayTableOpen);
+        if (dayStatsChevron) {
+          dayStatsChevron.classList.toggle('rotate-180', this.statsDayTableOpen);
+        }
+      });
+    }
+  },
+
+  /**
+   * Render unified day-of-week attendance column chart
+   */
+  renderDayAttendanceChartCanvas(daysList) {
+    const yTicks = [100, 75, 50, 25, 0];
+    return `
+      <div class="w-full pt-6 pb-1">
+        <div class="flex items-start gap-3">
+          <!-- Y-Axis Scale aligned strictly to 0%-100% plot height -->
+          <div class="relative h-48 w-9 shrink-0 text-[11px] font-mono tabular-nums text-stone-400 select-none">
+            ${yTicks.map(t => `
+              <span class="absolute left-0 leading-none" style="bottom: ${t}%; transform: translateY(50%);">${t}%</span>
+            `).join('')}
+          </div>
+
+          <!-- Plot Canvas -->
+          <div class="flex-1 flex flex-col">
+            <div class="relative h-48 border-b border-stone-300 flex items-end justify-around gap-2 sm:gap-6 px-2 sm:px-6">
+              <!-- Horizontal Dashed Gridlines at 25%, 50%, 75%, 100% -->
+              ${[100, 75, 50, 25].map(t => `
+                <div class="absolute inset-x-0 border-t border-dashed border-stone-200/80 pointer-events-none" style="bottom: ${t}%;"></div>
+              `).join('')}
+
+              <!-- 3 Day Column Groups -->
+              ${daysList.map(d => {
+                const hasData = d.heldCount > 0;
+                const attH = hasData ? Math.max(d.attRate, 2) : 2;
+                const absH = hasData ? Math.max(d.absRate, d.absent > 0 ? 2 : 1) : 1;
+                const excH = hasData ? Math.max(d.excRate, d.excused > 0 ? 2 : 1) : 1;
+
+                return `
+                  <div class="relative z-10 flex-1 max-w-[190px] h-full flex items-end justify-center gap-2 sm:gap-3 group">
+                    <!-- Present Column -->
+                    <div class="relative h-full w-6 sm:w-8">
+                      <span class="absolute inset-x-0 text-center text-[10px] sm:text-[11px] font-mono tabular-nums font-bold text-emerald-800 leading-none whitespace-nowrap" style="bottom: calc(${attH}% + 5px);">
+                        ${hasData ? `${d.attRate}%` : '—'}
+                      </span>
+                      <div class="absolute bottom-0 inset-x-0 rounded-t-md bg-emerald-600 group-hover:bg-emerald-700 transition-all duration-500 shadow-2xs" style="height: ${attH}%" title="حضور ${d.name}: ${d.attRate}% (${d.present})"></div>
+                    </div>
+
+                    <!-- Absent Column -->
+                    <div class="relative h-full w-6 sm:w-8">
+                      <span class="absolute inset-x-0 text-center text-[10px] sm:text-[11px] font-mono tabular-nums font-bold ${d.absent > 0 ? 'text-rose-700' : 'text-stone-400'} leading-none whitespace-nowrap" style="bottom: calc(${absH}% + 5px);">
+                        ${hasData ? `${d.absRate}%` : '—'}
+                      </span>
+                      <div class="absolute bottom-0 inset-x-0 rounded-t-md ${d.absent > 0 ? 'bg-rose-600 group-hover:bg-rose-700' : 'bg-stone-200'} transition-all duration-500 shadow-2xs" style="height: ${absH}%" title="غياب ${d.name}: ${d.absRate}% (${d.absent})"></div>
+                    </div>
+
+                    <!-- Excused Column -->
+                    <div class="relative h-full w-6 sm:w-8">
+                      <span class="absolute inset-x-0 text-center text-[10px] sm:text-[11px] font-mono tabular-nums font-bold ${d.excused > 0 ? 'text-amber-700' : 'text-stone-400'} leading-none whitespace-nowrap" style="bottom: calc(${excH}% + 5px);">
+                        ${hasData ? `${d.excRate}%` : '—'}
+                      </span>
+                      <div class="absolute bottom-0 inset-x-0 rounded-t-md ${d.excused > 0 ? 'bg-amber-500 group-hover:bg-amber-600' : 'bg-stone-200'} transition-all duration-500 shadow-2xs" style="height: ${excH}%" title="اعتذار ${d.name}: ${d.excRate}% (${d.excused})"></div>
+                    </div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+
+            <!-- X-Axis Labels -->
+            <div class="flex items-start justify-around gap-2 sm:gap-6 px-2 sm:px-6 pt-3">
+              ${daysList.map(d => `
+                <div class="flex-1 max-w-[190px] text-center">
+                  <div class="text-xs sm:text-sm font-bold text-slate-900">${d.name}</div>
+                  <div class="text-[11px] text-stone-500">${d.heldCount} لقاءات</div>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
   },
 
   /**
@@ -2398,10 +3157,21 @@ export const SupervisorView = {
   },
 
   /**
-   * Calculate student completion breakdown for each assignment
+   * Calculate student completion breakdown for each assignment (supports Mahad filter)
    */
-  getAssignmentsBreakdownData() {
-    const allAggregates = this.cachedAggregates || [];
+  getAssignmentsBreakdownData(mahadId = this.assignmentsBreakdownMahadFilter) {
+    const rawAggregates = this.cachedAggregates || [];
+    const mahaden = this.cachedMahaden || [];
+    let effectiveMahadId = mahadId || 'all';
+    if (effectiveMahadId !== 'all' && !mahaden.some(m => m.id === effectiveMahadId)) {
+      effectiveMahadId = 'all';
+      this.assignmentsBreakdownMahadFilter = 'all';
+    }
+
+    const allAggregates = effectiveMahadId === 'all'
+      ? rawAggregates
+      : rawAggregates.filter(agg => agg?.student?.mahadId === effectiveMahadId);
+
     const assignments = this.cachedAssignments || [];
     const totalCohortCount = allAggregates.length;
 
@@ -2477,28 +3247,50 @@ export const SupervisorView = {
    */
   getAssignmentsBreakdownHtml() {
     const assignments = this.cachedAssignments || [];
-    const assignmentsBreakdown = this.getAssignmentsBreakdownData();
+    const mahaden = this.cachedMahaden || [];
+    const selectedMahadId = this.assignmentsBreakdownMahadFilter || 'all';
+    const isMahadFiltered = selectedMahadId !== 'all' && mahaden.some(m => m.id === selectedMahadId);
+    const activeMahad = isMahadFiltered ? mahaden.find(m => m.id === selectedMahadId) : null;
+    const assignmentsBreakdown = this.getAssignmentsBreakdownData(selectedMahadId);
+    const filteredStudentCount = assignmentsBreakdown.length > 0
+      ? assignmentsBreakdown[0].totalCohortCount
+      : ((this.cachedAggregates || []).filter(a => !isMahadFiltered || a?.student?.mahadId === selectedMahadId).length);
 
     return `
       <!-- القسم: التكاليف في أرقام (بطاقات متجاوبة مع الهاتف) -->
       <div id="section-assignments-in-numbers" class="space-y-4">
-        <!-- Header Strip -->
-        <div class="card p-4 sm:p-5 rounded-2xl border border-stone-200 bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-2xs">
-          <div class="flex items-center gap-2">
-            <div class="w-8 h-8 rounded-xl bg-blue-100 text-blue-900 flex items-center justify-center font-bold text-sm shadow-2xs shrink-0">
-              <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"/></svg>
+        <!-- Header Strip with Mahad Filter & Legend -->
+        <div class="card p-4 sm:p-5 rounded-2xl border border-stone-200 bg-white flex flex-col lg:flex-row lg:items-center justify-between gap-3 shadow-2xs">
+          <div class="flex flex-wrap items-center gap-2.5">
+            <div class="flex items-center gap-2">
+              <div class="w-8 h-8 rounded-xl bg-blue-100 text-blue-900 flex items-center justify-center font-bold text-sm shadow-2xs shrink-0">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"/></svg>
+              </div>
+              <h3 class="text-base sm:text-lg font-black text-slate-900 tracking-tight">التكاليف في أرقام</h3>
+              <span class="text-xs font-bold text-blue-900 bg-blue-50 border border-blue-200 px-2.5 py-0.5 rounded-full shadow-2xs">
+                ${assignments.length} تكليفات
+              </span>
             </div>
-            <h3 class="text-base sm:text-lg font-black text-slate-900 tracking-tight">التكاليف في أرقام</h3>
-            <span class="text-xs font-bold text-blue-900 bg-blue-50 border border-blue-200 px-2.5 py-0.5 rounded-full shadow-2xs">
-              ${assignments.length} تكليفات
-            </span>
-          </div>
 
-          <!-- Quick Legend Indicator -->
-          <div class="flex items-center gap-2.5 text-xs text-stone-500 flex-wrap bg-stone-50 px-3 py-1.5 rounded-xl border border-stone-200/80">
-            <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-emerald-500"></span><span class="font-medium text-slate-700">منجز بالكامل</span></span>
-            <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-amber-500"></span><span class="font-medium text-slate-700">إنجاز جزئي</span></span>
-            <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-rose-500"></span><span class="font-medium text-slate-700">غير منجز</span></span>
+            <!-- Mahad Filter Selector -->
+            <div class="flex items-center gap-1.5 bg-stone-50 border border-stone-200 rounded-xl px-2.5 py-1.5 shadow-2xs">
+              <label for="asg-breakdown-mahad-filter" class="text-xs font-semibold text-stone-600 shrink-0">المحضن:</label>
+              <select id="asg-breakdown-mahad-filter" class="bg-transparent text-xs font-bold text-slate-800 focus:outline-hidden cursor-pointer">
+                <option value="all" ${!isMahadFiltered ? 'selected' : ''}>كافة المحاضن (الكل)</option>
+                ${mahaden.map(m => `
+                  <option value="${m.id}" ${selectedMahadId === m.id ? 'selected' : ''}>${Utils.escapeHtml(m.name)}</option>
+                `).join('')}
+              </select>
+            </div>
+
+            ${isMahadFiltered ? `
+              <span class="text-[11px] font-bold text-blue-900 bg-blue-50/80 border border-blue-200 px-2.5 py-1 rounded-lg tabular-nums">
+                ${Utils.escapeHtml(activeMahad?.name || '')} · ${filteredStudentCount} طالب
+              </span>
+              <button id="btn-asg-breakdown-clear-filter" type="button" class="text-xs text-blue-700 hover:text-blue-950 font-bold underline cursor-pointer px-1">
+                إلغاء التصفية
+              </button>
+            ` : ''}
           </div>
         </div>
 
@@ -2618,6 +3410,17 @@ export const SupervisorView = {
         ${this.getAssignmentsBreakdownHtml()}
       </div>
     `;
+
+    // Hook Mahad Filter Dropdown & Clear Button
+    content.querySelector('#asg-breakdown-mahad-filter')?.addEventListener('change', (e) => {
+      this.assignmentsBreakdownMahadFilter = e.target.value || 'all';
+      this.renderAssignmentsBreakdown(content);
+    });
+
+    content.querySelector('#btn-asg-breakdown-clear-filter')?.addEventListener('click', () => {
+      this.assignmentsBreakdownMahadFilter = 'all';
+      this.renderAssignmentsBreakdown(content);
+    });
 
     // Hook Assignment Breakdown Buttons (المنجزين / جزئياً / غير المنجزين)
     content.querySelectorAll('.btn-asg-breakdown-cell').forEach(btn => {
@@ -3184,9 +3987,49 @@ export const SupervisorView = {
   },
 
   /**
+   * Helper to compute remaining days / hours to assignment deadline (matches StudentView)
+   */
+  getRemainingDeadlineInfo(endDateStr) {
+    if (!endDateStr) return null;
+    const end = new Date(`${endDateStr}T23:59:59`).getTime();
+    const now = Date.now();
+    const diff = end - now;
+
+    if (diff <= 0) {
+      return { isExpired: true, isUrgent: false, label: 'انتهت المهلة المحددة' };
+    }
+
+    const oneDayMs = 24 * 60 * 60 * 1000;
+    if (diff < oneDayMs) {
+      const hours = Math.floor(diff / (1000 * 60 * 60));
+      const minutes = Math.floor((diff % (1000 * 60 * 60)) / (1000 * 60));
+      const seconds = Math.floor((diff % (1000 * 60)) / 1000);
+      return {
+        isExpired: false,
+        isUrgent: true,
+        hours,
+        minutes,
+        seconds
+      };
+    }
+
+    const days = Math.ceil(diff / oneDayMs);
+    return {
+      isExpired: false,
+      isUrgent: false,
+      days
+    };
+  },
+
+  /**
    * 5. Assignment Management Section
    */
   renderManageAssignments(content) {
+    if (this._manageCountdownInterval) {
+      clearInterval(this._manageCountdownInterval);
+      this._manageCountdownInterval = null;
+    }
+
     const assignments = this.cachedAssignments || [];
     const hasAnyActive = assignments.some(a => a.active && !AssignmentService.isExpired(a));
     const totalPoints = assignments.reduce((sum, a) => sum + (Number(a.points) || 0), 0);
@@ -3194,6 +4037,8 @@ export const SupervisorView = {
 
     const unifiedStartDate = assignments.length > 0 ? (assignments[0].startDate || '2026-09-01') : '2026-09-01';
     const unifiedEndDate = assignments.length > 0 ? (assignments[0].endDate || '2026-10-30') : '2026-10-30';
+    const endDates = assignments.map(a => a.endDate).filter(Boolean).sort();
+    const initialDeadlineDate = endDates.length > 0 ? endDates[endDates.length - 1] : unifiedEndDate;
 
     content.innerHTML = `
       <div class="card p-5 rounded-2xl border border-slate-200 bg-white space-y-4">
@@ -3254,6 +4099,9 @@ export const SupervisorView = {
             </div>
           </div>
         </div>
+
+        <!-- Centered Remaining Days Countdown Widget (Matches Student View) -->
+        <div id="sup-manage-deadline-pill" class="w-full flex justify-center items-center py-0.5"></div>
 
         <!-- Alert banner if total points is not 100 -->
         ${!isBalanced100 && assignments.length > 0 ? `
@@ -3323,6 +4171,90 @@ export const SupervisorView = {
         </div>
       </div>
     `;
+
+    // Render & live-tick Remaining Deadline Pill matching Student View
+    const deadlinePillEl = content.querySelector('#sup-manage-deadline-pill');
+    const endDateInput = content.querySelector('#unified-asg-end');
+    let currentTargetEndDate = initialDeadlineDate;
+
+    const updateManageDeadlinePill = () => {
+      if (!deadlinePillEl || !document.body.contains(deadlinePillEl)) {
+        if (this._manageCountdownInterval) {
+          clearInterval(this._manageCountdownInterval);
+          this._manageCountdownInterval = null;
+        }
+        return;
+      }
+
+      if (!currentTargetEndDate) {
+        deadlinePillEl.innerHTML = '';
+        return;
+      }
+
+      const deadlineInfo = this.getRemainingDeadlineInfo(currentTargetEndDate);
+      if (!deadlineInfo) {
+        deadlinePillEl.innerHTML = '';
+        return;
+      }
+
+      if (deadlineInfo.isExpired) {
+        deadlinePillEl.innerHTML = `
+          <div class="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-2xl bg-stone-100 border border-stone-200 text-stone-700 text-xs font-bold shadow-2xs">
+            <span class="w-2 h-2 rounded-full bg-stone-400"></span>
+            <span>انتهت المهلة المحددة لتسليم التكاليف</span>
+          </div>
+        `;
+      } else if (deadlineInfo.isUrgent) {
+        deadlinePillEl.innerHTML = `
+          <div class="inline-flex items-center justify-center gap-2.5 px-4 py-2 rounded-2xl bg-gradient-to-r from-rose-50 via-white to-rose-50 border border-rose-300 shadow-xs text-rose-950 text-xs font-bold animate-pulse">
+            <span class="w-2 h-2 rounded-full bg-rose-600 animate-ping shrink-0"></span>
+            <span class="font-bold text-rose-900">المهلة المتبقية:</span>
+            <span class="font-black text-rose-950 font-serif tabular-nums text-sm tracking-wide">${String(deadlineInfo.hours).padStart(2, '0')}:${String(deadlineInfo.minutes).padStart(2, '0')}:${String(deadlineInfo.seconds).padStart(2, '0')}</span>
+          </div>
+        `;
+      } else {
+        const daysUnitLabel = (deadlineInfo.days >= 3 && deadlineInfo.days <= 10) ? 'أيام' : 'يوم';
+        deadlinePillEl.innerHTML = `
+          <div class="inline-flex items-center justify-center gap-3 px-5 py-2 rounded-2xl bg-gradient-to-r from-amber-50/95 via-white to-amber-50/95 border border-amber-300/80 shadow-xs hover:border-amber-400 transition-all">
+            <div class="w-7 h-7 rounded-lg bg-amber-100/90 flex items-center justify-center text-amber-700 shrink-0 border border-amber-200/80">
+              <svg class="w-3.5 h-3.5 text-amber-700 animate-pulse" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+              </svg>
+            </div>
+            <div class="flex items-center gap-2">
+              <span class="text-xs font-bold text-amber-900/90">المهلة المتبقية للتسليم:</span>
+              <div class="flex items-baseline gap-1">
+                <span class="text-xl font-black text-amber-950 font-serif tabular-nums tracking-tight">${deadlineInfo.days}</span>
+                <span class="text-xs font-extrabold text-amber-800">${daysUnitLabel}</span>
+              </div>
+            </div>
+          </div>
+        `;
+      }
+    };
+
+    const resetManageCountdownTimer = () => {
+      if (this._manageCountdownInterval) {
+        clearInterval(this._manageCountdownInterval);
+        this._manageCountdownInterval = null;
+      }
+      if (currentTargetEndDate) {
+        const info = this.getRemainingDeadlineInfo(currentTargetEndDate);
+        if (info && !info.isExpired) {
+          const intervalMs = info.isUrgent ? 1000 : 60000;
+          this._manageCountdownInterval = setInterval(updateManageDeadlinePill, intervalMs);
+        }
+      }
+    };
+
+    updateManageDeadlinePill();
+    resetManageCountdownTimer();
+
+    endDateInput?.addEventListener('change', (e) => {
+      currentTargetEndDate = e.target.value;
+      updateManageDeadlinePill();
+      resetManageCountdownTimer();
+    });
 
     // Hook Unified Dates Apply Button with Clean Toast Notification
     const applyBtn = content.querySelector('#btn-apply-unified-dates');
@@ -3894,6 +4826,11 @@ export const SupervisorView = {
     }
 
     const allAggregates = this.cachedAggregates || [];
+    const mahaden = this.cachedMahaden || [];
+    const selectedMahadId = this.assignmentsBreakdownMahadFilter || 'all';
+    const activeMahad = selectedMahadId !== 'all' ? mahaden.find(m => m.id === selectedMahadId) : null;
+    const scopedTotalCount = currentBreakdown ? currentBreakdown.totalCohortCount : allAggregates.length;
+    const scopeText = activeMahad ? `في محضن ${Utils.escapeHtml(activeMahad.name)}` : 'في الدفعة';
 
     // Configure titles & badges
     let statusLabel = '';
@@ -3922,7 +4859,7 @@ export const SupervisorView = {
       subtitleEl.innerHTML = `
         <span class="font-bold text-slate-800">«${Utils.escapeHtml(asg.title)}»</span>
         <span class="mx-1.5">·</span>
-        <span class="font-semibold text-slate-600">${targetStudents.length} طالب من أصل ${allAggregates.length} طالب في الدفعة</span>
+        <span class="font-semibold text-slate-600">${targetStudents.length} طالب من أصل ${scopedTotalCount} طالب ${scopeText}</span>
       `;
     }
 

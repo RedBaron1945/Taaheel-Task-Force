@@ -4,11 +4,22 @@ service cloud.firestore {
   match /databases/{database}/documents {
 
     // ============================================
-    // دوال التحقق من الهوية والأدوار الإدارية (Dynamic UID & RBAC)
+    // حظر افتراضي شامل لأي مسار غير مصرح به
+    // ============================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ============================================
+    // دوال التحقق من الهوية والأدوار الإدارية (Dynamic UID, RBAC & Validation)
     // ============================================
 
     function isAuthenticated() {
       return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
     // المشرف العام (مبني على الـ UID الخاص بالمشرف أو حسابه الموثق أو دوره المسجل في النظام)
@@ -30,40 +41,141 @@ service cloud.firestore {
         (request.auth.token.email == 'bbrys005@gmail.com' && request.auth.token.email_verified == true) ||
         (
           exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['attendance', 'supervisor', 'admin']
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['attendance', 'attendanceAdmin', 'supervisor', 'admin']
         ) ||
         isSupervisor()
       );
     }
 
-    // التحقق التلقائي من أن الـ UID يخص طالباً مسجلاً ومعتمداً في قاعدة البيانات
+    // مشرفو المحاضن (صلاحية قراءة فقط لبوابة الإحصائيات المباشرة)
+    function isMahadSupervisor() {
+      return isAuthenticated() && (
+        request.auth.uid == 'OMMQ3zkyVFMVkNxf86pdJS7SHnL2' ||
+        (
+          exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'mahad_supervisor'
+        )
+      );
+    }
+
+    // التحقق التلقائي من أن الـ UID يخص مستخدماً مسجلاً في قاعدة البيانات
     function isRegisteredStudent() {
       return isAuthenticated() && exists(/databases/$(database)/documents/users/$(request.auth.uid));
     }
 
+    function isValidUser(data) {
+      return data.keys().hasOnly([
+          'id', 'name', 'email', 'role', 'avatar', 'mahadId', 'mahadName',
+          'phone', 'aliases', 'createdAt', 'hasAcknowledgedWelcomeNotice', 'updatedAt'
+        ]) &&
+        (!('id' in data) || (data.id is string && data.id.size() <= 128)) &&
+        (!('name' in data) || (data.name is string && data.name.size() <= 120)) &&
+        (!('email' in data) || (data.email is string && data.email.size() <= 120)) &&
+        (!('role' in data) || data.role in ['supervisor', 'admin', 'attendance', 'attendanceAdmin', 'mahad_supervisor', 'student']) &&
+        (!('phone' in data) || (data.phone is string && data.phone.size() <= 40)) &&
+        (!('mahadId' in data) || (data.mahadId is string && data.mahadId.size() <= 80)) &&
+        (!('mahadName' in data) || (data.mahadName is string && data.mahadName.size() <= 120)) &&
+        (!('avatar' in data) || (data.avatar is string && data.avatar.size() <= 60)) &&
+        (!('aliases' in data) || (data.aliases is list && data.aliases.size() <= 10)) &&
+        (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 64)) &&
+        (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64)) &&
+        (!('hasAcknowledgedWelcomeNotice' in data) || data.hasAcknowledgedWelcomeNotice is bool);
+    }
+
+    function isValidAssignment(data) {
+      return data.keys().hasAll(['id', 'title', 'points']) &&
+        data.keys().hasOnly([
+          'id', 'title', 'description', 'sourceType', 'sourceUrl',
+          'startDate', 'endDate', 'points', 'active', 'subtasks', 'updatedAt'
+        ]) &&
+        data.id is string && data.id.size() <= 128 &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+        data.points is number && data.points >= 0 && data.points <= 1000 &&
+        (!('description' in data) || (data.description is string && data.description.size() <= 2000)) &&
+        (!('sourceType' in data) || (data.sourceType is string && data.sourceType.size() <= 50)) &&
+        (!('sourceUrl' in data) || (data.sourceUrl is string && data.sourceUrl.size() <= 1000)) &&
+        (!('startDate' in data) || (data.startDate is string && data.startDate.size() <= 30)) &&
+        (!('endDate' in data) || (data.endDate is string && data.endDate.size() <= 30)) &&
+        (!('active' in data) || data.active is bool) &&
+        (!('subtasks' in data) || (data.subtasks is list && data.subtasks.size() <= 100)) &&
+        (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
+    }
+
+    function isValidMahad(data) {
+      return data.keys().hasAll(['id', 'name', 'track']) &&
+        data.keys().hasOnly(['id', 'name', 'track', 'neighborhood', 'color']) &&
+        data.id is string && data.id.size() <= 80 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.track is string && data.track.size() <= 50 &&
+        (!('neighborhood' in data) || (data.neighborhood is string && data.neighborhood.size() <= 80)) &&
+        (!('color' in data) || (data.color is string && data.color.size() <= 30));
+    }
+
+    function isValidAttendance(data) {
+      return data.keys().hasAll(['id', 'studentId', 'date', 'status']) &&
+        data.keys().hasOnly(['id', 'studentId', 'date', 'status', 'recordedAt', 'recordedBy', 'notes', 'updatedAt']) &&
+        data.id is string && data.id.size() <= 128 &&
+        data.studentId is string && data.studentId.size() <= 128 &&
+        data.date is string && data.date.size() <= 30 &&
+        data.status in ['present', 'excused', 'absent'] &&
+        (!('recordedAt' in data) || (data.recordedAt is string && data.recordedAt.size() <= 64)) &&
+        (!('recordedBy' in data) || (data.recordedBy is string && data.recordedBy.size() <= 128)) &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 500)) &&
+        (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
+    }
+
+    function isValidProgress(data) {
+      return data.keys().hasAll(['id', 'studentId', 'assignmentId', 'completedSubtaskIds']) &&
+        data.keys().hasOnly(['id', 'studentId', 'assignmentId', 'completedSubtaskIds', 'updatedAt']) &&
+        data.id is string && data.id.size() <= 128 &&
+        data.studentId is string && data.studentId.size() <= 128 &&
+        data.assignmentId is string && data.assignmentId.size() <= 128 &&
+        data.completedSubtaskIds is list && data.completedSubtaskIds.size() <= 100 &&
+        (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
+    }
+
 
     // ============================================
-    // 1. دليل المستخدمين والطلاب (Users)
+    // 1. دليل المستخدمين والطلاب (Users) - حماية PII
     // ============================================
     match /users/{userId} {
-      // السماح بالقراءة لتشغيل التحقق وتسجيل الدخول ولوحة الصدارة
-      allow read: if true;
+      // القراءة الفردية لصاحب الحساب فقط أو للمشرف العام أو لمسؤولي التحضير/المحاضن لملفات الطلاب
+      allow get: if isAuthenticated() && isValidId(userId) && (
+        request.auth.uid == userId ||
+        isSupervisor() ||
+        (isAttendanceOfficer() && resource.data.role == 'student') ||
+        (isMahadSupervisor() && resource.data.role == 'student')
+      );
+
+      // استعلام القائمة مقصور على المشرف العام أو مسؤولي التحضير والمحاضن للطلاب فقط
+      allow list: if isSupervisor() || (
+        (isAttendanceOfficer() || isMahadSupervisor()) &&
+        resource.data.role == 'student'
+      );
 
       // الإنشاء: للمشرف، أو لصاحب الحساب في وثيقته فقط بشرط أن يكون role == 'student'
-      allow create: if isSupervisor() || (
-        isAuthenticated() && 
-        request.auth.uid == userId && 
-        request.resource.data.role == 'student'
+      allow create: if isValidId(userId) && isValidUser(request.resource.data) && (
+        isSupervisor() || (
+          isAuthenticated() &&
+          request.auth.uid == userId &&
+          request.resource.data.role == 'student'
+        )
       );
 
       // الحذف: للمشرف فقط
-      allow delete: if isSupervisor();
+      allow delete: if isSupervisor() && isValidId(userId);
 
-      // التعديل: للمشرف أو مسؤول التحضير، أو لصاحب الحساب في وثيقته فقط بشرط أن يبقى حقل role كما هو دون تغيير
-      allow update: if isSupervisor() || isAttendanceOfficer() || (
-        isAuthenticated() && 
-        request.auth.uid == userId && 
-        request.resource.data.role == resource.data.role
+      // التعديل: للمشرف، أو لصاحب الحساب في وثيقته فقط بشرط بقاء الدور ثابتاً وعدم المساس بحقول الإدارة
+      allow update: if isValidId(userId) && isValidUser(request.resource.data) && (
+        isSupervisor() || (
+          isAuthenticated() &&
+          request.auth.uid == userId &&
+          request.resource.data.role == resource.data.role &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'name', 'email', 'phone', 'mahadId', 'mahadName', 'aliases',
+            'hasAcknowledgedWelcomeNotice', 'updatedAt', 'id', 'createdAt'
+          ])
+        )
       );
     }
 
@@ -72,11 +184,13 @@ service cloud.firestore {
     // 2. التكليفات والمهام (Assignments)
     // ============================================
     match /assignments/{assignmentId} {
-      // القراءة متاحة لعرض التكليفات للطلاب
-      allow read: if true;
+      // القراءة للمستخدمين المسجلين فقط
+      allow get: if isAuthenticated() && isValidId(assignmentId);
+      allow list: if isAuthenticated();
 
       // الإضافة والتعديل والحذف للمشرف فقط
-      allow write: if isSupervisor();
+      allow create, update: if isSupervisor() && isValidId(assignmentId) && isValidAssignment(request.resource.data);
+      allow delete: if isSupervisor() && isValidId(assignmentId);
     }
 
 
@@ -84,11 +198,13 @@ service cloud.firestore {
     // 3. المحاضن والمراكز (Mahaden)
     // ============================================
     match /mahaden/{mahadId} {
-      // القراءة متاحة للجميع لعرض تصنيفات المحاضن
-      allow read: if true;
+      // القراءة للمستخدمين المسجلين فقط
+      allow get: if isAuthenticated() && isValidId(mahadId);
+      allow list: if isAuthenticated();
 
       // الإدارة للمشرف فقط
-      allow write: if isSupervisor();
+      allow create, update: if isSupervisor() && isValidId(mahadId) && isValidMahad(request.resource.data);
+      allow delete: if isSupervisor() && isValidId(mahadId);
     }
 
 
@@ -96,11 +212,22 @@ service cloud.firestore {
     // 4. سجلات التحضير (Attendance)
     // ============================================
     match /attendance/{recordId} {
-      // القراءة متاحة لعرض نسب الحضور والإحصائيات
-      allow read: if true;
+      // القراءة للمشرفين ومسؤولي التحضير والمحاضن، أو للطالب لسجله الشخصي فقط
+      allow get: if isAuthenticated() && isValidId(recordId) && (
+        isSupervisor() ||
+        isAttendanceOfficer() ||
+        isMahadSupervisor() ||
+        resource.data.studentId == request.auth.uid
+      );
+
+      allow list: if isSupervisor() ||
+        isAttendanceOfficer() ||
+        isMahadSupervisor() ||
+        (isAuthenticated() && resource.data.studentId == request.auth.uid);
 
       // تسجيل وتعديل وإلغاء التحضير لمسؤول التحضير والمشرف فقط
-      allow write: if isAttendanceOfficer();
+      allow create, update: if (isSupervisor() || isAttendanceOfficer()) && isValidId(recordId) && isValidAttendance(request.resource.data);
+      allow delete: if (isSupervisor() || isAttendanceOfficer()) && isValidId(recordId);
     }
 
 
@@ -108,25 +235,38 @@ service cloud.firestore {
     // 5. إنجاز الطلاب للمهام (Progress)
     // ============================================
     match /progress/{progressId} {
-      // القراءة متاحة لحساب النقاط ولوحة الأوائل
-      allow read: if true;
-
-      // المشرف ينشئ أي سجل، والطالب المعتمد يسجل إنجاز نفسه فقط
-      allow create: if isSupervisor() || (
-        isAuthenticated() && 
-        request.resource.data.studentId == request.auth.uid &&
-        isRegisteredStudent()
+      // القراءة للمشرفين ومشرفي المحاضن، أو للطالب لسجلاته الشخصية فقط
+      allow get: if isAuthenticated() && isValidId(progressId) && (
+        isSupervisor() ||
+        isMahadSupervisor() ||
+        resource.data.studentId == request.auth.uid
       );
 
-      // التعديل: المشرف، أو الطالب لنفس سجله دون إمكانية تغيير معرف الطالب
-      allow update: if isSupervisor() || (
-        isAuthenticated() &&
-        resource.data.studentId == request.auth.uid &&
-        request.resource.data.studentId == request.auth.uid
+      allow list: if isSupervisor() ||
+        isMahadSupervisor() ||
+        (isAuthenticated() && resource.data.studentId == request.auth.uid);
+
+      // المشرف ينشئ أي سجل، والطالب المعتمد يسجل إنجاز نفسه فقط
+      allow create: if isValidId(progressId) && isValidProgress(request.resource.data) && (
+        isSupervisor() || (
+          isAuthenticated() &&
+          request.resource.data.studentId == request.auth.uid &&
+          isRegisteredStudent()
+        )
+      );
+
+      // التعديل: المشرف، أو الطالب لنفس سجله دون إمكانية تغيير معرف الطالب أو التكليف
+      allow update: if isValidId(progressId) && isValidProgress(request.resource.data) && (
+        isSupervisor() || (
+          isAuthenticated() &&
+          resource.data.studentId == request.auth.uid &&
+          request.resource.data.studentId == request.auth.uid &&
+          request.resource.data.assignmentId == resource.data.assignmentId
+        )
       );
 
       // الحذف للمشرف فقط
-      allow delete: if isSupervisor();
+      allow delete: if isSupervisor() && isValidId(progressId);
     }
 
 
@@ -134,23 +274,15 @@ service cloud.firestore {
     // 6. الإعدادات العامة (Settings)
     // ============================================
     match /settings/{settingId} {
-      allow read: if true;
-      allow write: if isSupervisor();
+      allow read: if isSupervisor();
+      allow write: if isSupervisor() && isValidId(settingId);
     }
 
 
     // ============================================
-    // 7. وثيقة اختبار الاتصال (Test)
+    // 7. وثيقة اختبار الاتصال (Test) - مغلقة تماماً
     // ============================================
     match /test/{docId} {
-      allow read, write: if true;
-    }
-
-
-    // ============================================
-    // حظر أي مسار آخر غير مصرح به
-    // ============================================
-    match /{document=**} {
       allow read, write: if false;
     }
   }

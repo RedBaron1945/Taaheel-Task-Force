@@ -377,7 +377,7 @@ export const AssignmentService = {
           });
           records.sort((a, b) => (a.startDate || '').localeCompare(b.startDate || ''));
 
-          const newHash = JSON.stringify(records.map(r => `${r.id}:${r.title}:${r.status}`));
+          const newHash = JSON.stringify(records.map(r => `${r.id}:${r.title}:${r.active}:${r.points}:${r.startDate}:${r.endDate}:${(r.subtasks || []).length}:${r.updatedAt || ''}`));
           if (newHash !== lastAssignmentsHash) {
             lastAssignmentsHash = newHash;
             Storage.saveAssignments(records);
@@ -393,7 +393,7 @@ export const AssignmentService = {
 
     const handleLocalUpdate = () => {
       const records = Storage.getAssignments() || [];
-      const newHash = JSON.stringify(records.map(r => `${r.id}:${r.title}:${r.status}`));
+      const newHash = JSON.stringify(records.map(r => `${r.id}:${r.title}:${r.active}:${r.points}:${r.startDate}:${r.endDate}:${(r.subtasks || []).length}:${r.updatedAt || ''}`));
       if (newHash !== lastAssignmentsHash) {
         lastAssignmentsHash = newHash;
         if (callback) callback(records);

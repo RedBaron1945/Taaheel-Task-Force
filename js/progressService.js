@@ -6,7 +6,7 @@
 import { Storage } from './storage.js';
 import { AssignmentService } from './assignmentService.js';
 import { UserService } from './userService.js';
-import { db, auth, collection, doc, setDoc, getDocs, onSnapshot } from './firebase.js';
+import { db, auth, collection, doc, setDoc, getDocs, query, where, onSnapshot } from './firebase.js';
 
 export const ProgressService = {
   /**
@@ -55,6 +55,53 @@ export const ProgressService = {
   },
 
   /**
+   * Get progress mappings for a single student using a scoped Firestore query
+   */
+  async getStudentProgress(studentId) {
+    if (!studentId) return {};
+    const local = Storage.getProgress() || {};
+    const localStudent = local[studentId] || {};
+
+    if (!auth.currentUser) {
+      return localStudent;
+    }
+
+    const fetchRemote = async () => {
+      try {
+        const q = query(collection(db, 'progress'), where('studentId', '==', studentId));
+        const snapshot = await getDocs(q);
+        const studentRemote = {};
+        snapshot.forEach(docSnap => {
+          const data = docSnap.data();
+          if (data.studentId === studentId && data.assignmentId) {
+            studentRemote[data.assignmentId] = data.completedSubtaskIds || [];
+          }
+        });
+
+        const currentLocal = Storage.getProgress() || {};
+        const mergedStudent = Object.keys(studentRemote).length > 0
+          ? studentRemote
+          : (currentLocal[studentId] || {});
+        currentLocal[studentId] = mergedStudent;
+        Storage.saveProgress(currentLocal);
+        return mergedStudent;
+      } catch (_) {
+        return localStudent;
+      }
+    };
+
+    const hasLocal = localStudent && Object.keys(localStudent).length > 0;
+    const timeoutMs = hasLocal ? 300 : 1200;
+    const timeout = new Promise((resolve) => setTimeout(() => resolve(localStudent), timeoutMs));
+
+    try {
+      return await Promise.race([fetchRemote(), timeout]);
+    } catch (_) {
+      return localStudent;
+    }
+  },
+
+  /**
    * Get completed subtask IDs for a student on a specific assignment
    */
   async getStudentAssignmentCompleted(studentId, assignmentId) {
@@ -63,8 +110,8 @@ export const ProgressService = {
     if (studentData[assignmentId]) {
       return studentData[assignmentId];
     }
-    const freshAll = await this.getAllProgress();
-    return (freshAll[studentId] && freshAll[studentId][assignmentId]) || [];
+    const freshStudent = await this.getStudentProgress(studentId);
+    return freshStudent[assignmentId] || [];
   },
 
   /**
@@ -272,8 +319,7 @@ export const ProgressService = {
    */
   async calculateStudentStats(studentId, assignments = null) {
     const allAssignments = assignments || (await AssignmentService.getAllAssignments());
-    const progress = await this.getAllProgress();
-    const studentProgress = progress[studentId] || {};
+    const studentProgress = await this.getStudentProgress(studentId);
 
     let totalEarnedPoints = 0;
     let totalMaxPoints = 0;

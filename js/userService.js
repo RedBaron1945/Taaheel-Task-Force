@@ -45,22 +45,24 @@ export const UserService = {
     INITIAL_DATA.users.forEach(u => mergedMap.set(u.id, u));
     localUsers.forEach(u => mergedMap.set(u.id, { ...mergedMap.get(u.id), ...u }));
 
-    try {
-      const snapshot = await getDocs(collection(db, 'users'));
-      if (!snapshot.empty) {
-        snapshot.forEach(docSnap => {
-          if (docSnap.id === OLD_BAWAZEER_UID || DELETED_STUDENT_UIDS.includes(docSnap.id)) return; // Discard deleted/deprecated UIDs
-          const remoteUser = { id: docSnap.id, ...docSnap.data() };
-          const existing = mergedMap.get(remoteUser.id) || {};
-          mergedMap.set(remoteUser.id, {
-            ...existing,
-            ...remoteUser,
-            phone: remoteUser.phone || existing.phone || ''
+    if (auth.currentUser) {
+      try {
+        const snapshot = await getDocs(collection(db, 'users'));
+        if (!snapshot.empty) {
+          snapshot.forEach(docSnap => {
+            if (docSnap.id === OLD_BAWAZEER_UID || DELETED_STUDENT_UIDS.includes(docSnap.id)) return; // Discard deleted/deprecated UIDs
+            const remoteUser = { id: docSnap.id, ...docSnap.data() };
+            const existing = mergedMap.get(remoteUser.id) || {};
+            mergedMap.set(remoteUser.id, {
+              ...existing,
+              ...remoteUser,
+              phone: remoteUser.phone || existing.phone || ''
+            });
           });
-        });
+        }
+      } catch (err) {
+        console.warn('Firestore users fetch warning:', err);
       }
-    } catch (err) {
-      console.warn('Firestore users fetch warning:', err);
     }
 
     // Guarantee old and deleted UIDs are completely purged
@@ -122,6 +124,9 @@ export const UserService = {
     });
 
     // 3. Merge remote Firestore students (Fast-Timeout Race: returns in <= 400ms to guarantee instant UI)
+    if (!auth.currentUser && typeof auth.authStateReady === 'function') {
+      try { await Promise.race([auth.authStateReady(), new Promise(r => setTimeout(r, 250))]); } catch (_) {}
+    }
     if (auth.currentUser) {
       try {
         const q = query(collection(db, 'users'), where('role', '==', 'student'));
@@ -287,7 +292,8 @@ export const UserService = {
 
     let lastStudentsHash = '';
 
-    if (auth.currentUser) {
+    const attachSnapshot = () => {
+      if (!auth.currentUser) return;
       try {
         const q = query(collection(db, 'users'), where('role', '==', 'student'));
         studentUnsubscribe = onSnapshot(q, (snapshot) => {
@@ -347,6 +353,14 @@ export const UserService = {
       } catch (_) {
         // Handled silently
       }
+    };
+
+    if (auth.currentUser) {
+      attachSnapshot();
+    } else if (typeof auth.authStateReady === 'function') {
+      auth.authStateReady().then(() => {
+        if (auth.currentUser && !studentUnsubscribe) attachSnapshot();
+      }).catch(() => {});
     }
 
     // Also listen to internal window events
@@ -475,6 +489,11 @@ export const UserService = {
       return INITIAL_DATA.users.find(u => u.id === 'TnCoR9ZTSibHTvIt15VPeQHfGFy1') || null;
     }
 
+    // 2a. Mahad Supervisors check (by UID, prefix, or official email)
+    if (prefix === 'ommq3zkyvfmvknxf86pdjs7shnl2' || prefix === 'mahad_supervisor' || clean === 'mahad.supervisors@taaheeltaskforce.com') {
+      return INITIAL_DATA.users.find(u => u.id === 'OMMQ3zkyVFMVkNxf86pdJS7SHnL2') || null;
+    }
+
     // 2b. Migrated student UID check (Abdulrahman Bawazeer)
     if (prefix === OLD_BAWAZEER_UID.toLowerCase() || prefix === NEW_BAWAZEER_UID.toLowerCase() || clean === `${OLD_BAWAZEER_UID.toLowerCase()}@taaheeltaskforce.com` || clean === `${NEW_BAWAZEER_UID.toLowerCase()}@taaheeltaskforce.com`) {
       return INITIAL_DATA.users.find(u => u.id === NEW_BAWAZEER_UID) || null;
@@ -517,42 +536,44 @@ export const UserService = {
     });
     if (user) return user;
 
-    // 5. Search Cloud Firestore if present
-    try {
-      const docSnap = await getDoc(doc(db, 'users', raw));
-      if (docSnap.exists()) {
-        const remoteUser = { id: docSnap.id, ...docSnap.data() };
-        Storage.addStudent(remoteUser);
-        return remoteUser;
-      }
-      const q1 = query(collection(db, 'users'), where('email', '==', clean));
-      const snap1 = await getDocs(q1);
-      if (!snap1.empty) {
-        const remoteUser = { id: snap1.docs[0].id, ...snap1.docs[0].data() };
-        Storage.addStudent(remoteUser);
-        return remoteUser;
-      }
-      const q2 = query(collection(db, 'users'), where('aliases', 'array-contains', clean));
-      const snap2 = await getDocs(q2);
-      if (!snap2.empty) {
-        const remoteUser = { id: snap2.docs[0].id, ...snap2.docs[0].data() };
-        Storage.addStudent(remoteUser);
-        return remoteUser;
-      }
-      // Scan all docs in Firestore users collection
-      const allDocsSnap = await getDocs(collection(db, 'users'));
-      for (const d of allDocsSnap.docs) {
-        const data = d.data();
-        const dId = d.id.toLowerCase();
-        const dEmail = (data.email || '').toLowerCase();
-        const dAliases = Array.isArray(data.aliases) ? data.aliases.map(a => a.toLowerCase()) : [];
-        if (dId === clean || dId === prefix || dEmail === clean || dAliases.includes(clean) || dAliases.includes(prefix)) {
-          const remoteUser = { id: d.id, ...data };
+    // 5. Search Cloud Firestore if authenticated
+    if (auth.currentUser) {
+      try {
+        const docSnap = await getDoc(doc(db, 'users', raw));
+        if (docSnap.exists()) {
+          const remoteUser = { id: docSnap.id, ...docSnap.data() };
           Storage.addStudent(remoteUser);
           return remoteUser;
         }
-      }
-    } catch (_) {}
+        const q1 = query(collection(db, 'users'), where('email', '==', clean));
+        const snap1 = await getDocs(q1);
+        if (!snap1.empty) {
+          const remoteUser = { id: snap1.docs[0].id, ...snap1.docs[0].data() };
+          Storage.addStudent(remoteUser);
+          return remoteUser;
+        }
+        const q2 = query(collection(db, 'users'), where('aliases', 'array-contains', clean));
+        const snap2 = await getDocs(q2);
+        if (!snap2.empty) {
+          const remoteUser = { id: snap2.docs[0].id, ...snap2.docs[0].data() };
+          Storage.addStudent(remoteUser);
+          return remoteUser;
+        }
+        // Scan all docs in Firestore users collection
+        const allDocsSnap = await getDocs(collection(db, 'users'));
+        for (const d of allDocsSnap.docs) {
+          const data = d.data();
+          const dId = d.id.toLowerCase();
+          const dEmail = (data.email || '').toLowerCase();
+          const dAliases = Array.isArray(data.aliases) ? data.aliases.map(a => a.toLowerCase()) : [];
+          if (dId === clean || dId === prefix || dEmail === clean || dAliases.includes(clean) || dAliases.includes(prefix)) {
+            const remoteUser = { id: d.id, ...data };
+            Storage.addStudent(remoteUser);
+            return remoteUser;
+          }
+        }
+      } catch (_) {}
+    }
 
     return null;
   },
