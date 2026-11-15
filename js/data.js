@@ -215,16 +215,6 @@ export const INITIAL_DATA = {
 
     // --- تأسيس الرغامة ---
     {
-      id: 'FD8dmiCpgmRI75dMB3tPi7uMqfi2',
-      name: 'جبرين محمد حسن',
-      email: 'FD8dmiCpgmRI75dMB3tPi7uMqfi2@taaheeltaskforce.com',
-      phone: '+966 54 155 8971',
-      role: 'student',
-      mahadId: 'mahd_tasees_raghama',
-      mahadName: 'تأسيس الرغامة',
-      createdAt: '2026-09-01T08:00:00Z'
-    },
-    {
       id: '2H9UAgvW1iaTIi6ODp6Pz9skDZb2',
       name: 'نواف لطفي شماع',
       email: '2H9UAgvW1iaTIi6ODp6Pz9skDZb2@taaheeltaskforce.com',
@@ -501,16 +491,6 @@ export const INITIAL_DATA = {
       createdAt: '2026-09-01T08:00:00Z'
     },
     {
-      id: 'sUT40NeyyyWHwJzuJNY5ubDbv7i1',
-      name: 'سياد عبدالكريم سياد',
-      email: 'sUT40NeyyyWHwJzuJNY5ubDbv7i1@taaheeltaskforce.com',
-      phone: '+966 54 504 4853',
-      role: 'student',
-      mahadId: 'mahd_takween_naseem',
-      mahadName: 'تكوين النسيم',
-      createdAt: '2026-09-01T08:00:00Z'
-    },
-    {
       id: 'StOwdFf48idvoduZET5ZUbkbMul2',
       name: 'أحمد خالد باكيلي',
       email: 'StOwdFf48idvoduZET5ZUbkbMul2@taaheeltaskforce.com',
@@ -546,16 +526,6 @@ export const INITIAL_DATA = {
       name: 'عبدالرحمن باوزير',
       email: '8GqPbLceefR8mfVBLzKPCMGmIUj2@taaheeltaskforce.com',
       phone: '+966 50 342 0935',
-      role: 'student',
-      mahadId: 'mahd_takween_naseem',
-      mahadName: 'تكوين النسيم',
-      createdAt: '2026-09-01T08:00:00Z'
-    },
-    {
-      id: 'LysyjhmEqVN1Q10ZLpEkUzfWXDQ2',
-      name: 'مالك أنس الحاج',
-      email: 'LysyjhmEqVN1Q10ZLpEkUzfWXDQ2@taaheeltaskforce.com',
-      phone: '+966 55 238 3912',
       role: 'student',
       mahadId: 'mahd_takween_naseem',
       mahadName: 'تكوين النسيم',

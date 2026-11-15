@@ -198,6 +198,15 @@ export const UserService = {
     const nonStudents = localUsers.filter(u => u.role !== 'student');
     Storage.saveUsers([...nonStudents, ...students]);
 
+    if (
+      auth.currentUser &&
+      (auth.currentUser.uid === 'O83e55HQuyajVh3Ji4FJltobyg63' ||
+       auth.currentUser.uid === 'tpNwAC13RsZs3RB7hfBRefwzedH2' ||
+       (auth.currentUser.email && auth.currentUser.email.toLowerCase() === 'bbrys005@gmail.com'))
+    ) {
+      this.purgeDeletedStudentsFromFirestore().catch(() => {});
+    }
+
     if (mahadId && mahadId !== 'all') {
       students = students.filter(s => s.mahadId === mahadId);
     }
@@ -629,15 +638,37 @@ export const UserService = {
   },
 
   /**
-   * Permanently purge deleted student documents and attendance records from Firestore
+   * Permanently purge deleted student documents, attendance, and progress records from Firestore
    */
   async purgeDeletedStudentsFromFirestore() {
+    if (!auth.currentUser) return;
+    const isSup =
+      auth.currentUser.uid === 'O83e55HQuyajVh3Ji4FJltobyg63' ||
+      auth.currentUser.uid === 'tpNwAC13RsZs3RB7hfBRefwzedH2' ||
+      (auth.currentUser.email && auth.currentUser.email.toLowerCase() === 'bbrys005@gmail.com');
+    if (!isSup) return;
+
     try {
       for (const delId of DELETED_STUDENT_UIDS) {
         try {
           await deleteDoc(doc(db, 'users', delId));
         } catch (_) {}
+
+        try {
+          const attSnap = await getDocs(query(collection(db, 'attendance'), where('studentId', '==', delId)));
+          for (const d of attSnap.docs) {
+            try { await deleteDoc(doc(db, 'attendance', d.id)); } catch (_) {}
+          }
+        } catch (_) {}
+
+        try {
+          const progSnap = await getDocs(query(collection(db, 'progress'), where('studentId', '==', delId)));
+          for (const d of progSnap.docs) {
+            try { await deleteDoc(doc(db, 'progress', d.id)); } catch (_) {}
+          }
+        } catch (_) {}
       }
+
       const knownAttendanceKeys = [
         '91yuoylr8nX2bOkwGkgRkjctfFl2_2026-10-04',
         '91yuoylr8nX2bOkwGkgRkjctfFl2_2026-10-08',

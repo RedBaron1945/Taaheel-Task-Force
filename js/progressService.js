@@ -3,7 +3,7 @@
  * Computes points, percentages, and handles student task completion.
  */
 
-import { Storage } from './storage.js';
+import { Storage, DELETED_STUDENT_UIDS, isDeletedStudent } from './storage.js';
 import { AssignmentService } from './assignmentService.js';
 import { UserService } from './userService.js';
 import { db, auth, collection, doc, setDoc, getDocs, query, where, onSnapshot } from './firebase.js';
@@ -22,7 +22,7 @@ export const ProgressService = {
         const remoteProgress = {};
         snapshot.forEach(docSnap => {
           const data = docSnap.data();
-          if (data.studentId && data.assignmentId) {
+          if (data.studentId && data.assignmentId && !DELETED_STUDENT_UIDS.includes(data.studentId) && !isDeletedStudent(data.studentId)) {
             if (!remoteProgress[data.studentId]) remoteProgress[data.studentId] = {};
             remoteProgress[data.studentId][data.assignmentId] = data.completedSubtaskIds || [];
           }
@@ -32,7 +32,7 @@ export const ProgressService = {
         const merged = { ...remoteProgress };
         const currentLocal = Storage.getProgress() || {};
         for (const [sId, asgs] of Object.entries(currentLocal)) {
-          if (!merged[sId]) {
+          if (!merged[sId] && !DELETED_STUDENT_UIDS.includes(sId) && !isDeletedStudent(sId)) {
             merged[sId] = asgs;
           }
         }
@@ -229,7 +229,7 @@ export const ProgressService = {
         const remoteProgress = {};
         snapshot.forEach(docSnap => {
           const data = docSnap.data();
-          if (data.studentId && data.assignmentId) {
+          if (data.studentId && data.assignmentId && !DELETED_STUDENT_UIDS.includes(data.studentId) && !isDeletedStudent(data.studentId)) {
             if (!remoteProgress[data.studentId]) remoteProgress[data.studentId] = {};
             remoteProgress[data.studentId][data.assignmentId] = data.completedSubtaskIds || [];
           }

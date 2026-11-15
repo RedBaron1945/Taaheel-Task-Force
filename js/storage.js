@@ -21,7 +21,10 @@ export const DELETED_STUDENT_UIDS = [
   'sFtURW5zOSPu68halRL3u6IoZB03', // أبو بكر موسى عيسى مالا
   'odhZaV2Uq9VxqHQbbxAq2ZS94Ls1', // علي أبوبكر أبوبكر تيجاني
   '91yuoylr8nX2bOkwGkgRkjctfFl2', // خليل إبراهيم جابر
-  '2il7BvfDzhebZOUxUG1og0pxlS53'  // باوزير القديم
+  '2il7BvfDzhebZOUxUG1og0pxlS53', // باوزير القديم
+  'sUT40NeyyyWHwJzuJNY5ubDbv7i1', // سياد عبدالكريم سياد
+  'FD8dmiCpgmRI75dMB3tPi7uMqfi2', // جبرين محمد حسن
+  'LysyjhmEqVN1Q10ZLpEkUzfWXDQ2'  // مالك أنس الحاج
 ];
 
 export const isDeletedStudent = (u) => {
@@ -32,12 +35,28 @@ export const isDeletedStudent = (u) => {
   if (typeof u === 'object') {
     const name = String(u.name || '');
     const email = String(u.email || '');
-    if (name.includes('مالا') || name.includes('تيجاني') || name.includes('خليل إبراهيم')) return true;
-    if (email.includes('sFtURW5zOSPu68halRL3u6IoZB03') || email.includes('odhZaV2Uq9VxqHQbbxAq2ZS94Ls1') || email.includes('91yuoylr8nX2bOkwGkgRkjctfFl2')) return true;
+    const lowerEmail = email.toLowerCase();
+    if (
+      name.includes('مالا') ||
+      name.includes('تيجاني') ||
+      name.includes('خليل إبراهيم') ||
+      name.includes('سياد') ||
+      name.includes('جبرين محمد') ||
+      name.includes('مالك أنس') ||
+      name.includes('مالك انس')
+    ) return true;
+    if (
+      email.includes('sFtURW5zOSPu68halRL3u6IoZB03') ||
+      email.includes('odhZaV2Uq9VxqHQbbxAq2ZS94Ls1') ||
+      email.includes('91yuoylr8nX2bOkwGkgRkjctfFl2') ||
+      lowerEmail.includes('sut40neyyywhwjzujny5ubdbv7i1') ||
+      lowerEmail.includes('fd8dmicpgmri75dmb3tpi7umqfi2') ||
+      lowerEmail.includes('lysyjhmeqvn1q10zlpekuzfwxdq2')
+    ) return true;
     
     // Ensure Abdulrahman Bawazir has strictly ONE record: the new one (8GqPbLceefR8mfVBLzKPCMGmIUj2)
     const norm = name.replace(/\s+/g, '');
-    if ((norm === 'عبدالرحمنباوزير' || norm.includes('باوزير') || email.toLowerCase().includes('bawazir') || email.includes('2il7bvfdzhebzouxug1og0pxls53')) && id !== '8GqPbLceefR8mfVBLzKPCMGmIUj2') {
+    if ((norm === 'عبدالرحمنباوزير' || norm.includes('باوزير') || lowerEmail.includes('bawazir') || lowerEmail.includes('2il7bvfdzhebzouxug1og0pxls53')) && id !== '8GqPbLceefR8mfVBLzKPCMGmIUj2') {
       return true;
     }
   }
