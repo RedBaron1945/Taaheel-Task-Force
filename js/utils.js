@@ -192,7 +192,7 @@ export const Utils = {
   /**
    * Show confirmation modal
    */
-  confirm(message, title = 'تأكيد الإجراء') {
+  confirm(message, title = 'تأكيد الإجراء', options = {}) {
     return new Promise((resolve) => {
       const modal = document.getElementById('confirm-modal');
       const titleEl = document.getElementById('confirm-modal-title');
@@ -205,8 +205,18 @@ export const Utils = {
         return;
       }
 
+      const prevOkText = okBtn.textContent;
+      const prevOkClass = okBtn.className;
+
       titleEl.textContent = title;
       msgEl.textContent = message;
+      okBtn.textContent = options.confirmText || 'تأكيد';
+      if (options.variant === 'primary') {
+        okBtn.className = 'px-4 py-2 text-xs font-semibold text-white bg-blue-900 hover:bg-blue-950 rounded-xl shadow-xs transition-colors cursor-pointer';
+      } else {
+        okBtn.className = 'px-4 py-2 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 rounded-xl shadow-xs transition-colors cursor-pointer';
+      }
+
       modal.classList.remove('hidden');
       modal.style.display = 'flex';
 
@@ -227,6 +237,8 @@ export const Utils = {
       const cleanup = () => {
         okBtn.removeEventListener('click', handleOk);
         cancelBtn.removeEventListener('click', handleCancel);
+        okBtn.textContent = prevOkText;
+        okBtn.className = prevOkClass;
       };
 
       okBtn.addEventListener('click', handleOk);

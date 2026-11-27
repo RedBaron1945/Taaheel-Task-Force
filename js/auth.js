@@ -52,8 +52,26 @@ export const Auth = {
       onAuthStateChanged(auth, async (fbUser) => {
         try {
           if (fbUser) {
+            if (DELETED_STUDENT_UIDS.includes(fbUser.uid)) {
+              try { await fbSignOut(auth); } catch (_) {}
+              Storage.setCurrentUserId(null);
+              this.notifyListeners(null);
+              return;
+            }
             Storage.setCurrentUserId(fbUser.uid);
-            let user = await UserService.getUserById(fbUser.uid);
+            let user = null;
+            let existedInFirestore = false;
+            let needsRemoteNameFix = false;
+            try {
+              const docSnap = await getDoc(doc(db, 'users', fbUser.uid));
+              if (docSnap.exists()) {
+                existedInFirestore = true;
+                user = { id: docSnap.id, ...docSnap.data() };
+              }
+            } catch (_) {}
+            if (!user) {
+              user = await UserService.getUserById(fbUser.uid);
+            }
             if (!user) {
               user = await UserService.getUserByEmail(fbUser.email);
             }
@@ -88,11 +106,19 @@ export const Auth = {
               };
             }
             if (user) {
+              if (user.id === 'lNvo1cqasUZA4oct1q3BMgR0B4I3' && user.name === 'إبراهيم أنس فالته') {
+                user.name = 'إبراهيم أنس فلاتة';
+                needsRemoteNameFix = true;
+              }
               user.email = fbUser.email || user.email;
               Storage.addStudent(user);
-              if (user.role !== 'mahad_supervisor') {
+              if (user.role !== 'mahad_supervisor' && (!existedInFirestore || needsRemoteNameFix)) {
                 try {
-                  await setDoc(doc(db, 'users', fbUser.uid), user, { merge: true });
+                  if (existedInFirestore && needsRemoteNameFix) {
+                    await setDoc(doc(db, 'users', fbUser.uid), { name: user.name }, { merge: true });
+                  } else {
+                    await setDoc(doc(db, 'users', fbUser.uid), user, { merge: true });
+                  }
                 } catch (_) {}
               }
             }
@@ -224,6 +250,9 @@ export const Auth = {
             };
           }
           if (user) {
+            if (user.id === 'lNvo1cqasUZA4oct1q3BMgR0B4I3' && user.name === 'إبراهيم أنس فالته') {
+              user.name = 'إبراهيم أنس فلاتة';
+            }
             user.email = cred.user.email || user.email;
             Storage.addStudent(user);
             Storage.setCurrentUserId(user.id);

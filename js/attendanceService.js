@@ -6,6 +6,7 @@
 
 import { Storage, DELETED_STUDENT_UIDS, isDeletedStudent } from './storage.js';
 import { Utils } from './utils.js';
+import { NotificationService } from './notificationService.js';
 import { 
   db, 
   collection, 
@@ -270,9 +271,11 @@ export const AttendanceService = {
       detail: { date: dateStr, action: 'batch-recorded', count: updatedRecords.length, status } 
     }));
 
-    // 2. Atomic Cloud Firestore writeBatch
     try {
       await batch.commit();
+      if (status === 'absent') {
+        NotificationService.triggerAbsenceNotifications(studentIds, dateStr).catch(() => {});
+      }
     } catch (err) {
       console.error('Firestore batch record error:', err);
       throw err;
@@ -353,6 +356,9 @@ export const AttendanceService = {
     // 2. Persist to Cloud Firestore
     try {
       await setDoc(doc(db, 'attendance', recordId), record);
+      if (status === 'absent') {
+        NotificationService.triggerAbsenceNotifications([studentId], dateStr).catch(() => {});
+      }
     } catch (err) {
       console.error('Firestore attendance write error:', err);
       throw err;

@@ -65,6 +65,19 @@ wrangler.jsonc        إعدادات النشر على Cloudflare
 python3 tools/generate-icons.py
 ```
 
+## إشعارات الدفع
+
+يرسل الإشعارات Worker مستقل في `cloudflare-worker/` (اسمه `taaheel-push-worker`) ولا يؤثر على استضافة الموقع. لا يوجد فيه أي سر داخل الملفات، والأسرار تُضبط بأوامر Wrangler فقط:
+
+```bash
+cd cloudflare-worker
+npx wrangler secret put FIREBASE_CLIENT_EMAIL
+npx wrangler secret put FIREBASE_PRIVATE_KEY
+npx wrangler deploy
+```
+
+مفتاح VAPID العام يُضبط في `.env` باسم `VITE_FIREBASE_VAPID_KEY` أو في Firestore ضمن `settings/notifications`. وللنسخة الاحتياطية من Web Push يولّد `node tools/generate-vapid.mjs` زوج المفاتيح.
+
 ## النشر
 
 شغّل `npm run build` ثم انشر مجلد `dist/`:

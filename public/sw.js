@@ -1,10 +1,9 @@
 /**
  * Service Worker for Platform «مرحلة التأهيل»
- * Provides instant 0ms offline and low-bandwidth caching.
- * Employs Stale-While-Revalidate for app shell and Cache-First for static assets.
+ * Provides instant 0ms offline caching + Android & iOS PWA Push Notifications.
  */
 
-const CACHE_NAME = 'taheel-cache-v8';
+const CACHE_NAME = 'taheel-cache-v9';
 const STATIC_ASSETS = [
   '/',
   '/index.html',
@@ -107,7 +106,6 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       caches.match(event.request).then((cachedResponse) => {
         if (cachedResponse) {
-          // Fetch update in background for assets
           fetch(event.request).then((networkResponse) => {
             if (networkResponse && networkResponse.status === 200) {
               const clone = networkResponse.clone();
@@ -124,6 +122,160 @@ self.addEventListener('fetch', (event) => {
           }
           return networkResponse;
         });
+      })
+    );
+  }
+});
+
+// ============================================================
+// Web Push & FCM Background Notifications (Android & iOS 16.4+ PWA)
+// Unified inside /sw.js to preserve offline caching and avoid dual-SW conflicts
+// ============================================================
+const recentPushKeys = new Map();
+
+function shouldSkipDuplicatePush(dedupeKey) {
+  if (!dedupeKey) return false;
+  const now = Date.now();
+  for (const [k, ts] of recentPushKeys.entries()) {
+    if (now - ts > 60000) recentPushKeys.delete(k);
+  }
+  if (recentPushKeys.has(dedupeKey)) {
+    return true;
+  }
+  recentPushKeys.set(dedupeKey, now);
+  return false;
+}
+
+self.addEventListener('push', (event) => {
+  let raw = {};
+  let fallbackText = '';
+
+  if (event.data) {
+    try {
+      raw = event.data.json() || {};
+    } catch (_) {
+      try {
+        fallbackText = event.data.text() || '';
+      } catch (_) {}
+    }
+  }
+
+  // Strictly prioritize FCM Data-only payload (with legacy Web Push payload fallback)
+  const fcmData = (raw && typeof raw.data === 'object' && raw.data) ? raw.data : {};
+  const title = fcmData.title || raw.title || 'مرحلة التأهيل';
+  const body =
+    fcmData.body ||
+    raw.body ||
+    fallbackText ||
+    'لديك تنبيه جديد في منصة مرحلة التأهيل';
+  const rawTargetUrl = fcmData.url || raw.url || '/';
+  let targetUrl = '/';
+  try {
+    const parsed = new URL(rawTargetUrl, self.location.origin);
+    targetUrl = parsed.origin === self.location.origin ? (parsed.pathname + parsed.search + parsed.hash) : '/';
+  } catch (_) {
+    targetUrl = '/';
+  }
+
+  const notificationId = fcmData.id || raw.id || null;
+  const tag =
+    fcmData.tag ||
+    raw.tag ||
+    (notificationId ? `taheel-${notificationId}` : 'taheel-push');
+
+  const dedupeKey = notificationId || (tag !== 'taheel-push' ? `${tag}:${title}:${body}` : null);
+  if (shouldSkipDuplicatePush(dedupeKey)) {
+    return;
+  }
+
+  event.waitUntil((async () => {
+    const windowClients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    const visibleClients = windowClients.filter(c => c.visibilityState === 'visible' || c.focused);
+
+    // If app is open in foreground, delegate to unified OS_SHOWN_IDS deduper to avoid double notifications
+    if (visibleClients.length > 0) {
+      for (const client of visibleClients) {
+        client.postMessage({
+          type: 'FCM_PUSH_PAYLOAD',
+          payload: { id: notificationId, title, body, url: targetUrl, tag }
+        });
+      }
+      return;
+    }
+
+    // Prevent stacking duplicate OS notifications for the same tag
+    if (notificationId && typeof self.registration.getNotifications === 'function') {
+      try {
+        const existing = await self.registration.getNotifications({ tag });
+        if (existing && existing.length > 0) return;
+      } catch (_) {}
+    }
+
+    await self.registration.showNotification(title, {
+      body,
+      icon: '/pwa-192x192.png',
+      badge: '/favicon-32x32.png',
+      dir: 'rtl',
+      lang: 'ar',
+      tag,
+      renotify: !notificationId && Boolean(fcmData.renotify === 'true' || fcmData.renotify === true),
+      vibrate: [160, 80, 160],
+      data: {
+        url: targetUrl,
+        notificationId
+      }
+    });
+  })());
+});
+
+// Handle notification click: focus existing window or open data.url cleanly
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const notifData = event.notification.data || {};
+  const rawUrl = notifData.url || '/';
+  let targetFullUrl = self.location.origin + '/';
+  try {
+    const resolved = new URL(rawUrl, self.location.origin);
+    if (resolved.origin === self.location.origin) {
+      targetFullUrl = resolved.href;
+    }
+  } catch (_) {}
+
+  event.waitUntil((async () => {
+    const clientList = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    for (const client of clientList) {
+      if ('focus' in client) {
+        await client.focus();
+        if (notifData.notificationId) {
+          client.postMessage({ type: 'MARK_NOTIF_SHOWN', id: notifData.notificationId });
+        }
+        if (targetFullUrl && client.url !== targetFullUrl && 'navigate' in client) {
+          await client.navigate(targetFullUrl).catch(() => {});
+        }
+        return;
+      }
+    }
+    if (self.clients.openWindow) {
+      await self.clients.openWindow(targetFullUrl);
+    }
+  })());
+});
+
+// Handle direct notification triggers from active pages
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'SHOW_NOTIFICATION') {
+    const p = event.data.payload || {};
+    event.waitUntil(
+      self.registration.showNotification(p.title || 'مرحلة التأهيل', {
+        body: p.body || '',
+        icon: '/pwa-192x192.png',
+        badge: '/favicon-32x32.png',
+        dir: 'rtl',
+        lang: 'ar',
+        tag: p.tag || ('taheel-' + Date.now()),
+        renotify: true,
+        vibrate: [140, 60, 140],
+        data: { url: p.url || '/' }
       })
     );
   }

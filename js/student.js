@@ -8,6 +8,7 @@ import { ProgressService } from './progressService.js';
 import { Utils } from './utils.js';
 import { Storage } from './storage.js';
 import { UserService } from './userService.js';
+import { NotificationService } from './notificationService.js';
 import confetti from 'canvas-confetti';
 
 /**
@@ -353,6 +354,10 @@ export const StudentView = {
     const endDates = allAsgs.map(a => a.endDate).filter(Boolean).sort();
     const latestEndDate = endDates.length > 0 ? endDates[endDates.length - 1] : null;
     const firstStartDate = startDates.length > 0 ? startDates[0] : null;
+
+    if (latestEndDate) {
+      NotificationService.checkDeadlineAutoNotification(student, latestEndDate, stats.overallPercentage).catch(() => {});
+    }
 
     const updateDeadlinePill = () => {
       if (!deadlinePillEl) return;

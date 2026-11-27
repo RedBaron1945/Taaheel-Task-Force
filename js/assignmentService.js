@@ -6,6 +6,7 @@
 import { Storage } from './storage.js';
 import { Utils } from './utils.js';
 import { INITIAL_DATA } from './data.js';
+import { NotificationService } from './notificationService.js';
 import { 
   db, 
   auth, 
@@ -255,10 +256,12 @@ export const AssignmentService = {
       await this.distribute100PointsEvenly();
       const updated = (await this.getAllAssignments()).find(a => a.id === newId) || newAssignment;
       window.dispatchEvent(new CustomEvent('assignments-updated', { detail: assignments }));
+      NotificationService.triggerNewAssignmentNotification(updated).catch(() => {});
       return updated;
     }
 
     window.dispatchEvent(new CustomEvent('assignments-updated', { detail: assignments }));
+    NotificationService.triggerNewAssignmentNotification(newAssignment).catch(() => {});
     return newAssignment;
   },
 

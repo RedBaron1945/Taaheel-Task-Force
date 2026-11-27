@@ -1,0 +1,18 @@
+# Dedicated Push API Worker — deployed separately from static site Worker `taaheel-task-force` (/wrangler.jsonc).
+# Does NOT overwrite or affect website hosting.
+name = "taaheel-push-worker"
+main = "push-worker.js"
+compatibility_date = "2026-03-01"
+
+[vars]
+FIREBASE_PROJECT_ID = "taaheeltaskforce"
+FIRESTORE_DATABASE_ID = "(default)"
+VAPID_SUBJECT = "mailto:bbrys005@gmail.com"
+ALLOWED_ORIGIN = "https://taaheel-task-force.bbrys005.workers.dev"
+
+# Secrets (NEVER commit here — set via `npx wrangler secret put <NAME>`):
+# - FIREBASE_CLIENT_EMAIL
+# - FIREBASE_PRIVATE_KEY
+# - VAPID_PUBLIC_KEY (optional legacy Web Push fallback)
+# - VAPID_PRIVATE_JWK (optional legacy Web Push fallback)
+

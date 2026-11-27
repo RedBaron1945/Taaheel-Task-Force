@@ -134,6 +134,49 @@ service cloud.firestore {
         (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
     }
 
+    function isValidPushSubscription(data) {
+      return data.keys().hasAll(['id', 'userId', 'platform', 'permission']) &&
+        data.keys().hasOnly([
+          'id', 'userId', 'userName', 'role', 'mahadId', 'platform',
+          'isStandalone', 'permission', 'hasPushSubscription', 'subscription',
+          'fcmToken', 'fcmUpdatedAt', 'deviceId', 'provider', 'updatedAt'
+        ]) &&
+        data.id is string && data.id.size() >= 1 && data.id.size() <= 160 &&
+        data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        data.platform in ['android', 'ios', 'desktop'] &&
+        data.permission in ['granted', 'default', 'denied'] &&
+        (!('userName' in data) || (data.userName is string && data.userName.size() <= 120)) &&
+        (!('role' in data) || data.role in ['supervisor', 'admin', 'attendance', 'attendanceAdmin', 'mahad_supervisor', 'student']) &&
+        (!('mahadId' in data) || (data.mahadId is string && data.mahadId.size() <= 80)) &&
+        (!('isStandalone' in data) || data.isStandalone is bool) &&
+        (!('hasPushSubscription' in data) || data.hasPushSubscription is bool) &&
+        (!('subscription' in data) || data.subscription == null || data.subscription is map) &&
+        (!('fcmToken' in data) || data.fcmToken == null || (data.fcmToken is string && data.fcmToken.size() >= 1 && data.fcmToken.size() <= 4096)) &&
+        (!('fcmUpdatedAt' in data) || (data.fcmUpdatedAt is string && data.fcmUpdatedAt.size() >= 1 && data.fcmUpdatedAt.size() <= 64)) &&
+        (!('deviceId' in data) || (data.deviceId is string && data.deviceId.size() >= 1 && data.deviceId.size() <= 80 && data.deviceId.matches('^[a-zA-Z0-9_\\-]+$'))) &&
+        (!('provider' in data) || data.provider in ['fcm', 'webpush', 'both']) &&
+        (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll(['id', 'title', 'body', 'type', 'targetStudentIds', 'createdAt']) &&
+        data.keys().hasOnly([
+          'id', 'title', 'body', 'type', 'targetMode', 'targetStudentIds',
+          'targetSummary', 'senderId', 'senderName', 'url', 'createdAt'
+        ]) &&
+        data.id is string && data.id.size() <= 128 &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+        data.body is string && data.body.size() >= 1 && data.body.size() <= 1000 &&
+        data.type in ['custom', 'auto_new_assignment', 'auto_absence', 'auto_deadline', 'auto_attendance'] &&
+        data.targetStudentIds is list && data.targetStudentIds.size() >= 1 && data.targetStudentIds.size() <= 500 &&
+        (!('targetMode' in data) || (data.targetMode is string && data.targetMode.size() <= 40)) &&
+        (!('targetSummary' in data) || (data.targetSummary is string && data.targetSummary.size() <= 200)) &&
+        (!('senderId' in data) || (data.senderId is string && data.senderId.size() <= 128)) &&
+        (!('senderName' in data) || (data.senderName is string && data.senderName.size() <= 120)) &&
+        (!('url' in data) || (data.url is string && data.url.size() <= 300)) &&
+        data.createdAt is string && data.createdAt.size() <= 64;
+    }
+
 
     // ============================================
     // 1. دليل المستخدمين والطلاب (Users) - حماية PII
@@ -274,13 +317,77 @@ service cloud.firestore {
     // 6. الإعدادات العامة (Settings)
     // ============================================
     match /settings/{settingId} {
-      allow read: if isSupervisor();
+      // يمكن للمستخدمين المسجلين قراءة وثيقة إعدادات الإشعارات التلقائية العامة فقط
+      allow get: if isValidId(settingId) && (isSupervisor() || (isAuthenticated() && settingId == 'notifications'));
+      allow list: if isSupervisor();
       allow write: if isSupervisor() && isValidId(settingId);
     }
 
 
     // ============================================
-    // 7. وثيقة اختبار الاتصال (Test) - مغلقة تماماً
+    // 7. اشتراكات إشعارات الأجهزة (Push Subscriptions - Android / iOS PWA)
+    // ============================================
+    match /push_subscriptions/{subId} {
+      allow get: if isAuthenticated() && isValidId(subId) && (
+        isSupervisor() ||
+        resource.data.userId == request.auth.uid
+      );
+      allow list: if isSupervisor() || (
+        isAuthenticated() && resource.data.userId == request.auth.uid
+      );
+      allow create: if isValidId(subId) &&
+        isValidPushSubscription(request.resource.data) &&
+        request.resource.data.id == subId && (
+          isSupervisor() || (
+            isAuthenticated() &&
+            request.resource.data.userId == request.auth.uid
+          )
+        );
+      allow update: if isValidId(subId) &&
+        isValidPushSubscription(request.resource.data) &&
+        request.resource.data.id == resource.data.id &&
+        request.resource.data.userId == resource.data.userId &&
+        (!('deviceId' in resource.data) || (
+          ('deviceId' in request.resource.data) &&
+          request.resource.data.deviceId == resource.data.deviceId
+        )) && (
+          isSupervisor() || (
+            isAuthenticated() &&
+            resource.data.userId == request.auth.uid &&
+            request.resource.data.userId == request.auth.uid
+          )
+        );
+      allow delete: if isValidId(subId) && (
+        isSupervisor() ||
+        (isAuthenticated() && resource.data.userId == request.auth.uid)
+      );
+    }
+
+
+    // ============================================
+    // 8. سجل الإشعارات والتنبيهات (Notifications)
+    // ============================================
+    match /notifications/{notifId} {
+      allow get: if isAuthenticated() && isValidId(notifId) && (
+        isSupervisor() ||
+        (request.auth.uid in resource.data.targetStudentIds)
+      );
+      allow list: if isSupervisor() || (
+        isAuthenticated() && (request.auth.uid in resource.data.targetStudentIds)
+      );
+      allow create: if isValidId(notifId) && isValidNotification(request.resource.data) && (
+        isSupervisor() || (
+          isAttendanceOfficer() &&
+          request.resource.data.type == 'auto_absence' &&
+          request.resource.data.senderId == request.auth.uid
+        )
+      );
+      allow update, delete: if isSupervisor() && isValidId(notifId);
+    }
+
+
+    // ============================================
+    // 9. وثيقة اختبار الاتصال (Test) - مغلقة تماماً
     // ============================================
     match /test/{docId} {
       allow read, write: if false;

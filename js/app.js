@@ -13,6 +13,7 @@ import { StudentView } from './student.js';
 import { SupervisorView } from './supervisor.js';
 import { AttendanceView } from './attendance.js';
 import { AttendanceService } from './attendanceService.js';
+import { NotificationService } from './notificationService.js';
 import { Utils } from './utils.js';
 
 export const App = {
@@ -38,6 +39,11 @@ export const App = {
 
       // 3. Check section match
       if (allowedSections.length > 0 && !allowedSections.includes(this.activeSection)) {
+        return;
+      }
+
+      // 4. Preserve General Supervisor Notifications workspace from disruptive full remounts
+      if (this.activeSection === 'notifications' || (this.activeSection === 'dashboard' && SupervisorView.activeTab === 'notifications')) {
         return;
       }
 
@@ -132,6 +138,13 @@ export const App = {
         });
         this.realtimeUnsubs.push(uAsg);
       }
+
+      // Subscribe to targeted notifications & sync existing device permission for all authenticated roles
+      const uNotif = NotificationService.subscribeToUserNotifications(user, () => {
+        this.updateHeaderNotifBadge();
+      });
+      this.realtimeUnsubs.push(uNotif);
+      NotificationService.syncExistingPermissionIfGranted(user);
     };
 
     // Setup global auth listener with user change protection
@@ -175,6 +188,15 @@ export const App = {
     });
 
     this.setupSupportModalEvents();
+
+    window.addEventListener('notifications-inbox-updated', () => {
+      this.updateHeaderNotifBadge();
+    });
+    window.addEventListener('storage', (e) => {
+      if (e.key === 'taheel_notif_seen_ids_v1') {
+        this.updateHeaderNotifBadge();
+      }
+    });
 
     // Fast-boot watchdog: ensure "جارٍ تهيئة منصة مرحلة التأهيل..." never hangs
     setTimeout(() => {
@@ -403,17 +425,22 @@ export const App = {
       ? `<img src="${customLogo}" alt="الشعار" class="h-10 w-10 sm:h-14 sm:w-14 md:h-16 md:w-auto max-w-[120px] sm:max-w-[180px] rounded-xl object-contain bg-white border border-amber-200/60 p-1 shrink-0 shadow-2xs select-none pointer-events-none" />`
       : `<div class="w-10 h-10 sm:w-12 sm:h-12 rounded-xl bg-gradient-to-br from-blue-900 via-blue-950 to-blue-900 text-amber-300 flex items-center justify-center font-bold text-base sm:text-lg shrink-0 shadow-sm border border-amber-400/40 select-none pointer-events-none">ت</div>`;
 
-    const colsClass = role === 'supervisor' ? 'grid-cols-3' : 'grid-cols-1';
+    const colsClass = role === 'supervisor' ? 'grid-cols-4' : 'grid-cols-1';
     const showBottomNav = role === 'supervisor';
+
+    const showHeaderBack = role === 'supervisor' && this.activeSection !== 'hub';
 
     root.innerHTML = `
       <div class="min-h-screen flex flex-col site-pattern-bg text-slate-900 ${showBottomNav ? 'pb-24 md:pb-6' : 'pb-6'}">
         <!-- Top App Bar with Uniform max-w-5xl Architecture aligned with Content -->
         <header class="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-stone-200/80 px-3 sm:px-6 md:px-8 py-2.5 sm:py-3 shadow-xs">
-          <div class="max-w-5xl mx-auto flex items-center justify-between gap-2.5 sm:gap-4">
+          <div class="max-w-5xl mx-auto flex items-center justify-between gap-2 sm:gap-4">
             
-            <!-- Zone 1: Brand & Logo (Optimized for full mobile readability with zero truncation) -->
-            <div class="flex items-center gap-2 sm:gap-3 shrink-0">
+            <!-- Zone 1: Back Arrow (sub-views) + Brand & Logo -->
+            <div class="flex items-center gap-2 sm:gap-3 shrink-0 min-w-0">
+              <button id="btn-header-back" type="button" class="${showHeaderBack ? 'flex' : 'hidden'} h-10 w-10 items-center justify-center rounded-xl text-slate-700 hover:text-blue-950 hover:bg-stone-100 active:scale-95 transition-all cursor-pointer shrink-0 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-blue-600" aria-label="رجوع إلى الخيارات الرئيسية" title="رجوع إلى الخيارات الرئيسية">
+                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M9 5l7 7-7 7"/></svg>
+              </button>
               ${headerLogoHtml}
               <div class="flex flex-col justify-center shrink-0">
                 <span class="text-base sm:text-lg md:text-xl font-black text-slate-900 tracking-tight leading-tight whitespace-nowrap">
@@ -431,42 +458,55 @@ export const App = {
               ${this.renderNavLinksHtml(role)}
             </div>
 
-            <!-- Zone 3: Global Sync Indicator & Account Actions (Clearly separated) -->
-            <div class="flex items-center gap-2 sm:gap-3 shrink-0">
+            <!-- Zone 3: Global Sync Indicator & Overflow Menu (⋮) -->
+            <div class="flex items-center gap-2 shrink-0">
               <!-- Global Cloud Sync Info Widget -->
               <div id="global-sync-pill" class="flex items-center gap-1.5 sm:gap-2 px-2.5 py-1.5 rounded-xl bg-stone-100/90 hover:bg-stone-200/70 border border-stone-200/90 text-xs text-slate-700 transition-all select-none shadow-2xs" title="المزامنة السحابية نشطة">
-                <!-- Green Dot Indicator -->
                 <span class="relative flex h-2 w-2 sm:h-2.5 sm:w-2.5 shrink-0">
                   <span id="global-sync-ping" class="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
                   <span id="global-sync-dot" class="relative inline-flex rounded-full h-2 w-2 sm:h-2.5 sm:w-2.5 bg-emerald-600"></span>
                 </span>
-
-                <!-- Text: آخر تحديث: HH:MM ص -->
-                <div class="flex items-center gap-1 text-[10px] sm:text-xs font-semibold text-stone-600">
-                  <span class="text-stone-500 font-medium hidden sm:inline">آخر تحديث:</span>
-                  <span id="global-sync-time" class="font-mono font-bold text-slate-800 tabular-nums">--:--</span>
-                </div>
-
-                <!-- Re-sync trigger button -->
                 <button id="btn-global-resync" type="button" class="p-1 -mr-1 rounded-lg text-stone-500 hover:text-blue-900 hover:bg-white active:scale-90 transition-all cursor-pointer" title="إعادة المزامنة والتحديث الآن">
                   <svg id="global-resync-icon" class="w-3.5 h-3.5 transition-transform" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
                 </button>
               </div>
 
               <!-- PWA Install Action Button (Auto-shows when installable on mobile) -->
-              <button id="btn-pwa-install" type="button" class="btn-pwa-install-action hidden h-8.5 px-2.5 sm:px-3 items-center justify-center gap-1.5 rounded-xl bg-blue-50 hover:bg-blue-100 active:scale-95 text-blue-900 border border-blue-200/90 shadow-2xs transition-all cursor-pointer focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-blue-500 shrink-0" aria-label="تثبيت مرحلة التأهيل" title="تثبيت تطبيق مرحلة التأهيل على هاتفك">
+              <button id="btn-pwa-install" type="button" class="btn-pwa-install-action hidden h-9 px-2.5 sm:px-3 items-center justify-center gap-1.5 rounded-xl bg-blue-50 hover:bg-blue-100 active:scale-95 text-blue-900 border border-blue-200/90 shadow-2xs transition-all cursor-pointer focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-blue-500 shrink-0" aria-label="تثبيت مرحلة التأهيل" title="تثبيت تطبيق مرحلة التأهيل على هاتفك">
                 <svg class="w-3.5 h-3.5 text-blue-700 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
                 <span class="text-xs font-bold text-blue-900 hidden sm:inline">تثبيت</span>
               </button>
 
-              <!-- Clear Visual Divider between Info and Action -->
-              <div class="h-6 w-px bg-stone-300/80 shrink-0"></div>
+              <!-- Header Overflow Menu (⋮) containing Bell, Support, and Logout -->
+              <div class="relative" id="header-more-wrapper">
+                <button id="btn-header-more" type="button" class="relative h-10 w-10 flex items-center justify-center rounded-xl bg-stone-100/90 hover:bg-stone-200/80 active:scale-95 text-slate-700 hover:text-slate-950 border border-stone-200/90 shadow-2xs transition-all cursor-pointer focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-blue-600 shrink-0" aria-label="المزيد من الخيارات" aria-haspopup="menu" aria-expanded="false" title="المزيد">
+                  <svg class="w-5 h-5" fill="currentColor" viewBox="0 0 24 24"><circle cx="12" cy="5.5" r="1.75"/><circle cx="12" cy="12" r="1.75"/><circle cx="12" cy="18.5" r="1.75"/></svg>
+                  <span id="header-notif-ping" class="hidden pointer-events-none absolute -top-1.5 -left-1.5 h-5 w-5 rounded-full bg-rose-400 opacity-75 animate-ping"></span>
+                  <span id="header-notif-badge" class="hidden pointer-events-none absolute -top-1.5 -left-1.5 min-w-[20px] h-5 px-1 rounded-full bg-rose-600 text-white text-[11px] font-black items-center justify-center shadow-sm ring-2 ring-white tabular-nums leading-none">0</span>
+                </button>
 
-              <!-- Main Logout Action Button (Distinct Red Action Style) -->
-              <button id="btn-logout" type="button" class="h-8.5 px-2.5 sm:px-3 flex items-center justify-center gap-1.5 rounded-xl bg-red-50 hover:bg-red-100 active:scale-95 text-red-700 border border-red-200/90 shadow-2xs transition-all cursor-pointer focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-red-500 shrink-0" aria-label="تسجيل الخروج" title="تسجيل الخروج من المنصة">
-                <svg class="w-4 h-4 text-red-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1"/></svg>
-                <span class="text-xs font-bold text-red-700 hidden sm:inline">خروج</span>
-              </button>
+                <div id="header-more-menu" role="menu" class="hidden absolute left-0 mt-2 w-56 rounded-2xl bg-white border border-stone-200 shadow-xl py-1.5 z-50 origin-top-left">
+                  <button id="btn-header-notifications" type="button" role="menuitem" class="w-full min-h-[44px] px-3.5 py-2.5 flex items-center justify-between gap-2.5 text-right text-xs sm:text-sm font-bold text-slate-800 hover:bg-stone-50 transition-colors cursor-pointer">
+                    <span class="flex items-center gap-2.5">
+                      <svg class="w-4 h-4 text-amber-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9"/></svg>
+                      <span>صندوق الإشعارات</span>
+                    </span>
+                    <span id="header-menu-notif-count" class="hidden min-w-[22px] h-[22px] px-1.5 rounded-full bg-rose-600 text-white text-[11px] font-black items-center justify-center shadow-2xs tabular-nums leading-none">0</span>
+                  </button>
+
+                  <button id="btn-site-support" type="button" role="menuitem" class="btn-open-support w-full min-h-[44px] px-3.5 py-2.5 flex items-center gap-2.5 text-right text-xs sm:text-sm font-bold text-slate-800 hover:bg-stone-50 transition-colors cursor-pointer">
+                    <svg class="w-4 h-4 text-blue-800 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8.228 9c.549-1.165 2.03-2 3.772-2 2.21 0 4 1.343 4 3 0 1.4-1.278 2.575-3.006 2.907-.542.104-.994.54-.994 1.093m0 3h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+                    <span>تواجه مشكلة؟ اقتراح؟</span>
+                  </button>
+
+                  <div class="my-1 border-t border-stone-100"></div>
+
+                  <button id="btn-logout" type="button" role="menuitem" class="w-full min-h-[44px] px-3.5 py-2.5 flex items-center gap-2.5 text-right text-xs sm:text-sm font-bold text-red-700 hover:bg-red-50 transition-colors cursor-pointer">
+                    <svg class="w-4 h-4 text-red-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1"/></svg>
+                    <span>تسجيل الخروج</span>
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
         </header>
@@ -477,17 +517,17 @@ export const App = {
           <span>وضع عدم الاتصال / شبكة ضعيفة — يتم حفظ بياناتك ومزامنتها تلقائياً فور عودة الاتصال.</span>
         </div>
 
+        <!-- Android & Apple iOS Notification Activation Prompt Host -->
+        <div id="notif-activation-banner-host" class="max-w-5xl w-full mx-auto px-3 sm:px-6 md:px-8 empty:hidden pt-3 sm:pt-4"></div>
+
         <!-- Main Content Area with Perfectly Matched max-w-5xl Width -->
         <main class="flex-1 max-w-5xl w-full mx-auto px-3 sm:px-6 md:px-8 py-4 sm:py-6" id="main-view-container">
           <!-- Active view mounted here -->
         </main>
 
-        <!-- Global Site Footer across All Authenticated Sections -->
-        <footer class="w-full max-w-5xl mx-auto px-4 py-6 sm:py-8 mt-auto text-center relative z-10 flex flex-col items-center gap-1 border-t border-stone-200/80">
-          <div class="text-xs sm:text-sm font-semibold text-slate-700">منصة مرحلة التأهيل © 2026</div>
-          <button type="button" id="btn-site-support" class="btn-open-support text-xs text-[#1e3a8a] hover:text-[#172554] font-bold hover:underline cursor-pointer focus:outline-hidden rounded-md py-0.5">
-            تواجه مشكلة؟ اقتراح؟
-          </button>
+        <!-- Quiet Global Site Footer -->
+        <footer id="app-global-footer" class="w-full max-w-5xl mx-auto px-4 py-5 mt-auto text-center relative z-10 border-t border-stone-200/70">
+          <div class="text-xs font-medium text-stone-500">منصة مرحلة التأهيل © 2026</div>
         </footer>
 
         <!-- Mobile Bottom Navigation Bar (Shown for multi-tab supervisor view only) -->
@@ -499,8 +539,40 @@ export const App = {
       </div>
     `;
 
-    // Hook Logout with confirmation (Header & Mobile)
+    // Header overflow menu (⋮) toggle & outside click close
+    const moreBtn = root.querySelector('#btn-header-more');
+    const moreMenu = root.querySelector('#header-more-menu');
+    const closeMoreMenu = () => {
+      if (!moreMenu || !moreBtn) return;
+      moreMenu.classList.add('hidden');
+      moreBtn.setAttribute('aria-expanded', 'false');
+    };
+    moreBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (!moreMenu) return;
+      const willOpen = moreMenu.classList.contains('hidden');
+      moreMenu.classList.toggle('hidden', !willOpen);
+      moreBtn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+    });
+    if (this._headerMenuDocClickHandler) {
+      document.removeEventListener('click', this._headerMenuDocClickHandler);
+    }
+    this._headerMenuDocClickHandler = (e) => {
+      if (!e.target.closest('#header-more-wrapper')) {
+        closeMoreMenu();
+      }
+    };
+    document.addEventListener('click', this._headerMenuDocClickHandler);
+
+    // Header Back Arrow -> Return to Supervisor Hub
+    root.querySelector('#btn-header-back')?.addEventListener('click', () => {
+      closeMoreMenu();
+      this.switchSection('hub');
+    });
+
+    // Hook Logout with confirmation
     const handleLogout = async () => {
+      closeMoreMenu();
       const confirmed = await Utils.confirm('هل ترغب في تسجيل الخروج من المنصة؟', 'تأكيد تسجيل الخروج');
       if (confirmed) {
         await Auth.logout();
@@ -512,9 +584,15 @@ export const App = {
       btn.addEventListener('click', handleLogout);
     });
 
+    // Close menu when support clicked
+    root.querySelector('#btn-site-support')?.addEventListener('click', () => {
+      closeMoreMenu();
+    });
+
     // Hook desktop nav clicks
     root.querySelectorAll('#desktop-nav-links .nav-link-btn').forEach(btn => {
       btn.addEventListener('click', () => {
+        closeMoreMenu();
         this.switchSection(btn.dataset.section);
       });
     });
@@ -522,6 +600,7 @@ export const App = {
     // Hook mobile bottom nav clicks
     root.querySelectorAll('#mobile-bottom-nav .mobile-tab-btn').forEach(btn => {
       btn.addEventListener('click', () => {
+        closeMoreMenu();
         if (btn.dataset.section) {
           this.switchSection(btn.dataset.section);
         }
@@ -530,6 +609,14 @@ export const App = {
 
     // Hook Global Cloud Sync Pill & Indicator
     this.initGlobalSync(root);
+
+    // Hook Header Notifications Bell (inside ⋮ menu) & Activation Banner
+    root.querySelector('#btn-header-notifications')?.addEventListener('click', () => {
+      closeMoreMenu();
+      this.openNotificationsInboxModal();
+    });
+    this.updateHeaderNotifBadge();
+    this.renderNotificationActivationBanner();
 
     this.mountCurrentSection();
   },
@@ -540,15 +627,11 @@ export const App = {
   initGlobalSync(root) {
     const syncDot = root.querySelector('#global-sync-dot');
     const syncPing = root.querySelector('#global-sync-ping');
-    const syncTime = root.querySelector('#global-sync-time');
     const resyncBtn = root.querySelector('#btn-global-resync');
     const resyncIcon = root.querySelector('#global-resync-icon');
 
     const updateHeaderSync = (state = {}) => {
-      if (!syncDot || !syncTime) return;
-      const now = state.lastSyncTime ? new Date(state.lastSyncTime) : new Date();
-      const timeStr = now.toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' });
-      syncTime.textContent = timeStr;
+      if (!syncDot) return;
 
       if (state.status === 'syncing') {
         if (syncPing) syncPing.className = 'animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75';
@@ -565,8 +648,8 @@ export const App = {
       }
     };
 
-    // Set initial timestamp
-    updateHeaderSync({ status: 'synced', lastSyncTime: new Date().toISOString() });
+    // Set initial status
+    updateHeaderSync({ status: 'synced' });
 
     // Listen to sync events across the entire app
     window.addEventListener('attendance-sync-status', (e) => {
@@ -575,13 +658,6 @@ export const App = {
     window.addEventListener('app-sync-status', (e) => {
       updateHeaderSync(e.detail);
     });
-
-    // Global periodic silent auto-sync every 10 seconds
-    setInterval(() => {
-      if (syncTime && !document.hidden) {
-        updateHeaderSync({ status: 'synced', lastSyncTime: new Date().toISOString() });
-      }
-    }, 10000);
 
     // Manual Re-sync Click (Works across all pages)
     if (resyncBtn) {
@@ -613,16 +689,21 @@ export const App = {
     } else if (role === 'supervisor') {
       const isHub = this.activeSection === 'hub';
       const isDashboard = this.activeSection === 'dashboard';
+      const isNotifications = this.activeSection === 'notifications';
       const isAttendance = this.activeSection === 'attendance';
       return `
         <div class="flex items-center gap-1.5 p-1 bg-stone-100/80 rounded-xl border border-stone-200/80">
-          <button data-section="hub" class="nav-link-btn px-3 py-1.5 rounded-lg transition-all font-bold text-xs ${isHub ? 'text-blue-900 bg-white shadow-2xs border border-stone-200/80' : 'text-stone-600 hover:text-slate-900'} cursor-pointer flex items-center gap-1.5" title="الخيارات الرئيسية (البطاقتان)">
+          <button data-section="hub" class="nav-link-btn px-3 py-1.5 rounded-lg transition-all font-bold text-xs ${isHub ? 'text-blue-900 bg-white shadow-2xs border border-stone-200/80' : 'text-stone-600 hover:text-slate-900'} cursor-pointer flex items-center gap-1.5" title="الخيارات الرئيسية">
             <svg class="w-3.5 h-3.5 text-amber-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2V6zM14 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2V6zM4 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2v-2zM14 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2v-2z"/></svg>
             <span>الخيارات الرئيسية</span>
           </button>
           <button data-section="dashboard" class="nav-link-btn px-3 py-1.5 rounded-lg transition-all font-bold text-xs ${isDashboard ? 'text-blue-900 bg-white shadow-2xs border border-stone-200/80' : 'text-stone-600 hover:text-slate-900'} cursor-pointer flex items-center gap-1.5" title="غرفة القيادة وبيانات الطلاب">
             <svg class="w-3.5 h-3.5 text-blue-700" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"/></svg>
             <span>غرفة القيادة</span>
+          </button>
+          <button data-section="notifications" class="nav-link-btn px-3 py-1.5 rounded-lg transition-all font-bold text-xs ${isNotifications ? 'text-blue-900 bg-white shadow-2xs border border-stone-200/80' : 'text-stone-600 hover:text-slate-900'} cursor-pointer flex items-center gap-1.5" title="مركز إدارة الإشعارات والتنبيهات">
+            <svg class="w-3.5 h-3.5 text-amber-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9"/></svg>
+            <span>الإشعارات</span>
           </button>
           <button data-section="attendance" class="nav-link-btn px-3 py-1.5 rounded-lg transition-all font-bold text-xs ${isAttendance ? 'text-blue-900 bg-white shadow-2xs border border-stone-200/80' : 'text-stone-600 hover:text-slate-900'} cursor-pointer flex items-center gap-1.5" title="سجل الحضور الأسبوعي">
             <svg class="w-3.5 h-3.5 text-sky-700" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4"/></svg>
@@ -652,6 +733,7 @@ export const App = {
     if (role === 'supervisor') {
       const isHub = this.activeSection === 'hub';
       const isDashboard = this.activeSection === 'dashboard';
+      const isNotifications = this.activeSection === 'notifications';
       const isAttendance = this.activeSection === 'attendance';
       return `
         <button data-section="hub" class="mobile-tab-btn min-h-[48px] flex flex-col items-center justify-center py-1 ${isHub ? 'text-blue-900 font-extrabold' : 'text-stone-500 hover:text-slate-900'} active:scale-95 transition-transform cursor-pointer">
@@ -672,7 +754,14 @@ export const App = {
           <div class="p-1 rounded-xl ${isAttendance ? 'bg-blue-50 text-blue-900 shadow-2xs' : ''}">
             <svg class="w-5 h-5 ${isAttendance ? 'text-blue-900' : 'text-stone-400'}" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4"/></svg>
           </div>
-          <span class="text-[11px] mt-0.5 ${isAttendance ? 'font-black text-blue-950' : 'font-medium'}">الحضور</span>
+          <span class="text-[11px] mt-0.5 ${isAttendance ? 'font-black text-blue-950' : 'font-medium'}">التحضير</span>
+        </button>
+
+        <button data-section="notifications" class="mobile-tab-btn min-h-[48px] flex flex-col items-center justify-center py-1 ${isNotifications ? 'text-blue-900 font-extrabold' : 'text-stone-500 hover:text-slate-900'} active:scale-95 transition-transform cursor-pointer">
+          <div class="p-1 rounded-xl ${isNotifications ? 'bg-blue-50 text-blue-900 shadow-2xs' : ''}">
+            <svg class="w-5 h-5 ${isNotifications ? 'text-blue-900' : 'text-stone-400'}" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9"/></svg>
+          </div>
+          <span class="text-[11px] mt-0.5 ${isNotifications ? 'font-black text-blue-950' : 'font-medium'}">الإشعارات</span>
         </button>
       `;
     }
@@ -701,7 +790,7 @@ export const App = {
       
       if (showBottomNav) {
         mobileNavContainer.innerHTML = `
-          <div class="grid grid-cols-3 items-center justify-around max-w-md mx-auto">
+          <div class="grid grid-cols-4 items-center justify-around max-w-md mx-auto">
             ${this.renderMobileTabsHtml(role)}
           </div>
         `;
@@ -727,6 +816,20 @@ export const App = {
 
     const role = this.currentUser.role;
 
+    // Update header back arrow visibility
+    const headerBackBtn = document.getElementById('btn-header-back');
+    if (headerBackBtn) {
+      const showBack = role === 'supervisor' && this.activeSection !== 'hub';
+      headerBackBtn.classList.toggle('hidden', !showBack);
+      headerBackBtn.classList.toggle('flex', showBack);
+    }
+
+    // Hide global footer on notifications section to keep mobile screen clutter-free
+    const globalFooter = document.getElementById('app-global-footer');
+    if (globalFooter) {
+      globalFooter.classList.toggle('hidden', role === 'supervisor' && this.activeSection === 'notifications');
+    }
+
     // Security guard: Student cannot access supervisor or attendance
     if (role === 'student') {
       this.activeSection = 'home';
@@ -741,52 +844,24 @@ export const App = {
       await AttendanceView.render(container);
     } else if (role === 'supervisor') {
       if (this.activeSection === 'attendance') {
-        container.innerHTML = `
-          <div class="space-y-4">
-            <!-- Supervisor Return Navigation Strip -->
-            <div class="flex flex-wrap items-center justify-between gap-3 bg-white p-3 sm:px-4 rounded-2xl border border-stone-200/90 shadow-2xs">
-              <button id="btn-sup-back-hub" class="inline-flex items-center gap-2 px-3.5 py-2 text-xs sm:text-sm font-bold text-slate-800 bg-stone-100 hover:bg-amber-100/80 hover:text-amber-950 border border-stone-300 hover:border-amber-300 rounded-xl transition-all shadow-2xs cursor-pointer active:scale-95">
-                <svg class="w-4 h-4 rotate-180 text-amber-700" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M10 19l-7-7m0 0l7-7m-7 7h18"/></svg>
-                <span>رجوع إلى الخيارات الرئيسية</span>
-              </button>
-            </div>
-
-            <!-- Mounted Sub-view -->
-            <div id="sup-sub-view-mount"></div>
-          </div>
-        `;
-
-        document.getElementById('btn-sup-back-hub')?.addEventListener('click', () => {
-          this.switchSection('hub');
-        });
-
+        container.innerHTML = `<div id="sup-sub-view-mount"></div>`;
         const subContainer = document.getElementById('sup-sub-view-mount');
         await AttendanceView.render(subContainer);
       } else if (this.activeSection === 'dashboard') {
-        container.innerHTML = `
-          <div class="space-y-4">
-            <!-- Supervisor Return Navigation Strip -->
-            <div class="flex flex-wrap items-center justify-between gap-3 bg-white p-3 sm:px-4 rounded-2xl border border-stone-200/90 shadow-2xs">
-              <button id="btn-sup-back-hub" class="inline-flex items-center gap-2 px-3.5 py-2 text-xs sm:text-sm font-bold text-slate-800 bg-stone-100 hover:bg-amber-100/80 hover:text-amber-950 border border-stone-300 hover:border-amber-300 rounded-xl transition-all shadow-2xs cursor-pointer active:scale-95">
-                <svg class="w-4 h-4 rotate-180 text-amber-700" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M10 19l-7-7m0 0l7-7m-7 7h18"/></svg>
-                <span>رجوع إلى الخيارات الرئيسية</span>
-              </button>
-            </div>
-
-            <!-- Mounted Sub-view -->
-            <div id="sup-sub-view-mount"></div>
-          </div>
-        `;
-
-        document.getElementById('btn-sup-back-hub')?.addEventListener('click', () => {
-          this.switchSection('hub');
-        });
-
+        container.innerHTML = `<div id="sup-sub-view-mount"></div>`;
         const subContainer = document.getElementById('sup-sub-view-mount');
         await SupervisorView.render(subContainer);
+      } else if (this.activeSection === 'notifications') {
+        container.innerHTML = `<div id="sup-sub-view-mount"></div>`;
+        const subContainer = document.getElementById('sup-sub-view-mount');
+        await SupervisorView.renderStandaloneNotifications(subContainer);
       } else {
         // Default to hub
         this.activeSection = 'hub';
+        if (headerBackBtn) {
+          headerBackBtn.classList.add('hidden');
+          headerBackBtn.classList.remove('flex');
+        }
         await this.renderSupervisorHub(container);
       }
     }
@@ -847,8 +922,8 @@ export const App = {
           </div>
         </section>
 
-        <!-- The Three Gateway Cards Grid: Equal Stature & Tactile Elevation -->
-        <div class="grid grid-cols-1 md:grid-cols-3 gap-5 lg:gap-6 pt-1">
+        <!-- The Four Gateway Cards Grid: Balanced 2x2 Executive Grid -->
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-5 lg:gap-6 pt-1">
           
           <!-- Big Card 1: التحضير (Right side in RTL) -->
           <div id="hub-card-attendance" class="group relative bg-white hover:bg-gradient-to-b hover:from-white hover:to-sky-50/40 rounded-3xl p-6 sm:p-7 border border-stone-200/90 hover:border-sky-400 shadow-md hover:shadow-xl hover:-translate-y-1 transition-all duration-200 cursor-pointer flex flex-col justify-between">
@@ -912,7 +987,38 @@ export const App = {
             </div>
           </div>
 
-          <!-- Big Card 3: البوصلة القرآنية (Left side in RTL - رصاصي أنيق) -->
+          <!-- Big Card 3: الإشعارات (3rd section right after غرفة القيادة) -->
+          <div id="hub-card-notifications" class="group relative bg-white hover:bg-gradient-to-b hover:from-white hover:to-amber-50/40 rounded-3xl p-6 sm:p-7 border border-stone-200/90 hover:border-amber-400 shadow-md hover:shadow-xl hover:-translate-y-1 transition-all duration-200 cursor-pointer flex flex-col justify-between">
+            <div class="space-y-4">
+              <!-- Card Top Header -->
+              <div class="flex items-center justify-between">
+                <div class="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-gradient-to-br from-amber-500 to-amber-700 text-white flex items-center justify-center shadow-md shadow-amber-500/20 group-hover:scale-105 transition-transform shrink-0">
+                  <svg class="w-7 h-7 sm:w-8 sm:h-8" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9" />
+                  </svg>
+                </div>
+              </div>
+
+              <div>
+                <h2 class="text-xl sm:text-2xl font-black text-slate-900 group-hover:text-blue-950 transition-colors">
+                  الإشعارات
+                </h2>
+                <p class="text-xs sm:text-sm text-slate-600 mt-2 leading-relaxed">
+                  إرسال التنبيهات المخصصة للطلاب، وضبط الإشعارات التلقائية، ومتابعة سجل الإرسال والأجهزة المفعّلة.
+                </p>
+              </div>
+            </div>
+
+            <!-- Unified Solid Royal Action Button -->
+            <div class="pt-6">
+              <button type="button" id="btn-hub-goto-notifications" class="w-full min-h-[46px] py-3.5 px-5 rounded-2xl bg-blue-900 hover:bg-blue-950 active:scale-[0.99] text-white font-bold text-sm shadow-md shadow-blue-950/15 group-hover:shadow-lg flex items-center justify-center gap-2 transition-all cursor-pointer focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2">
+                <span>الدخول إلى الإشعارات</span>
+                <svg class="w-4 h-4 rotate-180 group-hover:-translate-x-1.5 transition-transform" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14 5l7 7m0 0l-7 7m7-7H3"/></svg>
+              </button>
+            </div>
+          </div>
+
+          <!-- Big Card 4: البوصلة القرآنية (4th section - رصاصي أنيق) -->
           <div id="hub-card-quran-compass" class="group relative bg-white hover:bg-gradient-to-b hover:from-white hover:to-slate-100/60 rounded-3xl p-6 sm:p-7 border border-stone-200/90 hover:border-slate-400 shadow-md hover:shadow-xl hover:-translate-y-1 transition-all duration-200 cursor-pointer flex flex-col justify-between">
             <div class="space-y-4">
               <!-- Card Top Header with Slate/Gray Icon & Status Badge -->
@@ -956,6 +1062,9 @@ export const App = {
     });
     container.querySelector('#hub-card-command')?.addEventListener('click', () => {
       this.switchSection('dashboard');
+    });
+    container.querySelector('#hub-card-notifications')?.addEventListener('click', () => {
+      this.switchSection('notifications');
     });
     const handleQuranCompassClick = (e) => {
       e?.stopPropagation();
@@ -1165,6 +1274,334 @@ export const App = {
 
   closeIOSInstallModal() {
     const modal = document.getElementById('ios-install-modal');
+    if (modal) {
+      modal.classList.add('hidden');
+      modal.style.display = 'none';
+    }
+  },
+
+  /**
+   * Update Header Notification Badge (on ⋮ button & inside menu)
+   */
+  updateHeaderNotifBadge() {
+    const moreBtn = document.getElementById('btn-header-more');
+    const badge = document.getElementById('header-notif-badge');
+    const ping = document.getElementById('header-notif-ping');
+    const menuBtn = document.getElementById('btn-header-notifications');
+    const menuCount = document.getElementById('header-menu-notif-count');
+    const unread = NotificationService.getUnreadCount();
+    const hasUnread = unread > 0;
+    const label = unread > 9 ? '9+' : String(unread);
+
+    if (moreBtn) {
+      moreBtn.classList.toggle('bg-stone-100/90', !hasUnread);
+      moreBtn.classList.toggle('hover:bg-stone-200/80', !hasUnread);
+      moreBtn.classList.toggle('text-slate-700', !hasUnread);
+      moreBtn.classList.toggle('border-stone-200/90', !hasUnread);
+
+      moreBtn.classList.toggle('bg-rose-50', hasUnread);
+      moreBtn.classList.toggle('hover:bg-rose-100/90', hasUnread);
+      moreBtn.classList.toggle('text-rose-700', hasUnread);
+      moreBtn.classList.toggle('border-rose-300', hasUnread);
+
+      const desc = hasUnread
+        ? `المزيد — لديك ${unread} ${unread === 1 ? 'إشعار جديد' : (unread === 2 ? 'إشعاران جديدان' : 'إشعارات جديدة')}`
+        : 'المزيد من الخيارات';
+      moreBtn.setAttribute('aria-label', desc);
+      moreBtn.setAttribute('title', hasUnread ? desc : 'المزيد');
+    }
+
+    if (ping) {
+      ping.classList.toggle('hidden', !hasUnread);
+      ping.classList.toggle('inline-flex', hasUnread);
+    }
+
+    if (badge) {
+      badge.textContent = label;
+      badge.classList.toggle('hidden', !hasUnread);
+      badge.classList.toggle('flex', hasUnread);
+    }
+
+    if (menuBtn) {
+      menuBtn.classList.toggle('bg-rose-50/60', hasUnread);
+    }
+
+    if (menuCount) {
+      menuCount.textContent = label;
+      menuCount.classList.toggle('hidden', !hasUnread);
+      menuCount.classList.toggle('inline-flex', hasUnread);
+    }
+  },
+
+  /**
+   * Non-intrusive Android & Apple iOS Notification Activation Prompt Banner
+   */
+  renderNotificationActivationBanner() {
+    const host = document.getElementById('notif-activation-banner-host');
+    if (!host || !this.currentUser) return;
+
+    const env = NotificationService.getEnvironmentInfo();
+    if (env.permission === 'granted' || env.permission === 'denied' || NotificationService.isBannerDismissed()) {
+      host.innerHTML = '';
+      return;
+    }
+
+    // Show guided prompt for iOS browser users or Android/Desktop/iOS-Standalone users
+    if (!env.requiresIOSInstall && !env.canActivateNow) {
+      host.innerHTML = '';
+      return;
+    }
+
+    const isIOSBrowser = env.requiresIOSInstall;
+    host.innerHTML = `
+      <div id="notif-activation-banner" class="bg-gradient-to-l from-blue-950 via-blue-900 to-slate-900 text-white rounded-2xl p-3.5 sm:px-5 sm:py-3.5 border border-amber-400/40 shadow-md flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div class="flex items-start sm:items-center gap-3">
+          <div class="w-10 h-10 rounded-xl bg-amber-400/20 border border-amber-300/40 text-amber-300 flex items-center justify-center shrink-0">
+            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9"/></svg>
+          </div>
+          <div>
+            <div class="text-xs sm:text-sm font-black text-white">
+              ${isIOSBrowser ? 'تفعيل إشعارات الآيفون والآيباد (iOS)' : 'فعّل الإشعارات على جهازك الآن'}
+            </div>
+            <p class="text-[11px] sm:text-xs text-blue-100/90 mt-0.5 leading-relaxed">
+              ${isIOSBrowser
+                ? 'لتصلك تنبيهات التكاليف الجديدة والغياب على أجهزة Apple حتى والموقع مغلق، ثبّت التطبيق على الشاشة الرئيسية أولاً.'
+                : 'احصل على تنبيهات فورية للتكاليف الجديدة والتذكير بالمهل والغياب على الأندرويد والآيفون.'}
+            </p>
+          </div>
+        </div>
+
+        <div class="flex items-center gap-2 shrink-0 self-end sm:self-center">
+          <button type="button" id="btn-banner-activate-notif" class="px-3.5 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 active:scale-95 text-slate-950 font-black text-xs shadow-xs transition-all cursor-pointer whitespace-nowrap">
+            ${isIOSBrowser ? 'خطوات التثبيت والتفعيل' : 'تفعيل الإشعارات'}
+          </button>
+          <button type="button" id="btn-banner-dismiss-notif" class="w-8 h-8 rounded-xl bg-white/10 hover:bg-white/20 text-white/80 hover:text-white flex items-center justify-center transition-colors cursor-pointer text-base font-bold" title="إخفاء التذكير" aria-label="إخفاء">
+            &times;
+          </button>
+        </div>
+      </div>
+    `;
+
+    host.querySelector('#btn-banner-dismiss-notif')?.addEventListener('click', () => {
+      NotificationService.dismissBanner();
+      host.innerHTML = '';
+    });
+
+    host.querySelector('#btn-banner-activate-notif')?.addEventListener('click', async (e) => {
+      if (isIOSBrowser) {
+        this.openIOSInstallModal();
+        return;
+      }
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      btn.textContent = 'جارٍ التفعيل...';
+      try {
+        await NotificationService.enableNotificationsForUser(this.currentUser);
+        Utils.showToast('تم تفعيل الإشعارات على جهازك بنجاح ✓', 'success');
+        this.updateHeaderNotifBadge();
+        host.innerHTML = '';
+      } catch (err) {
+        if (err.message === 'IOS_INSTALL_REQUIRED') {
+          this.openIOSInstallModal();
+        } else {
+          Utils.showToast(err.message || 'تعذر تفعيل الإشعارات', 'error');
+        }
+        btn.disabled = false;
+        btn.textContent = 'تفعيل الإشعارات';
+      }
+    });
+  },
+
+  /**
+   * Open Notifications Inbox & Device Activation Modal
+   */
+  openNotificationsInboxModal() {
+    let modal = document.getElementById('notifications-inbox-modal');
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.id = 'notifications-inbox-modal';
+      modal.className = 'modal-overlay hidden';
+      modal.style.display = 'none';
+      modal.setAttribute('role', 'dialog');
+      modal.setAttribute('aria-modal', 'true');
+      document.body.appendChild(modal);
+
+      modal.addEventListener('click', (e) => {
+        if (e.target === modal) this.closeNotificationsInboxModal();
+      });
+    }
+
+    const renderModalBody = () => {
+      const env = NotificationService.getEnvironmentInfo();
+      const items = NotificationService.getInboxItems();
+      const seenBeforeOpen = NotificationService.getSeenIds();
+
+      // Mark current inbox notifications as seen
+      if (items.length > 0) {
+        NotificationService.markSeenIds(items.map(i => i.id));
+      }
+
+      const platformLabel = env.isIOS ? 'Apple iOS' : (env.isAndroid ? 'Android' : 'المتصفح');
+      let statusBlockHtml = '';
+
+      if (env.permission === 'granted') {
+        statusBlockHtml = `
+          <div class="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200/90 flex items-center gap-2.5">
+            <span class="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
+              <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M5 13l4 4L19 7"/></svg>
+            </span>
+            <div>
+              <div class="text-xs sm:text-sm font-black text-emerald-950">الإشعارات مفعّلة على جهازك (${platformLabel})</div>
+              <div class="text-[11px] text-emerald-800 mt-0.5">تصلك تنبيهات التكاليف والمواعيد والرسائل الإدارية مباشرة.</div>
+            </div>
+          </div>
+        `;
+      } else if (env.requiresIOSInstall) {
+        statusBlockHtml = `
+          <div class="p-3.5 rounded-2xl bg-amber-50 border border-amber-200/90 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div class="flex items-start gap-2.5">
+              <span class="w-9 h-9 rounded-xl bg-amber-500 text-white flex items-center justify-center shrink-0 font-bold text-base">iOS</span>
+              <div>
+                <div class="text-xs sm:text-sm font-black text-amber-950">تثبيت التطبيق مطلوب لإشعارات الآيفون</div>
+                <div class="text-[11px] text-amber-900 mt-0.5 leading-relaxed">أضف المنصة إلى الشاشة الرئيسية عبر زر المشاركة ثم افتحها لتفعيل الإشعارات.</div>
+              </div>
+            </div>
+            <button type="button" id="btn-modal-ios-steps" class="px-3.5 py-2 rounded-xl bg-blue-900 hover:bg-blue-950 text-white font-bold text-xs transition-all cursor-pointer shrink-0">
+              عرض خطوات التثبيت
+            </button>
+          </div>
+        `;
+      } else if (env.permission === 'denied') {
+        statusBlockHtml = `
+          <div class="p-3.5 rounded-2xl bg-rose-50 border border-rose-200/90 flex items-start gap-2.5">
+            <span class="w-9 h-9 rounded-xl bg-rose-600 text-white flex items-center justify-center shrink-0 font-bold">!</span>
+            <div>
+              <div class="text-xs sm:text-sm font-black text-rose-950">إذن الإشعارات محظور في المتصفح</div>
+              <div class="text-[11px] text-rose-800 mt-0.5 leading-relaxed">لاستقبال التنبيهات على (${platformLabel})، افتح إعدادات الموقع في المتصفح أو إعدادات الهاتف وفعّل الإشعارات ثم أعد المحاولة.</div>
+            </div>
+          </div>
+        `;
+      } else {
+        statusBlockHtml = `
+          <div class="p-3.5 rounded-2xl bg-blue-50 border border-blue-200/90 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div class="flex items-center gap-2.5">
+              <span class="w-9 h-9 rounded-xl bg-blue-900 text-amber-300 flex items-center justify-center shrink-0">
+                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9"/></svg>
+              </span>
+              <div>
+                <div class="text-xs sm:text-sm font-black text-blue-950">فعّل الإشعارات على جهازك (${platformLabel})</div>
+                <div class="text-[11px] text-blue-900 mt-0.5">اضغط للتفعيل والسماح بوصول التنبيهات الفورية.</div>
+              </div>
+            </div>
+            <button type="button" id="btn-modal-enable-notif" class="px-4 py-2 rounded-xl bg-blue-900 hover:bg-blue-950 text-white font-bold text-xs transition-all cursor-pointer shrink-0 shadow-xs">
+              تفعيل الإشعارات الآن
+            </button>
+          </div>
+        `;
+      }
+
+      const typeBadgeMap = {
+        custom: { label: 'رسالة إدارية', cls: 'bg-blue-100 text-blue-900 border-blue-200' },
+        auto_new_assignment: { label: 'تكليف جديد', cls: 'bg-emerald-100 text-emerald-900 border-emerald-200' },
+        auto_absence: { label: 'تنبيه غياب', cls: 'bg-rose-100 text-rose-900 border-rose-200' },
+        auto_deadline: { label: 'تذكير مهلة', cls: 'bg-amber-100 text-amber-950 border-amber-200' },
+        auto_attendance: { label: 'موعد الجلسة', cls: 'bg-sky-100 text-sky-900 border-sky-200' }
+      };
+
+      const inboxHtml = items.length === 0
+        ? `
+          <div class="py-10 text-center bg-stone-50 rounded-2xl border border-stone-200/80 space-y-1.5">
+            <div class="text-2xl">🔔</div>
+            <div class="text-xs sm:text-sm font-bold text-slate-700">لا توجد إشعارات واردة حالياً</div>
+            <p class="text-[11px] text-stone-500">ستظهر هنا جميع تنبيهات التكاليف والمواعيد والرسائل الموجهة إليك.</p>
+          </div>
+        `
+        : items.map(n => {
+            const badge = typeBadgeMap[n.type] || typeBadgeMap.custom;
+            const isNew = !seenBeforeOpen.has(n.id);
+            const dateStr = n.createdAt
+              ? new Date(n.createdAt).toLocaleString('ar-SA', { dateStyle: 'medium', timeStyle: 'short' })
+              : '';
+            return `
+              <div class="p-3.5 rounded-2xl border ${isNew ? 'border-blue-300 bg-blue-50/40' : 'border-stone-200 bg-white'} space-y-1.5 transition-all">
+                <div class="flex items-center justify-between gap-2 flex-wrap">
+                  <div class="flex items-center gap-2">
+                    ${isNew ? '<span class="w-2 h-2 rounded-full bg-blue-600 shrink-0"></span>' : ''}
+                    <h4 class="text-xs sm:text-sm font-black text-slate-900">${Utils.escapeHtml(n.title || '')}</h4>
+                  </div>
+                  <span class="text-[10px] font-bold px-2 py-0.5 rounded-md border ${badge.cls}">${badge.label}</span>
+                </div>
+                <p class="text-xs text-slate-700 leading-relaxed whitespace-pre-line">${Utils.escapeHtml(n.body || '')}</p>
+                <div class="flex items-center justify-between text-[10px] text-stone-400 pt-1">
+                  <span>من: ${Utils.escapeHtml(n.senderName || 'الإدارة')}</span>
+                  <span class="tabular-nums">${Utils.escapeHtml(dateStr)}</span>
+                </div>
+              </div>
+            `;
+          }).join('');
+
+      modal.innerHTML = `
+        <div class="modal-dialog p-4 sm:p-6 max-w-xl w-[calc(100%-1.5rem)] max-h-[88vh] flex flex-col bg-white rounded-3xl border border-stone-200 shadow-2xl overflow-hidden">
+          <div class="flex items-center justify-between pb-3 border-b border-stone-200 shrink-0">
+            <div class="flex items-center gap-2.5">
+              <span class="w-9 h-9 rounded-2xl bg-blue-900 text-amber-300 flex items-center justify-center shrink-0">
+                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9"/></svg>
+              </span>
+              <div>
+                <h3 class="text-base sm:text-lg font-black text-slate-900">صندوق الإشعارات والتنبيهات</h3>
+                <p class="text-[11px] text-stone-500">حالة التنبيهات على جهازك وأحدث الرسائل الواردة</p>
+              </div>
+            </div>
+            <button type="button" id="notif-inbox-close" class="w-9 h-9 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-600 flex items-center justify-center text-lg font-bold cursor-pointer">&times;</button>
+          </div>
+
+          <div class="py-4 overflow-y-auto flex-1 space-y-4 pr-0.5">
+            ${statusBlockHtml}
+            <div class="space-y-2.5">
+              <div class="flex items-center justify-between">
+                <span class="text-xs font-black text-slate-800">الإشعارات الواردة (${items.length})</span>
+              </div>
+              ${inboxHtml}
+            </div>
+          </div>
+        </div>
+      `;
+
+      modal.querySelector('#notif-inbox-close')?.addEventListener('click', () => this.closeNotificationsInboxModal());
+      modal.querySelector('#btn-modal-ios-steps')?.addEventListener('click', () => {
+        this.closeNotificationsInboxModal();
+        this.openIOSInstallModal();
+      });
+      modal.querySelector('#btn-modal-enable-notif')?.addEventListener('click', async (e) => {
+        const btn = e.currentTarget;
+        btn.disabled = true;
+        btn.textContent = 'جارٍ التفعيل...';
+        try {
+          await NotificationService.enableNotificationsForUser(this.currentUser);
+          Utils.showToast('تم تفعيل الإشعارات بنجاح ✓', 'success');
+          this.updateHeaderNotifBadge();
+          this.renderNotificationActivationBanner();
+          renderModalBody();
+        } catch (err) {
+          if (err.message === 'IOS_INSTALL_REQUIRED') {
+            this.closeNotificationsInboxModal();
+            this.openIOSInstallModal();
+          } else {
+            Utils.showToast(err.message || 'تعذر تفعيل الإشعارات', 'error');
+            btn.disabled = false;
+            btn.textContent = 'تفعيل الإشعارات الآن';
+          }
+        }
+      });
+    };
+
+    renderModalBody();
+    modal.classList.remove('hidden');
+    modal.style.display = 'flex';
+  },
+
+  closeNotificationsInboxModal() {
+    const modal = document.getElementById('notifications-inbox-modal');
     if (modal) {
       modal.classList.add('hidden');
       modal.style.display = 'none';

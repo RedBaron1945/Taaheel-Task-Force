@@ -28,6 +28,12 @@ import {
   persistentLocalCache,
   persistentMultipleTabManager 
 } from 'firebase/firestore';
+import {
+  getMessaging,
+  getToken as fbGetToken,
+  onMessage as fbOnMessage,
+  isSupported as fbIsMessagingSupported
+} from 'firebase/messaging';
 
 export {
   signInWithEmailAndPassword,
@@ -47,7 +53,10 @@ export {
   writeBatch,
   deleteField,
   persistentLocalCache,
-  persistentMultipleTabManager
+  persistentMultipleTabManager,
+  fbGetToken as getFcmToken,
+  fbOnMessage as onFcmMessage,
+  fbIsMessagingSupported as isMessagingSupported
 };
 
 import firebaseAppletConfig from '../firebase-applet-config.json';
@@ -72,6 +81,22 @@ try {
 }
 
 export const db = firestoreInstance;
+
+let messagingInstance = null;
+/**
+ * Safely initialize Firebase Cloud Messaging only when supported by the current browser/PWA context
+ */
+export async function getMessagingInstance() {
+  if (messagingInstance) return messagingInstance;
+  try {
+    const supported = await fbIsMessagingSupported();
+    if (!supported) return null;
+    messagingInstance = getMessaging(app);
+    return messagingInstance;
+  } catch (_) {
+    return null;
+  }
+}
 
 export const OperationType = {
   CREATE: 'create',

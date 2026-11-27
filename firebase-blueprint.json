@@ -76,6 +76,48 @@
         "color": { "type": "string", "maxLength": 30 }
       },
       "required": ["id", "name", "track"]
+    },
+    "PushSubscription": {
+      "title": "PushSubscription",
+      "description": "Device push registration record for Android, iOS PWA, or desktop notifications.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 160 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "userName": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "enum": ["supervisor", "attendance", "mahad_supervisor", "student"] },
+        "mahadId": { "type": "string", "maxLength": 80 },
+        "platform": { "type": "string", "enum": ["android", "ios", "desktop"] },
+        "isStandalone": { "type": "boolean" },
+        "permission": { "type": "string", "enum": ["granted", "default", "denied"] },
+        "hasPushSubscription": { "type": "boolean" },
+        "subscription": { "type": "object" },
+        "fcmToken": { "type": "string", "minLength": 1, "maxLength": 4096 },
+        "fcmUpdatedAt": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "deviceId": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "provider": { "type": "string", "enum": ["fcm", "webpush", "both"] },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "userId", "platform", "permission"]
+    },
+    "NotificationMessage": {
+      "title": "NotificationMessage",
+      "description": "Custom or automatic notification delivered to targeted students.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 200 },
+        "body": { "type": "string", "maxLength": 1000 },
+        "type": { "type": "string", "enum": ["custom", "auto_new_assignment", "auto_absence", "auto_deadline", "auto_attendance"] },
+        "targetMode": { "type": "string" },
+        "targetStudentIds": { "type": "array" },
+        "targetSummary": { "type": "string", "maxLength": 200 },
+        "senderId": { "type": "string", "maxLength": 128 },
+        "senderName": { "type": "string", "maxLength": 120 },
+        "url": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["id", "title", "body", "type", "targetStudentIds", "createdAt"]
     }
   },
   "firestore": {
@@ -98,6 +140,14 @@
     "/mahaden/{mahadId}": {
       "schema": { "$ref": "#/entities/Mahad" },
       "description": "The 7 active qualification centers."
+    },
+    "/push_subscriptions/{subId}": {
+      "schema": { "$ref": "#/entities/PushSubscription" },
+      "description": "Registered user device notification subscriptions across Android, Apple iOS, and Desktop."
+    },
+    "/notifications/{notifId}": {
+      "schema": { "$ref": "#/entities/NotificationMessage" },
+      "description": "Supervisor custom broadcasts and automatic system notifications."
     }
   }
 }

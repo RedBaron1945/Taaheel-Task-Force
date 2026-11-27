@@ -89,16 +89,6 @@ export const INITIAL_DATA = {
       createdAt: '2026-09-01T08:00:00Z'
     },
     {
-      id: 'snpnOpFc9lXiYk8unz2I96RSn283',
-      name: 'حسين خضر',
-      email: 'snpnOpFc9lXiYk8unz2I96RSn283@taaheeltaskforce.com',
-      phone: '+966 54 303 6884',
-      role: 'student',
-      mahadId: 'mahd_takween_ajawid',
-      mahadName: 'تكوين الأجاويد',
-      createdAt: '2026-09-01T08:00:00Z'
-    },
-    {
       id: 'EbnDIOf5POhT0E3f6DwSDISNerA2',
       name: 'أحمد إبراهيم عبدالله القرني',
       email: 'EbnDIOf5POhT0E3f6DwSDISNerA2@taaheeltaskforce.com',
@@ -390,7 +380,7 @@ export const INITIAL_DATA = {
     },
     {
       id: 'lNvo1cqasUZA4oct1q3BMgR0B4I3',
-      name: 'إبراهيم أنس فالته',
+      name: 'إبراهيم أنس فلاتة',
       email: 'lNvo1cqasUZA4oct1q3BMgR0B4I3@taaheeltaskforce.com',
       phone: '+966 54 949 4588',
       role: 'student',
@@ -443,16 +433,6 @@ export const INITIAL_DATA = {
       name: 'محمد عبدالله سالم بن محفوظ',
       email: 'kbXFvAu8lqU7Dyx1RnFtpBktVmq1@taaheeltaskforce.com',
       phone: '+966 50 075 2779',
-      role: 'student',
-      mahadId: 'mahd_tasees_naseem',
-      mahadName: 'تأسيس النسيم',
-      createdAt: '2026-09-01T08:00:00Z'
-    },
-    {
-      id: 'P7C4KPVTwtV16PBoflzvjhpBDks2',
-      name: 'محمدعبدالفتاح نوح',
-      email: 'P7C4KPVTwtV16PBoflzvjhpBDks2@taaheeltaskforce.com',
-      phone: '+966 56 508 7085',
       role: 'student',
       mahadId: 'mahd_tasees_naseem',
       mahadName: 'تأسيس النسيم',

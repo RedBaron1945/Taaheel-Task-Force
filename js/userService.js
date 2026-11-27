@@ -25,8 +25,35 @@ import { INITIAL_DATA } from './data.js';
 
 const OLD_BAWAZEER_UID = '2il7BvfDzhebZOUxUG1og0pxlS53';
 const NEW_BAWAZEER_UID = '8GqPbLceefR8mfVBLzKPCMGmIUj2';
+const FALLATAH_UID = 'lNvo1cqasUZA4oct1q3BMgR0B4I3';
+const FALLATAH_OLD_NAME = 'إبراهيم أنس فالته';
+const FALLATAH_NEW_NAME = 'إبراهيم أنس فلاتة';
 
 let studentUnsubscribe = null;
+let fallatahNameHealed = false;
+
+function normalizeLegacyUserRecord(userObj) {
+  if (!userObj || userObj.id !== FALLATAH_UID) return userObj;
+  if (userObj.name === FALLATAH_OLD_NAME) {
+    if (!fallatahNameHealed && auth.currentUser) {
+      const uid = auth.currentUser.uid;
+      const email = (auth.currentUser.email || '').toLowerCase();
+      if (
+        uid === FALLATAH_UID ||
+        uid === 'O83e55HQuyajVh3Ji4FJltobyg63' ||
+        uid === 'tpNwAC13RsZs3RB7hfBRefwzedH2' ||
+        email === 'bbrys005@gmail.com'
+      ) {
+        fallatahNameHealed = true;
+        setDoc(doc(db, 'users', FALLATAH_UID), { name: FALLATAH_NEW_NAME }, { merge: true }).catch(() => {
+          fallatahNameHealed = false;
+        });
+      }
+    }
+    return { ...userObj, name: FALLATAH_NEW_NAME };
+  }
+  return userObj;
+}
 
 export const UserService = {
   /**
@@ -51,7 +78,7 @@ export const UserService = {
         if (!snapshot.empty) {
           snapshot.forEach(docSnap => {
             if (docSnap.id === OLD_BAWAZEER_UID || DELETED_STUDENT_UIDS.includes(docSnap.id)) return; // Discard deleted/deprecated UIDs
-            const remoteUser = { id: docSnap.id, ...docSnap.data() };
+            const remoteUser = normalizeLegacyUserRecord({ id: docSnap.id, ...docSnap.data() });
             const existing = mergedMap.get(remoteUser.id) || {};
             mergedMap.set(remoteUser.id, {
               ...existing,
@@ -135,7 +162,7 @@ export const UserService = {
           if (!snapshot.empty) {
             snapshot.forEach(docSnap => {
               if (docSnap.id === OLD_BAWAZEER_UID || isDeletedStudent(docSnap.id)) return;
-              const remoteStudent = { id: docSnap.id, ...docSnap.data() };
+              const remoteStudent = normalizeLegacyUserRecord({ id: docSnap.id, ...docSnap.data() });
               if (isDeletedStudent(remoteStudent)) return;
               const existing = studentsMap.get(remoteStudent.id) || {};
               studentsMap.set(remoteStudent.id, {
@@ -311,7 +338,7 @@ export const UserService = {
             if (docSnap.id === OLD_BAWAZEER_UID || isDeletedStudent(docSnap.id)) return;
             const data = docSnap.data();
             if (isDeletedStudent(data)) return;
-            students.push({ id: docSnap.id, ...data });
+            students.push(normalizeLegacyUserRecord({ id: docSnap.id, ...data }));
           });
           if (students.length > 0) {
             const allUsers = Storage.getUsers();
@@ -665,6 +692,13 @@ export const UserService = {
           const progSnap = await getDocs(query(collection(db, 'progress'), where('studentId', '==', delId)));
           for (const d of progSnap.docs) {
             try { await deleteDoc(doc(db, 'progress', d.id)); } catch (_) {}
+          }
+        } catch (_) {}
+
+        try {
+          const pushSnap = await getDocs(query(collection(db, 'push_subscriptions'), where('userId', '==', delId)));
+          for (const d of pushSnap.docs) {
+            try { await deleteDoc(doc(db, 'push_subscriptions', d.id)); } catch (_) {}
           }
         } catch (_) {}
       }

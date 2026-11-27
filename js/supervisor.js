@@ -15,12 +15,13 @@ import { UserService } from './userService.js';
 import { AssignmentService } from './assignmentService.js';
 import { ProgressService } from './progressService.js';
 import { AttendanceService } from './attendanceService.js';
+import { NotificationService, DEFAULT_AUTO_RULES } from './notificationService.js';
 import { Utils } from './utils.js';
 import { INITIAL_DATA } from './data.js';
 import * as XLSX from 'xlsx';
 
 export const SupervisorView = {
-  activeTab: 'leaderboard', // 'leaderboard' | 'assignments_breakdown' | 'mahaden_comparison' | 'statistics' | 'follow_up' | 'manage_assignments'
+  activeTab: 'leaderboard', // 'leaderboard' | 'assignments_breakdown' | 'mahaden_comparison' | 'statistics' | 'follow_up' | 'notifications' | 'manage_assignments'
   selectedMahadFilter: 'all', // 'all' or mahadId
   assignmentsBreakdownMahadFilter: 'all', // 'all' or mahadId for التكاليف في أرقام
   followUpSubFilter: 'all', // 'all' | 'absent' | 'low_progress'
@@ -35,6 +36,20 @@ export const SupervisorView = {
   _isRefreshingLive: false,
   _pendingLiveRefresh: false,
   _manageCountdownInterval: null,
+  // Notifications center state
+  notifSubTab: 'send', // 'send' | 'auto' | 'log'
+  notifTargetMode: 'all', // 'all' | 'incomplete' | 'mahad' | 'leaderboard_pick'
+  notifTargetMahad: '',
+  notifSelectedStudentIds: new Set(),
+  notifPickerSearch: '',
+  notifCustomTitle: '',
+  notifCustomBody: '',
+  notifSelectedPreset: '',
+  notifPreviewOpen: false,
+  notifExpandedAutoRule: null,
+  notifAutoDirty: false,
+  notifLogFilter: 'all', // 'all' | 'manual' | 'auto'
+  _notifRenderedStudentCount: -1,
 
   /**
    * Return distinct color badge classes for each Mahad
@@ -258,7 +273,7 @@ export const SupervisorView = {
         }
 
         this.activeTab = tab.dataset.tab;
-        this.renderActiveSection();
+        this.renderActiveSection(true);
       });
     });
 
@@ -522,7 +537,7 @@ export const SupervisorView = {
   /**
    * Process datasets and update dashboard & active section synchronously
    */
-  async processDatasets(students, assignments, attendanceRecords, allProgress, mahaden) {
+  async processDatasets(students, assignments, attendanceRecords, allProgress, mahaden, { skipActiveRender = false } = {}) {
     // 2. Pre-index attendance records by studentId in a hashmap for O(1) synchronous lookups
     const attendanceMap = new Map();
     for (const record of attendanceRecords) {
@@ -853,13 +868,15 @@ export const SupervisorView = {
     this.cachedAttendanceRecords = attendanceRecords;
 
     this.updateFollowUpBadge();
-    await this.renderActiveSection();
+    if (!skipActiveRender) {
+      await this.renderActiveSection();
+    }
   },
 
   /**
    * Render the view based on current active tab
    */
-  async renderActiveSection() {
+  async renderActiveSection(forceReinit = false) {
     const content = document.getElementById('sup-content-body');
     if (!content) return;
 
@@ -888,6 +905,10 @@ export const SupervisorView = {
       if (!allowedTabs.includes(this.activeTab)) {
         this.activeTab = 'leaderboard';
       }
+    }
+
+    if (this.activeTab === 'notifications') {
+      this.activeTab = 'leaderboard';
     }
 
     if (this.activeTab === 'leaderboard' || this.activeTab === 'students') {
@@ -5513,6 +5534,1049 @@ export const SupervisorView = {
         Utils.showToast(err.message || 'حدث خطأ أثناء إضافة الطالب', 'error');
         submitBtn.disabled = false;
         submitBtn.textContent = 'تأكيد الإضافة والحفظ';
+      }
+    });
+  },
+
+  /**
+   * Standalone Top-Level Notifications Section (الإشعارات — القسم الثالث في الخيارات الرئيسية)
+   * Loads student rankings & mahaden cleanly even when entered directly from the Hub.
+   */
+  async renderStandaloneNotifications(container) {
+    if (!container) return;
+    this.isMahadPortalMode = false;
+    this._notifRenderedStudentCount = 0;
+
+    // Phase 1: Instant local cache hydration if datasets not yet populated
+    if (!this.cachedAggregates || this.cachedAggregates.length === 0) {
+      const localUsers = Storage.getUsers() || [];
+      const cachedStudents = localUsers.filter(u => u && u.role === 'student' && !UserService.isDeletedStudent?.(u));
+      const cachedAssignments = Storage.getAssignments() || INITIAL_DATA.assignments || [];
+      const cachedAttendance = Storage.getAttendance() || [];
+      const cachedProgress = Storage.getProgress() || {};
+      const cachedMahaden = Storage.getMahaden() || INITIAL_DATA.mahaden || [];
+      if (cachedStudents.length > 0) {
+        await this.processDatasets(cachedStudents, cachedAssignments, cachedAttendance, cachedProgress, cachedMahaden, { skipActiveRender: true });
+      }
+    }
+
+    await this.renderNotificationsCenter(container, true);
+
+    // Phase 2: Silent background refresh of student aggregates (re-renders only if list was initially empty)
+    try {
+      const [freshStudents, freshAssignments, freshAttendance, freshProgress, freshMahaden] = await Promise.all([
+        UserService.getStudents(),
+        AssignmentService.getAllAssignments(),
+        AttendanceService.getAllAttendance(),
+        ProgressService.getAllProgress(),
+        UserService.getMahaden()
+      ]);
+      await this.processDatasets(freshStudents, freshAssignments, freshAttendance, freshProgress, freshMahaden, { skipActiveRender: true });
+      if (this._notifRenderedStudentCount === 0 && container.isConnected) {
+        await this.renderNotificationsCenter(container, true);
+      }
+    } catch (err) {
+      console.warn('Standalone notifications background sync notice:', err);
+    }
+  },
+
+  /**
+   * 6. Notifications Command Center (الإشعارات) — General Supervisor Only
+   * - Device push summary (Android / iOS PWA / Browser)
+   * - Custom notification composer with mobile live preview
+   * - Target selection modes including interactive Leaderboard picker (قائمة الترتيب العام)
+   * - Automatic notification triggers & editable text templates
+   * - Sent notifications history log
+   */
+  async renderNotificationsCenter(content, forceReinit = false) {
+    const allAggregates = [...(this.cachedAggregates || [])];
+    const mahaden = this.cachedMahaden || [];
+
+    // Guard against background Phase-2 refresh wiping active supervisor input if already populated
+    const existingRoot = document.getElementById('sup-notif-root');
+    if (existingRoot && !forceReinit && this._notifRenderedStudentCount > 0) {
+      return;
+    }
+    this._notifRenderedStudentCount = allAggregates.length;
+
+    if (!this.notifTargetMahad && mahaden.length > 0) {
+      this.notifTargetMahad = mahaden[0].id;
+    }
+
+    // Sort all students identically to renderLeaderboard (Total earned points desc -> overall % desc -> Arabic name asc)
+    const rankedStudents = [...allAggregates].sort((a, b) => {
+      const ptsA = Number(a?.stats?.totalEarnedPoints) || 0;
+      const ptsB = Number(b?.stats?.totalEarnedPoints) || 0;
+      if (ptsB !== ptsA) return ptsB - ptsA;
+      const pctA = Number(a?.stats?.overallPercentage) || 0;
+      const pctB = Number(b?.stats?.overallPercentage) || 0;
+      if (pctB !== pctA) return pctB - pctA;
+      return String(a?.student?.name || '').localeCompare(String(b?.student?.name || ''), 'ar');
+    });
+
+    // Global rank lookup (1-indexed across full cohort)
+    const rankMap = new Map();
+    rankedStudents.forEach((item, idx) => {
+      if (item?.student?.id) rankMap.set(item.student.id, idx + 1);
+    });
+
+    const [{ rules }, subCleanupResult, initialSentLog] = await Promise.all([
+      NotificationService.getNotificationConfig(),
+      NotificationService.cleanupAndGetActiveSubscriptions({ cleanupStale: true }),
+      NotificationService.getSentNotifications()
+    ]);
+    let sentLog = Array.isArray(initialSentLog) ? initialSentLog : [];
+    const subscriptions = subCleanupResult?.subscriptions || [];
+    if (subCleanupResult?.deletedCount > 0) {
+      Utils.showToast(`تم تنظيف ${subCleanupResult.deletedCount} سجل قديم غير نشط ✓`, 'success', 4000);
+    }
+
+    // Map userId -> registered device platforms & breakdown counts
+    const userDevicesMap = new Map();
+    let androidCount = 0;
+    let iosCount = 0;
+    let desktopCount = 0;
+    const uniqueUsersWithDevices = new Set();
+
+    subscriptions.forEach(sub => {
+      if (!sub || !sub.userId) return;
+      uniqueUsersWithDevices.add(sub.userId);
+      if (sub.platform === 'android') androidCount++;
+      else if (sub.platform === 'ios') iosCount++;
+      else desktopCount++;
+
+      const list = userDevicesMap.get(sub.userId) || [];
+      list.push(sub.platform || 'desktop');
+      userDevicesMap.set(sub.userId, list);
+    });
+
+    // Count students (out of rankedStudents) who have at least one active push device
+    const activeStudentReachCount = rankedStudents.filter(it => it?.student?.id && userDevicesMap.has(it.student.id)).length;
+    const totalStudentsCount = rankedStudents.length;
+    const currentEnv = NotificationService.getEnvironmentInfo();
+    const incompleteCount = rankedStudents.filter(it => (Number(it?.stats?.overallPercentage) || 0) < 100).length;
+
+    // Presets (concise to fit 50/150 limits cleanly)
+    const NOTIF_PRESETS = {
+      reminder: {
+        label: 'تذكير بإنجاز التكاليف',
+        title: 'تذكير بإنجاز التكاليف',
+        body: 'حيّاكم الله يا شباب التأهيل، نذكّركم بمراجعة التكاليف النشطة واستكمال البنود المتبقية قبل نهاية المهلة.'
+      },
+      congrats: {
+        label: 'تهنئة للمتميزين في التأهيل',
+        title: 'تهنئة للمتميزين في التأهيل',
+        body: 'بارك الله فيكم وزادكم توفيقاً، نشيد بتقدّمكم وانضباطكم المتميز في التكاليف والحضور هذا الأسبوع.'
+      },
+      session: {
+        label: 'تذكير بموعد الجلسة',
+        title: 'تذكير بموعد جلسة اليوم',
+        body: 'نذكّركم بموعد جلسة مرحلة التأهيل اليوم، نسأل الله لكم التوفيق والسداد والحرص على الحضور.'
+      }
+    };
+
+    // Automatic rule definitions (plain human Arabic, zero technical jargon)
+    const AUTO_RULE_META = [
+      {
+        key: 'on_new_assignment',
+        label: 'عند إضافة تكليف جديد',
+        desc: 'يُرسل لجميع الطلاب فور نشر تكليف جديد',
+        variables: [
+          { token: '{assignmentTitle}', label: 'عنوان التكليف' }
+        ],
+        disabled: false
+      },
+      {
+        key: 'before_deadline_24h',
+        label: 'قبل انتهاء المهلة بـ 24 ساعة',
+        desc: 'ينبّه الطلاب غير المكتملين قبل إغلاق التسليم',
+        variables: [
+          { token: '{studentName}', label: 'اسم الطالب' },
+          { token: '{hoursLeft}', label: 'الساعات المتبقية' },
+          { token: '{date}', label: 'التاريخ' }
+        ],
+        disabled: false
+      },
+      {
+        key: 'on_absence_recorded',
+        label: 'عند تسجيل غياب',
+        desc: 'يصل للطالب فور تسجيل غيابه في صفحة التحضير',
+        variables: [
+          { token: '{studentName}', label: 'اسم الطالب' },
+          { token: '{date}', label: 'التاريخ' }
+        ],
+        disabled: false
+      }
+    ];
+
+    // Local mutable copy of auto rules for smooth auto-save & dirty tracking
+    const localAutoRules = {};
+    AUTO_RULE_META.forEach(meta => {
+      const src = rules[meta.key] || DEFAULT_AUTO_RULES[meta.key] || {};
+      localAutoRules[meta.key] = {
+        enabled: meta.disabled ? false : Boolean(src.enabled),
+        title: src.title || DEFAULT_AUTO_RULES[meta.key]?.title || '',
+        body: src.body || DEFAULT_AUTO_RULES[meta.key]?.body || '',
+        ...(meta.hasTime ? { reminderTime: src.reminderTime || '15:30' } : {})
+      };
+    });
+
+    // Enforce draft length caps (50 title / 150 body)
+    this.notifCustomTitle = String(this.notifCustomTitle || '').slice(0, 50);
+    this.notifCustomBody = String(this.notifCustomBody || '').slice(0, 150);
+    this.notifAutoDirty = false;
+
+    const activeSubTab = this.notifSubTab || 'send';
+
+    // Helper: Arabic relative timestamp
+    const formatRelativeArabicTime = (isoStr) => {
+      if (!isoStr) return '—';
+      const ts = Date.parse(isoStr);
+      if (!Number.isFinite(ts)) return '—';
+      const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+      if (diffSec < 60) return 'الآن';
+      const diffMin = Math.floor(diffSec / 60);
+      if (diffMin === 1) return 'منذ دقيقة';
+      if (diffMin === 2) return 'منذ دقيقتين';
+      if (diffMin <= 10) return `منذ ${diffMin} دقائق`;
+      if (diffMin < 60) return `منذ ${diffMin} دقيقة`;
+      const diffHr = Math.floor(diffMin / 60);
+      if (diffHr === 1) return 'منذ ساعة';
+      if (diffHr === 2) return 'منذ ساعتين';
+      if (diffHr <= 10) return `منذ ${diffHr} ساعات`;
+      if (diffHr < 24) return `منذ ${diffHr} ساعة`;
+      const diffDays = Math.floor(diffHr / 24);
+      if (diffDays === 1) return 'أمس';
+      if (diffDays === 2) return 'منذ يومين';
+      if (diffDays <= 10) return `منذ ${diffDays} أيام`;
+      if (diffDays <= 30) return `منذ ${diffDays} يوماً`;
+      try {
+        return new Date(ts).toLocaleDateString('ar-SA-u-ca-gregory-nu-latn', { day: 'numeric', month: 'short' });
+      } catch (_) {
+        return '—';
+      }
+    };
+
+    content.innerHTML = `
+      <div id="sup-notif-root" class="space-y-4 pb-40 md:pb-24">
+        <!-- Top Segmented Tabs -->
+        <div role="tablist" aria-label="أقسام الإشعارات" class="grid grid-cols-3 gap-1 p-1 bg-stone-100 rounded-xl border border-stone-200/80">
+          <button type="button" role="tab" data-notif-subtab="send" aria-selected="${activeSubTab === 'send'}" class="sup-notif-subtab-btn min-h-[42px] px-2 py-2 rounded-lg text-xs sm:text-sm font-bold whitespace-nowrap transition-all cursor-pointer ${activeSubTab === 'send' ? 'bg-white text-blue-950 shadow-2xs' : 'text-stone-600 hover:text-slate-900'}">
+            إرسال إشعار
+          </button>
+          <button type="button" role="tab" data-notif-subtab="auto" aria-selected="${activeSubTab === 'auto'}" class="sup-notif-subtab-btn min-h-[42px] px-2 py-2 rounded-lg text-xs sm:text-sm font-bold whitespace-nowrap transition-all cursor-pointer ${activeSubTab === 'auto' ? 'bg-white text-blue-950 shadow-2xs' : 'text-stone-600 hover:text-slate-900'}">
+            الإشعارات التلقائية
+          </button>
+          <button type="button" role="tab" data-notif-subtab="log" aria-selected="${activeSubTab === 'log'}" class="sup-notif-subtab-btn min-h-[42px] px-2 py-2 rounded-lg text-xs sm:text-sm font-bold whitespace-nowrap transition-all cursor-pointer ${activeSubTab === 'log' ? 'bg-white text-blue-950 shadow-2xs' : 'text-stone-600 hover:text-slate-900'}">
+            السجل (<span id="sup-notif-log-count" class="tabular-nums">${sentLog.length}</span>)
+          </button>
+        </div>
+
+        <!-- Compact Single-Line Mobile Reach Summary + Info Trigger -->
+        <div class="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-white border border-stone-200/80 text-xs sm:text-sm text-slate-700">
+          <span class="font-medium truncate">
+            إشعار الجوال يصل إلى <strong class="font-black text-blue-950 tabular-nums">${activeStudentReachCount}</strong> من <strong class="font-black text-slate-900 tabular-nums">${totalStudentsCount}</strong> طالباً
+          </span>
+          <button type="button" id="btn-notif-reach-info" class="h-8 w-8 flex items-center justify-center rounded-lg text-stone-500 hover:text-blue-900 hover:bg-stone-100 transition-colors cursor-pointer shrink-0 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-blue-600" aria-label="تفاصيل الأجهزة المفعّلة" title="تفاصيل الأجهزة المفعّلة">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+          </button>
+        </div>
+
+        <!-- ======================================================= -->
+        <!-- TAB 1: إرسال إشعار (Default)                            -->
+        <!-- ======================================================= -->
+        <div id="sup-notif-panel-send" class="${activeSubTab === 'send' ? 'space-y-4' : 'hidden'}">
+          <!-- Section 1: من؟ -->
+          <section class="bg-white rounded-2xl border border-stone-200/90 p-4 sm:p-5 space-y-3.5">
+            <div class="flex items-center justify-between gap-2">
+              <h3 class="text-sm sm:text-base font-black text-slate-900">من؟</h3>
+              <span id="sup-notif-target-summary-line" class="text-xs sm:text-sm font-bold text-blue-900 tabular-nums"></span>
+            </div>
+
+            <!-- Single Clean Recipient Mode List -->
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-1.5" role="radiogroup" aria-label="تحديد المستلمين">
+              <button type="button" data-target-mode="all" class="sup-notif-mode-btn min-h-[42px] px-3 py-2 rounded-xl border text-xs sm:text-sm font-bold transition-all cursor-pointer whitespace-nowrap ${this.notifTargetMode === 'all' ? 'bg-blue-900 text-white border-blue-900' : 'bg-stone-50 text-slate-700 border-stone-200 hover:bg-stone-100'}">
+                الجميع
+              </button>
+              <button type="button" data-target-mode="incomplete" class="sup-notif-mode-btn min-h-[42px] px-3 py-2 rounded-xl border text-xs sm:text-sm font-bold transition-all cursor-pointer whitespace-nowrap ${this.notifTargetMode === 'incomplete' ? 'bg-blue-900 text-white border-blue-900' : 'bg-stone-50 text-slate-700 border-stone-200 hover:bg-stone-100'}">
+                المتأخرون
+              </button>
+              <button type="button" data-target-mode="mahad" class="sup-notif-mode-btn min-h-[42px] px-3 py-2 rounded-xl border text-xs sm:text-sm font-bold transition-all cursor-pointer whitespace-nowrap ${this.notifTargetMode === 'mahad' ? 'bg-blue-900 text-white border-blue-900' : 'bg-stone-50 text-slate-700 border-stone-200 hover:bg-stone-100'}">
+                حسب المحضن
+              </button>
+              <button type="button" data-target-mode="leaderboard_pick" class="sup-notif-mode-btn min-h-[42px] px-3 py-2 rounded-xl border text-xs sm:text-sm font-bold transition-all cursor-pointer whitespace-nowrap ${this.notifTargetMode === 'leaderboard_pick' ? 'bg-blue-900 text-white border-blue-900' : 'bg-stone-50 text-slate-700 border-stone-200 hover:bg-stone-100'}">
+                اختيار يدوي
+              </button>
+            </div>
+
+            <!-- Mahad Dropdown (Shown only when mode === 'mahad') -->
+            <div id="sup-notif-mahad-panel" class="${this.notifTargetMode === 'mahad' ? 'block' : 'hidden'} pt-1">
+              <label for="sup-notif-target-mahad" class="block text-xs font-bold text-slate-700 mb-1.5">اختر المحضن</label>
+              <select id="sup-notif-target-mahad" class="w-full min-h-[44px] text-xs sm:text-sm font-bold text-slate-900 bg-stone-50 border border-stone-300 rounded-xl px-3 py-2 focus:bg-white focus:outline-hidden focus:border-blue-800 cursor-pointer">
+                ${mahaden.map(m => {
+                  const cnt = rankedStudents.filter(it => it.student.mahadId === m.id).length;
+                  return `<option value="${m.id}" ${this.notifTargetMahad === m.id ? 'selected' : ''}>${Utils.escapeHtml(m.name)} (${cnt})</option>`;
+                }).join('')}
+              </select>
+            </div>
+
+            <!-- Manual Picker (Shown ONLY when mode === 'leaderboard_pick', NO inner scroll, Name + Mahad only) -->
+            <div id="sup-notif-leaderboard-panel" class="${this.notifTargetMode === 'leaderboard_pick' ? 'space-y-3 pt-1' : 'hidden'}">
+              <div class="relative">
+                <input id="sup-notif-picker-search" type="search" value="${Utils.escapeHtml(this.notifPickerSearch || '')}" placeholder="ابحث بالاسم أو المحضن..." class="w-full min-h-[44px] pl-3 pr-9 py-2 text-xs sm:text-sm bg-stone-50 border border-stone-300 rounded-xl focus:bg-white focus:outline-hidden focus:border-blue-800">
+                <svg class="w-4 h-4 text-stone-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
+              </div>
+
+              <div id="sup-notif-picker-list" class="divide-y divide-stone-200/80 border-t border-b border-stone-200/80"></div>
+            </div>
+          </section>
+
+          <!-- Section 2: ماذا؟ -->
+          <section class="bg-white rounded-2xl border border-stone-200/90 p-4 sm:p-5 space-y-4">
+            <h3 class="text-sm sm:text-base font-black text-slate-900">ماذا؟</h3>
+
+            <!-- Template Dropdown -->
+            <div>
+              <label for="sup-notif-preset-select" class="block text-xs font-bold text-slate-700 mb-1.5">القالب</label>
+              <select id="sup-notif-preset-select" class="w-full min-h-[44px] text-xs sm:text-sm font-medium text-slate-900 bg-stone-50 border border-stone-300 rounded-xl px-3 py-2 focus:bg-white focus:outline-hidden focus:border-blue-800 cursor-pointer">
+                <option value="" ${!this.notifSelectedPreset ? 'selected' : ''}>بدون قالب (كتابة حرة)</option>
+                ${Object.entries(NOTIF_PRESETS).map(([k, p]) => `
+                  <option value="${k}" ${this.notifSelectedPreset === k ? 'selected' : ''}>${Utils.escapeHtml(p.label)}</option>
+                `).join('')}
+              </select>
+            </div>
+
+            <!-- Title Input (Max 50) with Live Counter -->
+            <div>
+              <div class="flex items-center justify-between gap-2 mb-1.5">
+                <label for="sup-notif-title" class="text-xs font-bold text-slate-800">العنوان</label>
+                <span id="sup-notif-title-counter" class="text-[11px] font-medium text-stone-500 tabular-nums">${this.notifCustomTitle.length} / 50</span>
+              </div>
+              <input id="sup-notif-title" type="text" maxlength="50" value="${Utils.escapeHtml(this.notifCustomTitle)}" placeholder="مثال: تذكير بموعد التسليم" class="w-full min-h-[44px] text-xs sm:text-sm px-3 py-2.5 rounded-xl bg-stone-50 focus:bg-white border border-stone-300 focus:border-blue-800 focus:outline-hidden transition-colors">
+            </div>
+
+            <!-- Body Textarea (Max 150) with Live Counter -->
+            <div>
+              <div class="flex items-center justify-between gap-2 mb-1.5">
+                <label for="sup-notif-body" class="text-xs font-bold text-slate-800">النص</label>
+                <span id="sup-notif-body-counter" class="text-[11px] font-medium text-stone-500 tabular-nums">${this.notifCustomBody.length} / 150</span>
+              </div>
+              <textarea id="sup-notif-body" rows="3" maxlength="150" placeholder="اكتب نص الإشعار بإيجاز..." class="w-full text-xs sm:text-sm p-3 rounded-xl bg-stone-50 focus:bg-white border border-stone-300 focus:border-blue-800 focus:outline-hidden transition-colors leading-relaxed">${Utils.escapeHtml(this.notifCustomBody)}</textarea>
+            </div>
+
+            <!-- Collapsible Compact Preview -->
+            <div class="pt-1 border-t border-stone-100">
+              <button type="button" id="btn-toggle-notif-preview" aria-expanded="${this.notifPreviewOpen ? 'true' : 'false'}" class="w-full min-h-[40px] flex items-center justify-between gap-2 text-xs font-bold text-slate-700 hover:text-blue-950 transition-colors cursor-pointer py-1">
+                <span>معاينة الشكل</span>
+                <svg id="notif-preview-chevron" class="w-4 h-4 text-stone-500 transition-transform ${this.notifPreviewOpen ? 'rotate-180' : ''}" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
+              </button>
+
+              <div id="sup-notif-preview-box" class="${this.notifPreviewOpen ? 'block' : 'hidden'} mt-2">
+                <div class="max-w-sm rounded-xl bg-stone-50 border border-stone-200 p-2.5 flex items-start gap-2.5">
+                  <img src="/pwa-192x192.png" alt="مرحلة التأهيل" class="w-7 h-7 rounded-lg object-contain bg-white border border-stone-200 p-0.5 shrink-0" />
+                  <div class="min-w-0 flex-1">
+                    <div class="flex items-center justify-between gap-2 text-[10px] text-stone-500">
+                      <span class="font-bold text-blue-900">مرحلة التأهيل</span>
+                      <span>الآن</span>
+                    </div>
+                    <div id="sup-notif-preview-title" class="text-xs font-bold text-slate-900 truncate mt-0.5">${Utils.escapeHtml(this.notifCustomTitle || 'عنوان الإشعار')}</div>
+                    <div id="sup-notif-preview-body" class="text-[11px] text-slate-600 leading-snug line-clamp-2 mt-0.5">${Utils.escapeHtml(this.notifCustomBody || 'نص الإشعار يظهر هنا على شاشة الجوال.')}</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Shortened Delivery Note -->
+            <p class="text-[11px] text-stone-500">يصل داخل المنصة، ولمن فعّل إشعارات الجوال</p>
+          </section>
+        </div>
+
+        <!-- ======================================================= -->
+        <!-- TAB 2: الإشعارات التلقائية                              -->
+        <!-- ======================================================= -->
+        <div id="sup-notif-panel-auto" class="${activeSubTab === 'auto' ? 'space-y-4' : 'hidden'}">
+          <section class="bg-white rounded-2xl border border-stone-200/90 divide-y divide-stone-200/80 overflow-hidden">
+            ${AUTO_RULE_META.map(meta => {
+              const r = localAutoRules[meta.key];
+              const isExpanded = this.notifExpandedAutoRule === meta.key && !meta.disabled;
+              return `
+                <div class="p-4 transition-colors" data-auto-row="${meta.key}">
+                  <div class="flex items-start justify-between gap-3">
+                    <div class="min-w-0 flex-1">
+                      <div class="text-sm font-bold ${meta.disabled ? 'text-stone-500' : 'text-slate-900'}">${meta.label}</div>
+                      <p class="text-xs text-stone-500 mt-0.5 truncate">${meta.desc}</p>
+                      ${meta.disabled ? `
+                        <p class="text-[11px] text-amber-800 mt-1.5 font-medium">${meta.disabledReason}</p>
+                      ` : `
+                        <button type="button" class="btn-toggle-auto-edit mt-2 text-xs font-bold text-blue-900 hover:text-blue-950 hover:underline cursor-pointer inline-flex items-center gap-1 py-1" data-rule-key="${meta.key}" aria-expanded="${isExpanded ? 'true' : 'false'}">
+                          <span>${isExpanded ? 'إخفاء تعديل النص' : 'تعديل النص'}</span>
+                        </button>
+                      `}
+                    </div>
+
+                    <!-- Accessible Toggle Switch -->
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked="${r.enabled ? 'true' : 'false'}"
+                      aria-label="${meta.label}"
+                      data-rule-key="${meta.key}"
+                      ${meta.disabled ? 'disabled' : ''}
+                      class="auto-rule-switch relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2 ${meta.disabled ? 'bg-stone-200 opacity-50 cursor-not-allowed' : (r.enabled ? 'bg-blue-900 cursor-pointer' : 'bg-stone-300 cursor-pointer')}"
+                    >
+                      <span class="auto-switch-thumb pointer-events-none inline-block h-5 w-5 rounded-full bg-white shadow-xs transition-transform ${r.enabled ? '-translate-x-6' : '-translate-x-1'}"></span>
+                    </button>
+                  </div>
+
+                  ${!meta.disabled ? `
+                    <div class="auto-rule-editor ${isExpanded ? 'block' : 'hidden'} mt-3 pt-3 border-t border-stone-100 space-y-3" data-rule-editor="${meta.key}">
+                      <div>
+                        <label class="block text-xs font-bold text-slate-700 mb-1">العنوان</label>
+                        <input type="text" maxlength="160" class="auto-rule-title w-full min-h-[42px] text-xs sm:text-sm px-3 py-2 rounded-xl bg-stone-50 focus:bg-white border border-stone-300 focus:border-blue-800 focus:outline-hidden" data-rule-key="${meta.key}" value="${Utils.escapeHtml(r.title)}">
+                      </div>
+
+                      <div>
+                        <div class="flex items-center justify-between gap-2 mb-1">
+                          <label class="text-xs font-bold text-slate-700">النص</label>
+                          ${meta.variables.length > 0 ? `
+                            <div class="relative auto-var-dropdown">
+                              <button type="button" class="btn-auto-var-menu text-xs font-bold text-blue-900 hover:bg-blue-50 px-2.5 py-1 rounded-lg transition-colors cursor-pointer inline-flex items-center gap-1" data-rule-key="${meta.key}" aria-haspopup="menu" aria-expanded="false">
+                                <span>إدراج متغير</span>
+                                <span aria-hidden="true">▾</span>
+                              </button>
+                              <div class="auto-var-menu hidden absolute left-0 mt-1 w-44 rounded-xl bg-white border border-stone-200 shadow-lg py-1 z-30" role="menu">
+                                ${meta.variables.map(v => `
+                                  <button type="button" role="menuitem" class="btn-insert-auto-var w-full text-right px-3 py-2 text-xs font-medium text-slate-800 hover:bg-stone-50 cursor-pointer" data-rule-key="${meta.key}" data-token="${v.token}">
+                                    ${Utils.escapeHtml(v.label)}
+                                  </button>
+                                `).join('')}
+                              </div>
+                            </div>
+                          ` : ''}
+                        </div>
+                        <textarea rows="2" maxlength="500" class="auto-rule-body w-full text-xs sm:text-sm p-3 rounded-xl bg-stone-50 focus:bg-white border border-stone-300 focus:border-blue-800 focus:outline-hidden leading-relaxed" data-rule-key="${meta.key}">${Utils.escapeHtml(r.body)}</textarea>
+                      </div>
+
+                      ${meta.hasTime ? `
+                        <div class="flex items-center gap-2.5">
+                          <label class="text-xs font-bold text-slate-700">وقت التذكير</label>
+                          <input type="time" class="auto-rule-time text-xs font-mono px-2.5 py-1.5 rounded-xl bg-stone-50 border border-stone-300 focus:bg-white focus:border-blue-800" data-rule-key="${meta.key}" value="${Utils.escapeHtml(r.reminderTime || '15:30')}">
+                        </div>
+                      ` : ''}
+                    </div>
+                  ` : ''}
+                </div>
+              `;
+            }).join('')}
+          </section>
+        </div>
+
+        <!-- ======================================================= -->
+        <!-- TAB 3: السجل (N)                                        -->
+        <!-- ======================================================= -->
+        <div id="sup-notif-panel-log" class="${activeSubTab === 'log' ? 'space-y-3.5' : 'hidden'}">
+          <!-- Filter Bar: الكل / يدوي / تلقائي -->
+          <div id="sup-log-filter-bar" class="inline-flex items-center gap-1 p-1 bg-stone-100 rounded-xl border border-stone-200/80">
+            <button type="button" data-log-filter="all" class="sup-log-filter-btn min-h-[38px] px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${this.notifLogFilter === 'all' ? 'bg-white text-blue-950 shadow-2xs' : 'text-stone-600 hover:text-slate-900'}">الكل</button>
+            <button type="button" data-log-filter="manual" class="sup-log-filter-btn min-h-[38px] px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${this.notifLogFilter === 'manual' ? 'bg-white text-blue-950 shadow-2xs' : 'text-stone-600 hover:text-slate-900'}">يدوي</button>
+            <button type="button" data-log-filter="auto" class="sup-log-filter-btn min-h-[38px] px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${this.notifLogFilter === 'auto' ? 'bg-white text-blue-950 shadow-2xs' : 'text-stone-600 hover:text-slate-900'}">تلقائي</button>
+          </div>
+
+          <div id="sup-sent-log-list"></div>
+        </div>
+
+        <!-- Fixed Bottom CTA Bar for Send Tab (above mobile bottom nav) -->
+        <div id="sup-notif-sticky-send-bar" class="${activeSubTab === 'send' ? 'block' : 'hidden'} fixed inset-x-0 bottom-[calc(62px+env(safe-area-inset-bottom,0px))] md:bottom-0 z-30 bg-white/95 backdrop-blur-md border-t border-stone-200/90 px-3 sm:px-6 py-2.5 shadow-lg">
+          <div class="max-w-5xl mx-auto">
+            <button type="button" id="btn-sup-send-notif" class="w-full min-h-[48px] px-5 py-3 rounded-xl bg-blue-900 hover:bg-blue-950 active:scale-[0.99] text-white font-bold text-sm shadow-sm flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed">
+              <svg class="w-4 h-4 text-white shrink-0 -scale-x-100" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M22 2L11 13M22 2l-7 20-4-9-9-4 20-7z"/></svg>
+              <span id="btn-sup-send-notif-label">إرسال إلى 0 طالباً</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Fixed Bottom Save Bar for Auto Rules Tab (shown only when text/time is modified) -->
+        <div id="sup-auto-sticky-save-bar" class="hidden fixed inset-x-0 bottom-[calc(62px+env(safe-area-inset-bottom,0px))] md:bottom-0 z-30 bg-white/95 backdrop-blur-md border-t border-stone-200/90 px-3 sm:px-6 py-2.5 shadow-lg">
+          <div class="max-w-5xl mx-auto">
+            <button type="button" id="btn-sup-save-auto-rules" class="w-full min-h-[48px] px-5 py-3 rounded-xl bg-blue-900 hover:bg-blue-950 active:scale-[0.99] text-white font-bold text-sm shadow-sm flex items-center justify-center gap-2 transition-all cursor-pointer">
+              <span>حفظ التعديلات</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Device Reach Details Modal (Opened by ⓘ) -->
+        <div id="notif-devices-modal" class="hidden fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="notif-devices-modal-title">
+          <div class="bg-white rounded-2xl border border-stone-200 shadow-2xl w-full max-w-sm p-5 space-y-4">
+            <div class="flex items-center justify-between gap-2 pb-3 border-b border-stone-100">
+              <h4 id="notif-devices-modal-title" class="text-sm sm:text-base font-black text-slate-900">تفاصيل الأجهزة المفعّلة</h4>
+              <button type="button" id="btn-close-devices-modal" class="h-8 w-8 flex items-center justify-center rounded-lg text-stone-500 hover:bg-stone-100 hover:text-slate-900 cursor-pointer text-lg leading-none" aria-label="إغلاق">&times;</button>
+            </div>
+
+            <div class="divide-y divide-stone-100 text-xs sm:text-sm">
+              <div class="py-2.5 flex items-center justify-between">
+                <span class="text-stone-600">الطلاب المفعّلون لإشعارات الجوال</span>
+                <strong class="font-black text-blue-950 tabular-nums">${activeStudentReachCount} / ${totalStudentsCount}</strong>
+              </div>
+              <div class="py-2.5 flex items-center justify-between">
+                <span class="text-stone-600">أجهزة أندرويد</span>
+                <strong class="font-bold text-slate-900 tabular-nums">${androidCount}</strong>
+              </div>
+              <div class="py-2.5 flex items-center justify-between">
+                <span class="text-stone-600">أجهزة آبل (iOS)</span>
+                <strong class="font-bold text-slate-900 tabular-nums">${iosCount}</strong>
+              </div>
+              <div class="py-2.5 flex items-center justify-between">
+                <span class="text-stone-600">المتصفح / الحاسوب</span>
+                <strong class="font-bold text-slate-900 tabular-nums">${desktopCount}</strong>
+              </div>
+              <div class="py-2.5 flex items-center justify-between">
+                <span class="text-stone-600">إجمالي الأجهزة النشطة</span>
+                <strong class="font-bold text-slate-900 tabular-nums">${subscriptions.length}</strong>
+              </div>
+            </div>
+
+            ${currentEnv.permission !== 'granted' ? `
+              <button type="button" id="btn-sup-enable-my-device" class="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-blue-900 hover:bg-blue-950 text-white font-bold text-xs sm:text-sm transition-colors cursor-pointer">
+                تفعيل الإشعارات على جهازي
+              </button>
+            ` : ''}
+          </div>
+        </div>
+      </div>
+    `;
+
+    // Helper: Resolve targeted student IDs
+    const getResolvedTargets = () => {
+      if (this.notifTargetMode === 'all') {
+        const ids = rankedStudents.map(it => it.student.id).filter(Boolean);
+        return { ids, summary: `جميع الطلاب (${ids.length} طالباً)` };
+      }
+      if (this.notifTargetMode === 'incomplete') {
+        const ids = rankedStudents.filter(it => (Number(it?.stats?.overallPercentage) || 0) < 100).map(it => it.student.id).filter(Boolean);
+        return { ids, summary: `المتأخرون (${ids.length} طالباً)` };
+      }
+      if (this.notifTargetMode === 'mahad') {
+        const m = mahaden.find(x => x.id === this.notifTargetMahad) || mahaden[0];
+        const mId = m ? m.id : '';
+        const ids = rankedStudents.filter(it => it.student.mahadId === mId).map(it => it.student.id).filter(Boolean);
+        return { ids, summary: `محضن ${m?.name || ''} (${ids.length} طالباً)` };
+      }
+      const ids = Array.from(this.notifSelectedStudentIds).filter(id => rankedStudents.some(it => it.student.id === id));
+      return { ids, summary: `اختيار يدوي (${ids.length} طالباً)` };
+    };
+
+    const updateTargetSummary = () => {
+      const { ids } = getResolvedTargets();
+      const summaryLine = content.querySelector('#sup-notif-target-summary-line');
+      const sendBtnLabel = content.querySelector('#btn-sup-send-notif-label');
+      if (summaryLine) {
+        summaryLine.textContent = `سيصل إلى ${ids.length} طالباً`;
+      }
+      if (sendBtnLabel) {
+        sendBtnLabel.textContent = `إرسال إلى ${ids.length} طالباً`;
+      }
+    };
+
+    const updateStickyBarsVisibility = () => {
+      const tab = this.notifSubTab || 'send';
+      const sendBar = content.querySelector('#sup-notif-sticky-send-bar');
+      const autoBar = content.querySelector('#sup-auto-sticky-save-bar');
+      if (sendBar) sendBar.classList.toggle('hidden', tab !== 'send');
+      if (autoBar) autoBar.classList.toggle('hidden', tab !== 'auto' || !this.notifAutoDirty);
+    };
+
+    // Switch Top Tabs (إرسال إشعار / الإشعارات التلقائية / السجل)
+    const switchSubTab = (nextTab) => {
+      this.notifSubTab = nextTab;
+      content.querySelectorAll('.sup-notif-subtab-btn').forEach(btn => {
+        const isActive = btn.dataset.notifSubtab === nextTab;
+        btn.setAttribute('aria-selected', isActive ? 'true' : 'false');
+        btn.className = `sup-notif-subtab-btn min-h-[42px] px-2 py-2 rounded-lg text-xs sm:text-sm font-bold whitespace-nowrap transition-all cursor-pointer ${isActive ? 'bg-white text-blue-950 shadow-2xs' : 'text-stone-600 hover:text-slate-900'}`;
+      });
+      content.querySelector('#sup-notif-panel-send')?.classList.toggle('hidden', nextTab !== 'send');
+      content.querySelector('#sup-notif-panel-auto')?.classList.toggle('hidden', nextTab !== 'auto');
+      content.querySelector('#sup-notif-panel-log')?.classList.toggle('hidden', nextTab !== 'log');
+      updateStickyBarsVisibility();
+    };
+
+    content.querySelectorAll('.sup-notif-subtab-btn').forEach(btn => {
+      btn.addEventListener('click', () => switchSubTab(btn.dataset.notifSubtab));
+    });
+
+    // Device details modal (ⓘ)
+    const devicesModal = content.querySelector('#notif-devices-modal');
+    const closeDevicesModal = () => {
+      if (!devicesModal) return;
+      devicesModal.classList.add('hidden');
+      devicesModal.classList.remove('flex');
+    };
+    content.querySelector('#btn-notif-reach-info')?.addEventListener('click', () => {
+      if (!devicesModal) return;
+      devicesModal.classList.remove('hidden');
+      devicesModal.classList.add('flex');
+    });
+    content.querySelector('#btn-close-devices-modal')?.addEventListener('click', closeDevicesModal);
+    devicesModal?.addEventListener('click', (e) => {
+      if (e.target === devicesModal) closeDevicesModal();
+    });
+
+    // Manual student picker rows (Name + Mahad ONLY, no inner scroll)
+    const renderManualPickerRows = () => {
+      const listEl = content.querySelector('#sup-notif-picker-list');
+      if (!listEl) return;
+      const q = (this.notifPickerSearch || '').trim().toLowerCase();
+      const filtered = rankedStudents.filter(it => {
+        if (!q) return true;
+        const name = String(it?.student?.name || '').toLowerCase();
+        const mName = String(it?.student?.mahadName || '').toLowerCase();
+        return name.includes(q) || mName.includes(q);
+      });
+
+      if (filtered.length === 0) {
+        listEl.innerHTML = `<div class="py-6 text-center text-xs text-stone-500">لا توجد نتائج مطابقة للبحث.</div>`;
+        return;
+      }
+
+      listEl.innerHTML = filtered.map(it => {
+        const st = it.student;
+        const isChecked = this.notifSelectedStudentIds.has(st.id);
+        return `
+          <label class="notif-picker-row min-h-[46px] flex items-center justify-between gap-3 px-2 py-2.5 cursor-pointer transition-colors ${isChecked ? 'bg-blue-50/70' : 'hover:bg-stone-50'}">
+            <span class="flex items-center gap-3 min-w-0">
+              <input type="checkbox" class="notif-picker-cb w-4 h-4 accent-blue-900 rounded cursor-pointer shrink-0" value="${st.id}" ${isChecked ? 'checked' : ''}>
+              <span class="text-xs sm:text-sm font-bold text-slate-900 truncate">${Utils.escapeHtml(st.name || '')}</span>
+            </span>
+            <span class="text-xs text-stone-500 shrink-0 truncate max-w-[40%]">${Utils.escapeHtml(st.mahadName || '—')}</span>
+          </label>
+        `;
+      }).join('');
+
+      listEl.querySelectorAll('.notif-picker-cb').forEach(cb => {
+        cb.addEventListener('change', (e) => {
+          const sid = e.target.value;
+          const row = e.target.closest('.notif-picker-row');
+          if (e.target.checked) {
+            this.notifSelectedStudentIds.add(sid);
+            row?.classList.add('bg-blue-50/70');
+            row?.classList.remove('hover:bg-stone-50');
+          } else {
+            this.notifSelectedStudentIds.delete(sid);
+            row?.classList.remove('bg-blue-50/70');
+            row?.classList.add('hover:bg-stone-50');
+          }
+          updateTargetSummary();
+        });
+      });
+    };
+
+    // Log rendering (with يدوي/تلقائي filter, relative time, recipients, reached count, clean empty state)
+    const renderSentLogRows = () => {
+      const logContainer = content.querySelector('#sup-sent-log-list');
+      const countEl = content.querySelector('#sup-notif-log-count');
+      if (countEl) countEl.textContent = String(sentLog.length);
+      if (!logContainer) return;
+
+      const deliveryStats = NotificationService.getDeliveryStatsMap();
+      const filtered = sentLog.filter(item => {
+        if (this.notifLogFilter === 'manual') return item.type === 'custom';
+        if (this.notifLogFilter === 'auto') return item.type !== 'custom';
+        return true;
+      });
+
+      if (filtered.length === 0) {
+        const emptyTitle = sentLog.length === 0
+          ? 'لا توجد إشعارات مرسلة بعد'
+          : (this.notifLogFilter === 'manual' ? 'لا توجد إشعارات يدوية في السجل' : 'لا توجد إشعارات تلقائية في السجل');
+        const emptyDesc = sentLog.length === 0
+          ? 'عند إرسال أول إشعار للطلاب سيظهر هنا مع عدد المستلمين وحالة الوصول.'
+          : 'جرّب التبديل إلى تصنيف آخر لعرض الإشعارات السابقة.';
+        logContainer.innerHTML = `
+          <div class="bg-white rounded-2xl border border-stone-200/90 py-10 px-5 text-center space-y-2">
+            <div class="w-11 h-11 rounded-2xl bg-stone-100 text-stone-400 flex items-center justify-center mx-auto">
+              <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9"/></svg>
+            </div>
+            <div class="text-sm font-bold text-slate-800">${emptyTitle}</div>
+            <p class="text-xs text-stone-500 max-w-xs mx-auto leading-relaxed">${emptyDesc}</p>
+          </div>
+        `;
+        return;
+      }
+
+      logContainer.innerHTML = `
+        <div class="bg-white rounded-2xl border border-stone-200/90 divide-y divide-stone-200/80 overflow-hidden">
+          ${filtered.slice(0, 40).map(item => {
+            const isManual = item.type === 'custom';
+            const targetIds = Array.isArray(item.targetStudentIds) ? item.targetStudentIds : [];
+            const recipientsCount = targetIds.length;
+            const recordedDelivered = typeof deliveryStats[item.id] === 'number'
+              ? deliveryStats[item.id]
+              : targetIds.filter(id => userDevicesMap.has(id)).length;
+            const relTime = formatRelativeArabicTime(item.createdAt);
+
+            return `
+              <div class="p-4 flex items-start justify-between gap-3">
+                <div class="min-w-0 flex-1 space-y-1">
+                  <div class="text-sm font-bold text-slate-900 leading-snug">${Utils.escapeHtml(item.title || '')}</div>
+                  ${item.body ? `<p class="text-xs text-stone-600 line-clamp-2 leading-relaxed">${Utils.escapeHtml(item.body)}</p>` : ''}
+                  <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-stone-500 pt-1 tabular-nums">
+                    <span class="font-semibold text-slate-700">${isManual ? 'يدوي' : 'تلقائي'}</span>
+                    <span aria-hidden="true">·</span>
+                    <span>${recipientsCount} طالباً</span>
+                    <span aria-hidden="true">·</span>
+                    <span>وصل الجوال: ${recordedDelivered}</span>
+                    <span aria-hidden="true">·</span>
+                    <span>${Utils.escapeHtml(relTime)}</span>
+                  </div>
+                </div>
+                <button type="button" class="btn-delete-sent-notif min-h-[36px] px-2.5 py-1 rounded-lg text-xs font-bold text-rose-700 hover:bg-rose-50 transition-colors cursor-pointer shrink-0" data-notif-id="${item.id}">حذف</button>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      `;
+
+      logContainer.querySelectorAll('.btn-delete-sent-notif').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          const id = btn.dataset.notifId;
+          const ok = await Utils.confirm('هل تريد حذف هذا الإشعار من السجل؟', 'حذف إشعار');
+          if (!ok) return;
+          await NotificationService.deleteSentNotification(id);
+          sentLog = await NotificationService.getSentNotifications();
+          renderSentLogRows();
+          Utils.showToast('تم حذف الإشعار ✓', 'success');
+        });
+      });
+    };
+
+    // Initial render of dynamic sections
+    renderManualPickerRows();
+    updateTargetSummary();
+    renderSentLogRows();
+    updateStickyBarsVisibility();
+
+    // Wire Target Mode Switch
+    const mahadPanel = content.querySelector('#sup-notif-mahad-panel');
+    const lbPanel = content.querySelector('#sup-notif-leaderboard-panel');
+    content.querySelectorAll('.sup-notif-mode-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        this.notifTargetMode = btn.dataset.targetMode;
+        content.querySelectorAll('.sup-notif-mode-btn').forEach(b => {
+          const active = b.dataset.targetMode === this.notifTargetMode;
+          b.className = `sup-notif-mode-btn min-h-[42px] px-3 py-2 rounded-xl border text-xs sm:text-sm font-bold transition-all cursor-pointer whitespace-nowrap ${active ? 'bg-blue-900 text-white border-blue-900' : 'bg-stone-50 text-slate-700 border-stone-200 hover:bg-stone-100'}`;
+        });
+        if (mahadPanel) mahadPanel.classList.toggle('hidden', this.notifTargetMode !== 'mahad');
+        if (lbPanel) {
+          lbPanel.classList.toggle('hidden', this.notifTargetMode !== 'leaderboard_pick');
+          if (this.notifTargetMode === 'leaderboard_pick') {
+            lbPanel.classList.add('space-y-3', 'pt-1');
+          }
+        }
+        updateTargetSummary();
+      });
+    });
+
+    content.querySelector('#sup-notif-target-mahad')?.addEventListener('change', (e) => {
+      this.notifTargetMahad = e.target.value;
+      updateTargetSummary();
+    });
+
+    content.querySelector('#sup-notif-picker-search')?.addEventListener('input', (e) => {
+      this.notifPickerSearch = e.target.value;
+      renderManualPickerRows();
+    });
+
+    // Wire Composer (Preset dropdown + Title/Body live counters + Collapsible preview)
+    const presetSelect = content.querySelector('#sup-notif-preset-select');
+    const titleInput = content.querySelector('#sup-notif-title');
+    const bodyInput = content.querySelector('#sup-notif-body');
+    const titleCounter = content.querySelector('#sup-notif-title-counter');
+    const bodyCounter = content.querySelector('#sup-notif-body-counter');
+    const previewTitle = content.querySelector('#sup-notif-preview-title');
+    const previewBody = content.querySelector('#sup-notif-preview-body');
+
+    const syncComposerUi = () => {
+      const tLen = (this.notifCustomTitle || '').length;
+      const bLen = (this.notifCustomBody || '').length;
+      if (titleCounter) {
+        titleCounter.textContent = `${tLen} / 50`;
+        titleCounter.className = `text-[11px] font-medium tabular-nums ${tLen >= 45 ? 'text-amber-700 font-bold' : 'text-stone-500'}`;
+      }
+      if (bodyCounter) {
+        bodyCounter.textContent = `${bLen} / 150`;
+        bodyCounter.className = `text-[11px] font-medium tabular-nums ${bLen >= 135 ? 'text-amber-700 font-bold' : 'text-stone-500'}`;
+      }
+      if (previewTitle) previewTitle.textContent = (this.notifCustomTitle || '').trim() || 'عنوان الإشعار';
+      if (previewBody) previewBody.textContent = (this.notifCustomBody || '').trim() || 'نص الإشعار يظهر هنا على شاشة الجوال.';
+    };
+
+    presetSelect?.addEventListener('change', (e) => {
+      const key = e.target.value;
+      this.notifSelectedPreset = key;
+      if (key && NOTIF_PRESETS[key]) {
+        this.notifCustomTitle = NOTIF_PRESETS[key].title.slice(0, 50);
+        this.notifCustomBody = NOTIF_PRESETS[key].body.slice(0, 150);
+        if (titleInput) titleInput.value = this.notifCustomTitle;
+        if (bodyInput) bodyInput.value = this.notifCustomBody;
+        syncComposerUi();
+      }
+    });
+
+    titleInput?.addEventListener('input', (e) => {
+      this.notifCustomTitle = e.target.value.slice(0, 50);
+      if (e.target.value !== this.notifCustomTitle) e.target.value = this.notifCustomTitle;
+      syncComposerUi();
+    });
+
+    bodyInput?.addEventListener('input', (e) => {
+      this.notifCustomBody = e.target.value.slice(0, 150);
+      if (e.target.value !== this.notifCustomBody) e.target.value = this.notifCustomBody;
+      syncComposerUi();
+    });
+
+    // Collapsible Preview Toggle
+    const previewToggleBtn = content.querySelector('#btn-toggle-notif-preview');
+    const previewBox = content.querySelector('#sup-notif-preview-box');
+    const previewChevron = content.querySelector('#notif-preview-chevron');
+    previewToggleBtn?.addEventListener('click', () => {
+      this.notifPreviewOpen = !this.notifPreviewOpen;
+      previewBox?.classList.toggle('hidden', !this.notifPreviewOpen);
+      previewToggleBtn.setAttribute('aria-expanded', this.notifPreviewOpen ? 'true' : 'false');
+      previewChevron?.classList.toggle('rotate-180', this.notifPreviewOpen);
+    });
+
+    // Send Custom Notification with Confirmation Dialog
+    content.querySelector('#btn-sup-send-notif')?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      const { ids, summary } = getResolvedTargets();
+      if (!(this.notifCustomTitle || '').trim() || !(this.notifCustomBody || '').trim()) {
+        Utils.showToast('يرجى كتابة عنوان ونص الإشعار أولاً.', 'warning');
+        return;
+      }
+      if (ids.length === 0) {
+        Utils.showToast('يرجى تحديد طالب واحد على الأقل من المستلمين.', 'warning');
+        return;
+      }
+
+      const confirmed = await Utils.confirm(
+        `سيُرسل إلى ${ids.length} طالباً. هل تريد المتابعة؟`,
+        'تأكيد إرسال الإشعار',
+        { confirmText: 'إرسال', variant: 'primary' }
+      );
+      if (!confirmed) return;
+
+      btn.disabled = true;
+      const labelEl = btn.querySelector('#btn-sup-send-notif-label');
+      if (labelEl) labelEl.textContent = 'جارٍ الإرسال...';
+
+      try {
+        const res = await NotificationService.sendNotification({
+          title: this.notifCustomTitle,
+          body: this.notifCustomBody,
+          type: 'custom',
+          targetMode: this.notifTargetMode,
+          targetStudentIds: ids,
+          targetSummary: summary,
+          sender: window.App?.currentUser
+        });
+
+        this.notifCustomTitle = '';
+        this.notifCustomBody = '';
+        this.notifSelectedPreset = '';
+        if (titleInput) titleInput.value = '';
+        if (bodyInput) bodyInput.value = '';
+        if (presetSelect) presetSelect.value = '';
+        syncComposerUi();
+
+        sentLog = await NotificationService.getSentNotifications();
+        renderSentLogRows();
+
+        const pushNote = res.pushDispatchedCount > 0 ? ` (وصل الجوال: ${res.pushDispatchedCount})` : '';
+        Utils.showToast(`تم إرسال الإشعار إلى ${ids.length} طالباً بنجاح${pushNote} ✓`, 'success', 4000);
+      } catch (err) {
+        Utils.showToast(err.message || 'حدث خطأ أثناء إرسال الإشعار', 'error');
+      } finally {
+        btn.disabled = false;
+        updateTargetSummary();
+      }
+    });
+
+    // =======================================================
+    // Wire Tab 2: Automatic Rules (Instant Toggle Auto-Save + Dirty Save Bar for Text)
+    // =======================================================
+    const collectAutoRulesPayload = () => {
+      const payload = {};
+      AUTO_RULE_META.forEach(meta => {
+        const titleEl = content.querySelector(`.auto-rule-title[data-rule-key="${meta.key}"]`);
+        const bodyEl = content.querySelector(`.auto-rule-body[data-rule-key="${meta.key}"]`);
+        const timeEl = content.querySelector(`.auto-rule-time[data-rule-key="${meta.key}"]`);
+        payload[meta.key] = {
+          enabled: meta.disabled ? false : Boolean(localAutoRules[meta.key]?.enabled),
+          title: (titleEl?.value ?? localAutoRules[meta.key]?.title ?? '').trim() || DEFAULT_AUTO_RULES[meta.key].title,
+          body: (bodyEl?.value ?? localAutoRules[meta.key]?.body ?? '').trim() || DEFAULT_AUTO_RULES[meta.key].body
+        };
+        if (meta.hasTime) {
+          payload[meta.key].reminderTime = timeEl?.value || localAutoRules[meta.key]?.reminderTime || '15:30';
+        }
+      });
+      return payload;
+    };
+
+    // Instant toggle switch auto-save
+    content.querySelectorAll('.auto-rule-switch').forEach(sw => {
+      sw.addEventListener('click', async () => {
+        if (sw.disabled) return;
+        const key = sw.dataset.ruleKey;
+        const prevVal = Boolean(localAutoRules[key]?.enabled);
+        const nextVal = !prevVal;
+
+        // Optimistic UI update
+        localAutoRules[key].enabled = nextVal;
+        sw.setAttribute('aria-checked', nextVal ? 'true' : 'false');
+        sw.classList.toggle('bg-blue-900', nextVal);
+        sw.classList.toggle('bg-stone-300', !nextVal);
+        const thumb = sw.querySelector('.auto-switch-thumb');
+        if (thumb) {
+          thumb.classList.toggle('-translate-x-6', nextVal);
+          thumb.classList.toggle('-translate-x-1', !nextVal);
+        }
+
+        try {
+          await NotificationService.saveAutoRules(collectAutoRulesPayload());
+          Utils.showToast('تم الحفظ ✓', 'success', 2000);
+        } catch (err) {
+          // Revert on failure
+          localAutoRules[key].enabled = prevVal;
+          sw.setAttribute('aria-checked', prevVal ? 'true' : 'false');
+          sw.classList.toggle('bg-blue-900', prevVal);
+          sw.classList.toggle('bg-stone-300', !prevVal);
+          if (thumb) {
+            thumb.classList.toggle('-translate-x-6', prevVal);
+            thumb.classList.toggle('-translate-x-1', !prevVal);
+          }
+          Utils.showToast(err.message || 'تعذر حفظ التعديل', 'error');
+        }
+      });
+    });
+
+    // Expand / collapse «تعديل النص» editor
+    content.querySelectorAll('.btn-toggle-auto-edit').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const key = btn.dataset.ruleKey;
+        const editor = content.querySelector(`[data-rule-editor="${key}"]`);
+        if (!editor) return;
+        const willOpen = editor.classList.contains('hidden');
+        this.notifExpandedAutoRule = willOpen ? key : null;
+        editor.classList.toggle('hidden', !willOpen);
+        btn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+        const span = btn.querySelector('span');
+        if (span) span.textContent = willOpen ? 'إخفاء تعديل النص' : 'تعديل النص';
+      });
+    });
+
+    // Variable dropdown («إدراج متغير ▾» with Arabic labels)
+    const closeAllVarMenus = () => {
+      content.querySelectorAll('.auto-var-menu').forEach(m => m.classList.add('hidden'));
+      content.querySelectorAll('.btn-auto-var-menu').forEach(b => b.setAttribute('aria-expanded', 'false'));
+    };
+    content.querySelectorAll('.btn-auto-var-menu').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const menu = btn.parentElement?.querySelector('.auto-var-menu');
+        if (!menu) return;
+        const willOpen = menu.classList.contains('hidden');
+        closeAllVarMenus();
+        if (willOpen) {
+          menu.classList.remove('hidden');
+          btn.setAttribute('aria-expanded', 'true');
+        }
+      });
+    });
+    content.querySelectorAll('.btn-insert-auto-var').forEach(itemBtn => {
+      itemBtn.addEventListener('click', () => {
+        const key = itemBtn.dataset.ruleKey;
+        const token = itemBtn.dataset.token;
+        const textarea = content.querySelector(`.auto-rule-body[data-rule-key="${key}"]`);
+        closeAllVarMenus();
+        if (!textarea || !token) return;
+        const start = textarea.selectionStart ?? textarea.value.length;
+        const end = textarea.selectionEnd ?? textarea.value.length;
+        textarea.value = textarea.value.slice(0, start) + token + textarea.value.slice(end);
+        textarea.focus();
+        textarea.selectionStart = textarea.selectionEnd = start + token.length;
+        this.notifAutoDirty = true;
+        updateStickyBarsVisibility();
+      });
+    });
+    content.addEventListener('click', (e) => {
+      if (!e.target.closest('.auto-var-dropdown')) {
+        closeAllVarMenus();
+      }
+    });
+
+    // Mark dirty when text/time edited -> show sticky save bar
+    content.querySelectorAll('.auto-rule-title, .auto-rule-body, .auto-rule-time').forEach(input => {
+      input.addEventListener('input', () => {
+        this.notifAutoDirty = true;
+        updateStickyBarsVisibility();
+      });
+    });
+
+    // Sticky Save Button for Auto Rules Text Edits
+    content.querySelector('#btn-sup-save-auto-rules')?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      btn.textContent = 'جارٍ الحفظ...';
+      try {
+        const updated = collectAutoRulesPayload();
+        await NotificationService.saveAutoRules(updated);
+        Object.keys(updated).forEach(k => {
+          localAutoRules[k] = { ...localAutoRules[k], ...updated[k] };
+        });
+        this.notifAutoDirty = false;
+        updateStickyBarsVisibility();
+        Utils.showToast('تم الحفظ ✓', 'success', 2500);
+      } catch (err) {
+        Utils.showToast(err.message || 'تعذر حفظ التعديلات', 'error');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'حفظ التعديلات';
+      }
+    });
+
+    // =======================================================
+    // Wire Tab 3: Log Filter (الكل / يدوي / تلقائي)
+    // =======================================================
+    content.querySelectorAll('.sup-log-filter-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        this.notifLogFilter = btn.dataset.logFilter;
+        content.querySelectorAll('.sup-log-filter-btn').forEach(b => {
+          const active = b.dataset.logFilter === this.notifLogFilter;
+          b.className = `sup-log-filter-btn min-h-[38px] px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${active ? 'bg-white text-blue-950 shadow-2xs' : 'text-stone-600 hover:text-slate-900'}`;
+        });
+        renderSentLogRows();
+      });
+    });
+
+    // Enable supervisor's own device inside details modal (only shown if not yet granted)
+    content.querySelector('#btn-sup-enable-my-device')?.addEventListener('click', async (e) => {
+      const env = NotificationService.getEnvironmentInfo();
+      if (env.requiresIOSInstall) {
+        closeDevicesModal();
+        window.App?.openIOSInstallModal?.();
+        return;
+      }
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      try {
+        await NotificationService.enableNotificationsForUser(window.App?.currentUser);
+        Utils.showToast('تم تفعيل الإشعارات على جهازك ✓', 'success');
+        window.App?.updateHeaderNotifBadge?.();
+        window.App?.renderNotificationActivationBanner?.();
+        closeDevicesModal();
+        await this.renderNotificationsCenter(content, true);
+      } catch (err) {
+        Utils.showToast(err.message || 'تعذر تفعيل الإشعارات', 'error');
+        btn.disabled = false;
       }
     });
   }

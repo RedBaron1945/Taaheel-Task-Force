@@ -24,7 +24,9 @@ export const DELETED_STUDENT_UIDS = [
   '2il7BvfDzhebZOUxUG1og0pxlS53', // باوزير القديم
   'sUT40NeyyyWHwJzuJNY5ubDbv7i1', // سياد عبدالكريم سياد
   'FD8dmiCpgmRI75dMB3tPi7uMqfi2', // جبرين محمد حسن
-  'LysyjhmEqVN1Q10ZLpEkUzfWXDQ2'  // مالك أنس الحاج
+  'LysyjhmEqVN1Q10ZLpEkUzfWXDQ2', // مالك أنس الحاج
+  'snpnOpFc9lXiYk8unz2I96RSn283', // حسين خضر
+  'P7C4KPVTwtV16PBoflzvjhpBDks2'  // محمد عبدالفتاح نوح
 ];
 
 export const isDeletedStudent = (u) => {
@@ -34,6 +36,7 @@ export const isDeletedStudent = (u) => {
   if (id === '2il7BvfDzhebZOUxUG1og0pxlS53') return true;
   if (typeof u === 'object') {
     const name = String(u.name || '');
+    const normName = name.replace(/\s+/g, '');
     const email = String(u.email || '');
     const lowerEmail = email.toLowerCase();
     if (
@@ -43,7 +46,9 @@ export const isDeletedStudent = (u) => {
       name.includes('سياد') ||
       name.includes('جبرين محمد') ||
       name.includes('مالك أنس') ||
-      name.includes('مالك انس')
+      name.includes('مالك انس') ||
+      normName.includes('حسينخضر') ||
+      normName.includes('محمدعبدالفتاحنوح')
     ) return true;
     if (
       email.includes('sFtURW5zOSPu68halRL3u6IoZB03') ||
@@ -51,7 +56,9 @@ export const isDeletedStudent = (u) => {
       email.includes('91yuoylr8nX2bOkwGkgRkjctfFl2') ||
       lowerEmail.includes('sut40neyyywhwjzujny5ubdbv7i1') ||
       lowerEmail.includes('fd8dmicpgmri75dmb3tpi7umqfi2') ||
-      lowerEmail.includes('lysyjhmeqvn1q10zlpekuzfwxdq2')
+      lowerEmail.includes('lysyjhmeqvn1q10zlpekuzfwxdq2') ||
+      lowerEmail.includes('snpnopfc9lxiyk8unz2i96rsn283') ||
+      lowerEmail.includes('p7c4kpvtwtv16pboflzvjhpbdks2')
     ) return true;
     
     // Ensure Abdulrahman Bawazir has strictly ONE record: the new one (8GqPbLceefR8mfVBLzKPCMGmIUj2)
@@ -132,6 +139,10 @@ export const Storage = {
         users.forEach(u => {
           if (u.avatar !== undefined) {
             delete u.avatar;
+            changed = true;
+          }
+          if (u.id === 'lNvo1cqasUZA4oct1q3BMgR0B4I3' && u.name === 'إبراهيم أنس فالته') {
+            u.name = 'إبراهيم أنس فلاتة';
             changed = true;
           }
           const seed = INITIAL_DATA.users.find(s => s.id === u.id);
