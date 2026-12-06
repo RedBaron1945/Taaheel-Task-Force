@@ -176,7 +176,7 @@ export const INITIAL_DATA = {
       id: '67f8IU8ag0QL6I7ZtgJ0JIy4v2M2',
       name: 'سالم عبدالرحمن السباحي',
       email: '67f8IU8ag0QL6I7ZtgJ0JIy4v2M2@taaheeltaskforce.com',
-      phone: '+966 50 194 8720⁩',
+      phone: '+966 50 194 8720',
       role: 'student',
       mahadId: 'mahd_takween_tayseer',
       mahadName: 'تكوين التيسير',
@@ -186,7 +186,7 @@ export const INITIAL_DATA = {
       id: 'BxdmnHxCmTb93SrShyiUfKIL3ji2',
       name: 'عمر عبد العزيز علي',
       email: 'BxdmnHxCmTb93SrShyiUfKIL3ji2@taaheeltaskforce.com',
-      phone: '+966 54 845 8523⁩',
+      phone: '+966 54 845 8523',
       role: 'student',
       mahadId: 'mahd_takween_tayseer',
       mahadName: 'تكوين التيسير',
@@ -389,20 +389,10 @@ export const INITIAL_DATA = {
       createdAt: '2026-09-01T08:00:00Z'
     },
     {
-      id: 'wibSrTyllLhUGR5KFv5Ct9YFANN2',
-      name: 'سعيد باعطيه',
-      email: 'wibSrTyllLhUGR5KFv5Ct9YFANN2@taaheeltaskforce.com',
-      phone: '+966 56 916 4882',
-      role: 'student',
-      mahadId: 'mahd_tasees_naseem',
-      mahadName: 'تأسيس النسيم',
-      createdAt: '2026-09-01T08:00:00Z'
-    },
-    {
       id: '9lV2DtkzTxguTjRsNOGZuhWXxsN2',
       name: 'أمجد محمد باعباد',
       email: '9lV2DtkzTxguTjRsNOGZuhWXxsN2@taaheeltaskforce.com',
-      phone: '+966 50 325 5030⁩',
+      phone: '+966 50 325 5030',
       role: 'student',
       mahadId: 'mahd_tasees_naseem',
       mahadName: 'تأسيس النسيم',
@@ -527,50 +517,62 @@ export const INITIAL_DATA = {
     {
       id: 'asg_tafseer_hijr_israa',
       title: 'التفسير الميسر من سورة الحجر إلى الإسراء',
+      assignmentType: 'مقروء',
+      level: '',
+      published: true,
+      order: 1,
       description: 'مدارسة وتدبر تفسير الآيات الكريمة من سورة الحجر وسورة النحل إلى سورة الإسراء عبر التفسير الميسر.',
       sourceType: 'link',
       sourceUrl: '',
       startDate: '2026-09-01',
       endDate: '2026-11-30',
-      points: 34,
+      points: 50,
       active: true,
       subtasks: [
-        { id: 'sub_tafseer_1', title: 'تفسير سورة الحجر', points: 11 },
-        { id: 'sub_tafseer_2', title: 'تفسير سورة النحل', points: 11 },
-        { id: 'sub_tafseer_3', title: 'تفسير سورة الإسراء', points: 12 }
+        { id: 'sub_tafseer_1', title: 'تفسير سورة الحجر', points: 17 },
+        { id: 'sub_tafseer_2', title: 'تفسير سورة النحل', points: 17 },
+        { id: 'sub_tafseer_3', title: 'تفسير سورة الإسراء', points: 16 }
       ]
     },
     {
       id: 'asg_nawaqid_islam',
       title: 'حفظ متن نواقض الإسلام',
+      assignmentType: 'محفوظ',
+      level: 'المستوى الأول',
+      published: true,
+      order: 2,
       description: 'حفظ وضبط متن نواقض الإسلام للإمام المجدد محمد بن عبدالوهاب رحمه الله وفهم معانيها العقدية.',
       sourceType: 'link',
       sourceUrl: '',
       startDate: '2026-09-01',
       endDate: '2026-11-15',
-      points: 33,
+      points: 50,
       active: true,
       subtasks: [
-        { id: 'sub_nawaqid_1', title: 'حفظ المقدمة والنواقض (الأول والثاني والثالث)', points: 11 },
-        { id: 'sub_nawaqid_2', title: 'حفظ النواقض (الرابع والخامس والسادس)', points: 11 },
-        { id: 'sub_nawaqid_3', title: 'حفظ النواقض (السابع إلى العاشر) والخاتمة', points: 11 }
+        { id: 'sub_nawaqid_1', title: 'حفظ المقدمة والنواقض (الأول والثاني والثالث)', points: 17 },
+        { id: 'sub_nawaqid_2', title: 'حفظ النواقض (الرابع والخامس والسادس)', points: 17 },
+        { id: 'sub_nawaqid_3', title: 'حفظ النواقض (السابع إلى العاشر) والخاتمة', points: 16 }
       ]
     },
     {
       id: 'asg_qawaid_arbaa',
       title: 'حفظ متن القواعد الأربع',
+      assignmentType: 'محفوظ',
+      level: 'المستوى الثاني',
+      published: true,
+      order: 3,
       description: 'حفظ وإتقان متن القواعد الأربع في بيان حقيقة التوحيد والشرك وتطبيقاتها.',
       sourceType: 'link',
       sourceUrl: '',
       startDate: '2026-09-01',
       endDate: '2026-11-15',
-      points: 33,
+      points: 50,
       active: true,
       subtasks: [
-        { id: 'sub_qawaid_1', title: 'حفظ المقدمة والقاعدة الأولى', points: 8 },
-        { id: 'sub_qawaid_2', title: 'حفظ القاعدة الثانية', points: 8 },
-        { id: 'sub_qawaid_3', title: 'حفظ القاعدة الثالثة', points: 8 },
-        { id: 'sub_qawaid_4', title: 'حفظ القاعدة الرابعة وخاتمة المتن', points: 9 }
+        { id: 'sub_qawaid_1', title: 'حفظ المقدمة والقاعدة الأولى', points: 13 },
+        { id: 'sub_qawaid_2', title: 'حفظ القاعدة الثانية', points: 13 },
+        { id: 'sub_qawaid_3', title: 'حفظ القاعدة الثالثة', points: 12 },
+        { id: 'sub_qawaid_4', title: 'حفظ القاعدة الرابعة وخاتمة المتن', points: 12 }
       ]
     }
   ],

@@ -66,7 +66,8 @@ service cloud.firestore {
     function isValidUser(data) {
       return data.keys().hasOnly([
           'id', 'name', 'email', 'role', 'avatar', 'mahadId', 'mahadName',
-          'phone', 'aliases', 'createdAt', 'hasAcknowledgedWelcomeNotice', 'updatedAt'
+          'phone', 'aliases', 'enrolledAssignmentIds', 'enrolledAt',
+          'createdAt', 'hasAcknowledgedWelcomeNotice', 'updatedAt'
         ]) &&
         (!('id' in data) || (data.id is string && data.id.size() <= 128)) &&
         (!('name' in data) || (data.name is string && data.name.size() <= 120)) &&
@@ -77,6 +78,12 @@ service cloud.firestore {
         (!('mahadName' in data) || (data.mahadName is string && data.mahadName.size() <= 120)) &&
         (!('avatar' in data) || (data.avatar is string && data.avatar.size() <= 60)) &&
         (!('aliases' in data) || (data.aliases is list && data.aliases.size() <= 10)) &&
+        (!('enrolledAssignmentIds' in data) || (
+          data.enrolledAssignmentIds is list &&
+          data.enrolledAssignmentIds.size() <= 50 &&
+          (data.enrolledAssignmentIds.size() == 0 || data.enrolledAssignmentIds[0] is string)
+        )) &&
+        (!('enrolledAt' in data) || (data.enrolledAt is string && data.enrolledAt.size() <= 64)) &&
         (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 64)) &&
         (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64)) &&
         (!('hasAcknowledgedWelcomeNotice' in data) || data.hasAcknowledgedWelcomeNotice is bool);
@@ -85,12 +92,17 @@ service cloud.firestore {
     function isValidAssignment(data) {
       return data.keys().hasAll(['id', 'title', 'points']) &&
         data.keys().hasOnly([
-          'id', 'title', 'description', 'sourceType', 'sourceUrl',
+          'id', 'title', 'assignmentType', 'level', 'published', 'order',
+          'description', 'sourceType', 'sourceUrl',
           'startDate', 'endDate', 'points', 'active', 'subtasks', 'updatedAt'
         ]) &&
         data.id is string && data.id.size() <= 128 &&
         data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
         data.points is number && data.points >= 0 && data.points <= 1000 &&
+        (!('assignmentType' in data) || (data.assignmentType is string && data.assignmentType.size() <= 60)) &&
+        (!('level' in data) || (data.level is string && data.level.size() <= 60)) &&
+        (!('published' in data) || data.published is bool) &&
+        (!('order' in data) || (data.order is number && data.order >= 0 && data.order <= 10000)) &&
         (!('description' in data) || (data.description is string && data.description.size() <= 2000)) &&
         (!('sourceType' in data) || (data.sourceType is string && data.sourceType.size() <= 50)) &&
         (!('sourceUrl' in data) || (data.sourceUrl is string && data.sourceUrl.size() <= 1000)) &&
@@ -167,7 +179,7 @@ service cloud.firestore {
         data.id is string && data.id.size() <= 128 &&
         data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
         data.body is string && data.body.size() >= 1 && data.body.size() <= 1000 &&
-        data.type in ['custom', 'auto_new_assignment', 'auto_absence', 'auto_deadline', 'auto_attendance'] &&
+        data.type in ['custom', 'auto_new_assignment', 'auto_absence', 'auto_excused', 'auto_deadline', 'auto_attendance'] &&
         data.targetStudentIds is list && data.targetStudentIds.size() >= 1 && data.targetStudentIds.size() <= 500 &&
         (!('targetMode' in data) || (data.targetMode is string && data.targetMode.size() <= 40)) &&
         (!('targetSummary' in data) || (data.targetSummary is string && data.targetSummary.size() <= 200)) &&
@@ -175,6 +187,62 @@ service cloud.firestore {
         (!('senderName' in data) || (data.senderName is string && data.senderName.size() <= 120)) &&
         (!('url' in data) || (data.url is string && data.url.size() <= 300)) &&
         data.createdAt is string && data.createdAt.size() <= 64;
+    }
+
+    function isValidExam(data) {
+      return data.keys().hasAll(['id', 'title', 'questions', 'totalPoints', 'isPublished', 'createdAt']) &&
+        data.keys().hasOnly([
+          'id', 'title', 'description', 'isPublished', 'passwordEnabled', 'accessPassword',
+          'timerMinutes', 'showResultToStudent', 'questions', 'totalPoints', 'questionCount',
+          'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+        data.isPublished is bool &&
+        data.totalPoints is number && data.totalPoints >= 0 && data.totalPoints <= 10000 &&
+        data.questions is list && data.questions.size() <= 100 &&
+        (data.questions.size() == 0 || data.questions[0] is map) &&
+        data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 64 &&
+        (!('description' in data) || (data.description is string && data.description.size() <= 1500)) &&
+        (!('passwordEnabled' in data) || data.passwordEnabled is bool) &&
+        (!('accessPassword' in data) || (data.accessPassword is string && data.accessPassword.size() <= 80)) &&
+        (!('timerMinutes' in data) || (data.timerMinutes is number && data.timerMinutes >= 0 && data.timerMinutes <= 300)) &&
+        (!('showResultToStudent' in data) || data.showResultToStudent is bool) &&
+        (!('questionCount' in data) || (data.questionCount is number && data.questionCount >= 0 && data.questionCount <= 100)) &&
+        (!('createdBy' in data) || (data.createdBy is string && data.createdBy.size() <= 128)) &&
+        (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
+    }
+
+    function isValidExamSubmission(data) {
+      return data.keys().hasAll(['id', 'examId', 'studentId', 'answers', 'itemGrades', 'totalScore', 'maxScore', 'gradingStatus', 'submittedAt']) &&
+        data.keys().hasOnly([
+          'id', 'examId', 'examTitle', 'studentId', 'studentName', 'mahadId', 'mahadName',
+          'answers', 'itemGrades', 'autoScore', 'manualScore', 'totalScore', 'maxScore',
+          'gradingStatus', 'generalNote', 'startedAt', 'submittedAt', 'durationSeconds',
+          'timedOut', 'reviewedBy', 'reviewedAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.examId) &&
+        isValidId(data.studentId) &&
+        data.answers is map &&
+        data.itemGrades is map &&
+        data.totalScore is number && data.totalScore >= 0 && data.totalScore <= 10000 &&
+        data.maxScore is number && data.maxScore >= 0 && data.maxScore <= 10000 &&
+        data.gradingStatus in ['auto_graded', 'pending_review', 'graded'] &&
+        data.submittedAt is string && data.submittedAt.size() >= 1 && data.submittedAt.size() <= 64 &&
+        (!('examTitle' in data) || (data.examTitle is string && data.examTitle.size() <= 200)) &&
+        (!('studentName' in data) || (data.studentName is string && data.studentName.size() <= 120)) &&
+        (!('mahadId' in data) || (data.mahadId is string && data.mahadId.size() <= 80)) &&
+        (!('mahadName' in data) || (data.mahadName is string && data.mahadName.size() <= 120)) &&
+        (!('autoScore' in data) || (data.autoScore is number && data.autoScore >= 0 && data.autoScore <= 10000)) &&
+        (!('manualScore' in data) || (data.manualScore is number && data.manualScore >= 0 && data.manualScore <= 10000)) &&
+        (!('generalNote' in data) || (data.generalNote is string && data.generalNote.size() <= 1000)) &&
+        (!('startedAt' in data) || (data.startedAt is string && data.startedAt.size() <= 64)) &&
+        (!('durationSeconds' in data) || (data.durationSeconds is number && data.durationSeconds >= 0 && data.durationSeconds <= 86400)) &&
+        (!('timedOut' in data) || data.timedOut is bool) &&
+        (!('reviewedBy' in data) || (data.reviewedBy is string && data.reviewedBy.size() <= 128)) &&
+        (!('reviewedAt' in data) || (data.reviewedAt is string && data.reviewedAt.size() <= 64)) &&
+        (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
     }
 
 
@@ -215,7 +283,8 @@ service cloud.firestore {
           request.auth.uid == userId &&
           request.resource.data.role == resource.data.role &&
           request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-            'name', 'email', 'phone', 'mahadId', 'mahadName', 'aliases',
+            'name', 'email', 'phone', 'mahadId', 'mahadName', 'aliases', 'category',
+            'enrolledAssignmentIds', 'enrolledAt',
             'hasAcknowledgedWelcomeNotice', 'updatedAt', 'id', 'createdAt'
           ])
         )
@@ -378,7 +447,7 @@ service cloud.firestore {
       allow create: if isValidId(notifId) && isValidNotification(request.resource.data) && (
         isSupervisor() || (
           isAttendanceOfficer() &&
-          request.resource.data.type == 'auto_absence' &&
+          request.resource.data.type in ['auto_absence', 'auto_excused'] &&
           request.resource.data.senderId == request.auth.uid
         )
       );
@@ -387,7 +456,67 @@ service cloud.firestore {
 
 
     // ============================================
-    // 9. وثيقة اختبار الاتصال (Test) - مغلقة تماماً
+    // 9. بوابة الاختبارات (Exams)
+    // ============================================
+    match /exams/{examId} {
+      allow get: if isAuthenticated() && isValidId(examId) && (
+        isSupervisor() ||
+        isMahadSupervisor() ||
+        resource.data.isPublished == true
+      );
+      allow list: if isSupervisor() || isMahadSupervisor() || (
+        isAuthenticated() && resource.data.isPublished == true
+      );
+      allow create: if isSupervisor() &&
+        isValidId(examId) &&
+        isValidExam(request.resource.data) &&
+        request.resource.data.id == examId;
+      allow update: if isSupervisor() &&
+        isValidId(examId) &&
+        isValidExam(request.resource.data) &&
+        request.resource.data.id == resource.data.id &&
+        request.resource.data.createdAt == resource.data.createdAt;
+      allow delete: if isSupervisor() && isValidId(examId);
+    }
+
+
+    // ============================================
+    // 10. إجابات ودرجات الاختبارات (Exam Submissions)
+    // ============================================
+    match /exam_submissions/{subId} {
+      allow get: if isAuthenticated() && isValidId(subId) && (
+        isSupervisor() ||
+        isMahadSupervisor() ||
+        resource.data.studentId == request.auth.uid
+      );
+      allow list: if isSupervisor() || isMahadSupervisor() || (
+        isAuthenticated() && resource.data.studentId == request.auth.uid
+      );
+      allow create: if isValidId(subId) &&
+        isValidExamSubmission(request.resource.data) &&
+        request.resource.data.id == subId &&
+        exists(/databases/$(database)/documents/exams/$(request.resource.data.examId)) && (
+          isSupervisor() || (
+            isAuthenticated() &&
+            isRegisteredStudent() &&
+            request.resource.data.studentId == request.auth.uid &&
+            get(/databases/$(database)/documents/exams/$(request.resource.data.examId)).data.isPublished == true &&
+            request.resource.data.gradingStatus in ['auto_graded', 'pending_review']
+          )
+        );
+      allow update: if isValidId(subId) &&
+        isValidExamSubmission(request.resource.data) &&
+        isSupervisor() &&
+        request.resource.data.id == resource.data.id &&
+        request.resource.data.examId == resource.data.examId &&
+        request.resource.data.studentId == resource.data.studentId &&
+        request.resource.data.submittedAt == resource.data.submittedAt;
+      allow delete: if isSupervisor() && isValidId(subId);
+    }
+
+
+    // ============================================
+    // 11. وثيقة اختبار الاتصال (Test) - مغلقة تماماً
     // ============================================
     match /test/{docId} {
       allow read, write: if false;

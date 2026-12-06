@@ -5,6 +5,7 @@
  */
 
 import { ProgressService } from './progressService.js';
+import { AssignmentService } from './assignmentService.js';
 import { Utils } from './utils.js';
 import { Storage } from './storage.js';
 import { UserService } from './userService.js';
@@ -102,6 +103,7 @@ const MOTIVATIONAL_QUOTES = [
 
 export const StudentView = {
   expandedAssignmentIds: new Set(), // Track which assignment dropdowns are currently open
+  draftSelectionsByType: new Map(), // Track in-progress course-registration choices (type -> assignmentId)
   _countdownInterval: null,
   _lastAssignmentHandler: null,
   _quoteInterval: null,
@@ -186,14 +188,14 @@ export const StudentView = {
 
           <div class="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-5">
             <div class="space-y-2 flex-1 min-w-0">
-              ${student.mahadName ? `
-                <div>
+              <div id="student-hero-badges" class="flex items-center gap-2 flex-wrap">
+                ${student.mahadName ? `
                   <span class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-black text-amber-300 bg-amber-500/20 border border-amber-400/50 backdrop-blur-md shadow-xs">
                     <span class="text-amber-200 font-bold">محضن:</span>
                     <span class="text-white font-extrabold tracking-wide">${Utils.escapeHtml(student.mahadName)}</span>
                   </span>
-                </div>
-              ` : ''}
+                ` : ''}
+              </div>
 
               <h2 class="text-2xl sm:text-3xl lg:text-4xl font-black tracking-tight text-white flex items-center gap-2.5">
                 <span>مرحبًا، ${Utils.escapeHtml(student.name)}</span>
@@ -232,10 +234,13 @@ export const StudentView = {
         <!-- Section Header -->
         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-b border-stone-200 pb-3">
           <div class="flex items-center gap-2.5 flex-wrap">
-            <h3 class="text-lg font-bold text-slate-900">خطة التكاليف المقررة</h3>
-            <span class="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-blue-50 text-blue-900 border border-blue-200/80 tabular-nums" id="student-assignments-count">—</span>
+            <h3 id="student-section-heading" class="text-lg font-bold text-slate-900">خطة التكاليف المقررة</h3>
+            <span class="text-xs font-semibold text-stone-500 tabular-nums" id="student-assignments-count">—</span>
           </div>
         </div>
+
+        <!-- Course-Registration Table Slot (shown before enrollment or when new types are published) -->
+        <div id="student-registration-slot" class="space-y-4 hidden"></div>
 
         <!-- Assignments Container -->
         <div id="student-assignments-list" class="space-y-4">
@@ -294,14 +299,150 @@ export const StudentView = {
   },
 
   /**
-   * Refresh stats and assignment cards
+   * Refresh stats, registration table (if needed), and enrolled assignment cards
    */
   async refresh(student) {
-    const stats = await ProgressService.getStudentOverallStats(student.id);
 
-    // Update Hero with percentage and dynamic SVG Circular Progress Ring
+    // Hydrate enrolledAssignmentIds from local cache if undefined on student object
+    if (!Array.isArray(student.enrolledAssignmentIds)) {
+      try {
+        const storedUser = UserService.getAllLocalUsers().find(u => u.id === student.id);
+        if (storedUser && Array.isArray(storedUser.enrolledAssignmentIds)) {
+          student.enrolledAssignmentIds = [...storedUser.enrolledAssignmentIds];
+        } else {
+          const backupRaw = localStorage.getItem('taheel_student_enroll_' + student.id);
+          if (backupRaw) {
+            const parsed = JSON.parse(backupRaw);
+            if (Array.isArray(parsed)) student.enrolledAssignmentIds = parsed;
+          }
+        }
+      } catch (_) {}
+    }
+
+    const allAssignments = await AssignmentService.getAllAssignments();
+    const reg = AssignmentService.getStudentRegistrationStatus(allAssignments, student);
+
+    const headingEl = document.getElementById('student-section-heading');
+    const countEl = document.getElementById('student-assignments-count');
+    const regSlot = document.getElementById('student-registration-slot');
+    const listEl = document.getElementById('student-assignments-list');
     const heroPct = document.getElementById('student-hero-pct');
     const heroRing = document.getElementById('student-hero-ring');
+
+    // Update unified deadline countdown widget whenever published assignments exist
+    const publishedEndDates = reg.published.map(a => a.endDate).filter(Boolean).sort();
+    const latestPublishedEndDate = publishedEndDates.length > 0 ? publishedEndDates[publishedEndDates.length - 1] : null;
+    this.mountDeadlineCountdown(latestPublishedEndDate);
+
+    // 1. No published assignments available yet
+    if (reg.status === 'empty') {
+      if (headingEl) headingEl.textContent = 'جدول التكاليف الجديدة';
+      if (countEl) countEl.textContent = 'بانتظار النشر';
+      if (heroPct) heroPct.textContent = '0%';
+      if (heroRing) heroRing.style.strokeDashoffset = '138.2';
+      if (regSlot) {
+        regSlot.innerHTML = '';
+        regSlot.classList.add('hidden');
+      }
+      if (listEl) {
+        const notifEnv = NotificationService.getEnvironmentInfo();
+        const isNotifGranted = notifEnv.permission === 'granted';
+
+        listEl.classList.remove('hidden');
+        listEl.innerHTML = `
+          <div class="empty-state text-center py-10 sm:py-12 px-5 bg-white rounded-2xl border border-stone-200 space-y-5 shadow-2xs">
+            <div class="w-12 h-12 mx-auto rounded-2xl bg-blue-50 border border-blue-100 flex items-center justify-center text-blue-900">
+              <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
+            </div>
+
+            <h4 class="text-sm sm:text-base font-extrabold text-slate-900 max-w-md mx-auto leading-relaxed">
+              نشكرك على حرصك .. لا توجد تكاليف جديدة حاليًا
+            </h4>
+
+            <div class="max-w-md mx-auto pt-4 border-t border-stone-100 flex flex-col items-center gap-3">
+              <p class="text-xs sm:text-sm font-bold text-slate-700 leading-relaxed">
+                تأكد من تفعيل الإشعارات حتى يصلك الجديد
+              </p>
+              <button
+                type="button"
+                id="btn-empty-enable-notif"
+                class="inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[42px] rounded-xl text-xs sm:text-sm font-black transition-all cursor-pointer active:scale-95 shadow-xs ${
+                  isNotifGranted
+                    ? 'bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100'
+                    : 'bg-blue-900 hover:bg-blue-950 text-white border border-blue-900'
+                }">
+                <svg class="w-5 h-5 shrink-0 ${isNotifGranted ? 'text-emerald-700' : 'text-amber-300'}" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9"/>
+                </svg>
+                <span id="btn-empty-enable-notif-label">${isNotifGranted ? 'الإشعارات مفعّلة ✓' : 'تفعيل الإشعارات'}</span>
+              </button>
+            </div>
+          </div>
+        `;
+
+        const enableBtn = listEl.querySelector('#btn-empty-enable-notif');
+        enableBtn?.addEventListener('click', async () => {
+          const currentEnv = NotificationService.getEnvironmentInfo();
+          if (currentEnv.requiresIOSInstall) {
+            window.App?.openIOSInstallModal?.();
+            return;
+          }
+          if (currentEnv.permission === 'granted') {
+            try {
+              await NotificationService.syncExistingPermissionIfGranted(student);
+            } catch (_) {}
+            Utils.showToast('الإشعارات مفعّلة على جهازك بالفعل ✓', 'success');
+            return;
+          }
+          const labelEl = enableBtn.querySelector('#btn-empty-enable-notif-label');
+          enableBtn.disabled = true;
+          if (labelEl) labelEl.textContent = 'جارٍ التفعيل...';
+          try {
+            await NotificationService.enableNotificationsForUser(student);
+            Utils.showToast('تم تفعيل الإشعارات على جهازك بنجاح ✓', 'success');
+            window.App?.updateHeaderNotifBadge?.();
+            window.App?.renderNotificationActivationBanner?.();
+            enableBtn.disabled = false;
+            enableBtn.className = 'inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[42px] rounded-xl text-xs sm:text-sm font-black transition-all cursor-pointer active:scale-95 shadow-xs bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100';
+            const iconEl = enableBtn.querySelector('svg');
+            if (iconEl) iconEl.setAttribute('class', 'w-5 h-5 shrink-0 text-emerald-700');
+            if (labelEl) labelEl.textContent = 'الإشعارات مفعّلة ✓';
+          } catch (err) {
+            if (err.message === 'IOS_INSTALL_REQUIRED') {
+              window.App?.openIOSInstallModal?.();
+            } else {
+              Utils.showToast(err.message || 'تعذر تفعيل الإشعارات', 'error');
+            }
+            enableBtn.disabled = false;
+            if (labelEl) labelEl.textContent = 'تفعيل الإشعارات';
+          }
+        });
+      }
+      this.checkFirstTimeWelcomeModal(student);
+      return;
+    }
+
+    // 2. Student has NOT registered their assignments yet -> Show Course-Registration Table
+    if (reg.status === 'needs_registration') {
+      if (headingEl) headingEl.textContent = 'تسجيل التكاليف الجديدة';
+      if (countEl) countEl.textContent = `${reg.published.length} تكليفات متاحة · ${reg.availableTypes.length} أنواع`;
+      if (heroPct) heroPct.textContent = '0%';
+      if (heroRing) heroRing.style.strokeDashoffset = '138.2';
+      if (listEl) {
+        listEl.innerHTML = '';
+        listEl.classList.add('hidden');
+      }
+      if (regSlot) {
+        regSlot.classList.remove('hidden');
+        this.renderRegistrationTable(regSlot, student, reg.published, reg.availableTypes, [], { isCompletion: false });
+      }
+      this.checkFirstTimeWelcomeModal(student);
+      return;
+    }
+
+    // 3. Student is registered (or needs completion for newly added types)
+    const stats = await ProgressService.getStudentOverallStats(student.id, allAssignments, student);
+
     if (heroPct) heroPct.textContent = `${stats.overallPercentage}%`;
     if (heroRing) {
       const circumference = 138.2;
@@ -309,11 +450,381 @@ export const StudentView = {
       heroRing.style.strokeDashoffset = `${offset}`;
     }
 
-    // Render assignments list
+    if (headingEl) headingEl.textContent = 'خطة التكاليف المقررة';
+
+    if (regSlot) {
+      if (reg.status === 'needs_completion') {
+        const missingAsgs = reg.published.filter(a => reg.missingTypes.includes(AssignmentService.getAssignmentType(a)));
+        regSlot.classList.remove('hidden');
+        this.renderRegistrationTable(regSlot, student, missingAsgs, reg.missingTypes, reg.enrolledIds, { isCompletion: true });
+      } else {
+        regSlot.innerHTML = '';
+        regSlot.classList.add('hidden');
+      }
+    }
+
+    if (listEl) listEl.classList.remove('hidden');
     this.renderAssignments(student, stats);
 
     // Check first-time student welcome pledge modal
     this.checkFirstTimeWelcomeModal(student);
+  },
+
+  /**
+   * Helper to render and live-tick the centered deadline countdown widget
+   */
+  mountDeadlineCountdown(latestEndDate) {
+    const deadlinePillEl = document.getElementById('student-deadline-pill');
+    if (this._countdownInterval) {
+      clearInterval(this._countdownInterval);
+      this._countdownInterval = null;
+    }
+
+    const updateDeadlinePill = () => {
+      if (!deadlinePillEl) return;
+      if (!latestEndDate) {
+        deadlinePillEl.innerHTML = '';
+        return;
+      }
+      const deadlineInfo = this.getRemainingDeadlineInfo(latestEndDate);
+      if (!deadlineInfo) {
+        deadlinePillEl.innerHTML = '';
+        return;
+      }
+
+      if (deadlineInfo.isExpired) {
+        deadlinePillEl.innerHTML = `
+          <div class="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-2xl bg-stone-100 border border-stone-200 text-stone-700 text-xs font-bold shadow-2xs">
+            <span>انتهت المهلة المحددة لتسليم التكاليف</span>
+          </div>
+        `;
+      } else if (deadlineInfo.isUrgent) {
+        const timeString = `${String(deadlineInfo.hours).padStart(2, '0')}:${String(deadlineInfo.minutes).padStart(2, '0')}:${String(deadlineInfo.seconds).padStart(2, '0')}`;
+        const existingTimerEl = deadlinePillEl.querySelector('#student-siren-timer');
+        if (existingTimerEl) {
+          existingTimerEl.textContent = timeString;
+        } else {
+          deadlinePillEl.innerHTML = `
+            <div class="police-siren-box inline-flex items-center justify-center gap-3 px-4 sm:px-5 py-2.5 rounded-2xl border-2 text-slate-900 text-xs font-bold">
+              <span class="siren-beacon-red w-3 h-3 rounded-full bg-red-600 shrink-0" aria-hidden="true"></span>
+              <div class="flex items-center gap-2">
+                <span class="font-extrabold text-red-900">المهلة المتبقية للتسليم:</span>
+                <span id="student-siren-timer" dir="ltr" class="font-black text-slate-950 font-serif tabular-nums text-base sm:text-lg tracking-wider bg-white/90 px-2.5 py-0.5 rounded-lg border border-slate-200/80 shadow-2xs">${timeString}</span>
+              </div>
+              <span class="siren-beacon-blue w-3 h-3 rounded-full bg-blue-600 shrink-0" aria-hidden="true"></span>
+            </div>
+          `;
+        }
+      } else {
+        const daysUnitLabel = (deadlineInfo.days >= 3 && deadlineInfo.days <= 10) ? 'أيام' : 'يوم';
+        deadlinePillEl.innerHTML = `
+          <div class="inline-flex items-center justify-center gap-3 px-5 py-2 rounded-2xl bg-gradient-to-r from-amber-50/95 via-white to-amber-50/95 border border-amber-300/80 shadow-xs transition-all">
+            <div class="w-7 h-7 rounded-lg bg-amber-100/90 flex items-center justify-center text-amber-700 shrink-0 border border-amber-200/80">
+              <svg class="w-3.5 h-3.5 text-amber-700" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+              </svg>
+            </div>
+            <div class="flex items-center gap-2">
+              <span class="text-xs font-bold text-amber-900/90">المهلة المتبقية للتسليم:</span>
+              <div class="flex items-baseline gap-1">
+                <span class="text-xl font-black text-amber-950 font-serif tabular-nums tracking-tight">${deadlineInfo.days}</span>
+                <span class="text-xs font-extrabold text-amber-800">${daysUnitLabel}</span>
+              </div>
+            </div>
+          </div>
+        `;
+      }
+    };
+
+    updateDeadlinePill();
+    if (latestEndDate) {
+      const deadlineInfo = this.getRemainingDeadlineInfo(latestEndDate);
+      if (deadlineInfo && !deadlineInfo.isExpired) {
+        const intervalMs = deadlineInfo.isUrgent ? 1000 : 60000;
+        this._countdownInterval = setInterval(updateDeadlinePill, intervalMs);
+      }
+    }
+  },
+
+  /**
+   * Render the University Course-Registration style Assignments Table for students
+   * Rule: Student MUST select exactly 1 assignment from each available type, then click Confirm.
+   */
+  renderRegistrationTable(container, student, catalogAssignments, requiredTypes, existingEnrolledIds = [], { isCompletion = false } = {}) {
+    if (!container) return;
+
+    // Prune stale draft selections that no longer exist in catalogAssignments
+    const catalogMap = new Map(catalogAssignments.map(a => [a.id, a]));
+    for (const [typeKey, asgId] of Array.from(this.draftSelectionsByType.entries())) {
+      if (!requiredTypes.includes(typeKey) || !catalogMap.has(asgId)) {
+        this.draftSelectionsByType.delete(typeKey);
+      }
+    }
+
+    const renderInner = () => {
+      const selectedCount = requiredTypes.filter(t => this.draftSelectionsByType.has(t)).length;
+      const missingTypes = requiredTypes.filter(t => !this.draftSelectionsByType.has(t));
+      const allTypesSelected = requiredTypes.length > 0 && missingTypes.length === 0;
+
+      // Preview equal 100-point distribution across final chosen assignments
+      const finalPreviewCount = existingEnrolledIds.length + selectedCount;
+      const previewBase = finalPreviewCount > 0 ? Math.floor(100 / finalPreviewCount) : 0;
+      const previewRem = finalPreviewCount > 0 ? (100 % finalPreviewCount) : 0;
+      const previewBreakdownText = finalPreviewCount > 0
+        ? Array.from({ length: finalPreviewCount }, (_, i) => `${previewBase + (i < previewRem ? 1 : 0)} نقطة`).join(' + ')
+        : '';
+
+      container.innerHTML = `
+        <div class="rounded-2xl border border-stone-200 bg-white overflow-hidden shadow-xs">
+          <!-- Table Header & Instructions -->
+          <div class="p-4 sm:p-5 border-b border-stone-200/90 bg-stone-50/70 space-y-3">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <h4 class="text-sm sm:text-base font-black text-slate-900">
+                  ${isCompletion ? 'استكمال تسجيل التكاليف المضافة حديثاً' : 'جدول تسجيل التكاليف الجديدة'}
+                </h4>
+                <p class="text-xs text-stone-600 mt-0.5 leading-relaxed">
+                  اختر <strong class="text-slate-900">تكليفاً واحداً من كل نوع</strong> بالضغط على أيقونة <strong class="text-blue-900 font-mono">(+)</strong>، وعند اكتمال اختيارك اضغط <strong class="text-emerald-800">تأكيد</strong> لاعتمادها.
+                </p>
+              </div>
+              <div class="text-xs font-bold text-slate-700 tabular-nums shrink-0">
+                ${selectedCount} / ${requiredTypes.length} أنواع مختارة
+              </div>
+            </div>
+
+            <!-- Required Types Checklist Strip -->
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 pt-1">
+              ${requiredTypes.map(typeName => {
+                const chosenId = this.draftSelectionsByType.get(typeName);
+                const chosenAsg = chosenId ? catalogMap.get(chosenId) : null;
+                return `
+                  <div class="flex items-center justify-between gap-2 px-3 py-2 rounded-xl border text-xs transition-colors ${
+                    chosenAsg
+                      ? 'bg-emerald-50/70 border-emerald-200 text-emerald-950'
+                      : 'bg-white border-stone-200 text-slate-700'
+                  }">
+                    <div class="min-w-0 flex-1">
+                      <div class="font-black text-slate-900">${Utils.escapeHtml(typeName)}</div>
+                      <div class="text-[11px] truncate ${chosenAsg ? 'text-emerald-800 font-semibold' : 'text-stone-500'}">
+                        ${chosenAsg ? Utils.escapeHtml(chosenAsg.title) : 'مطلوب اختيار تكليف واحد'}
+                      </div>
+                    </div>
+                    <span class="w-6 h-6 rounded-lg flex items-center justify-center shrink-0 font-black text-xs ${
+                      chosenAsg ? 'bg-emerald-600 text-white' : 'bg-stone-100 text-stone-400'
+                    }" aria-hidden="true">${chosenAsg ? '✓' : '—'}</span>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          </div>
+
+          <!-- Registration List: Mobile Cards (sm:hidden) -->
+          <div class="sm:hidden divide-y divide-stone-200/80">
+            ${catalogAssignments.map(asg => {
+              const typeName = AssignmentService.getAssignmentType(asg);
+              const levelText = AssignmentService.getAssignmentLevel(asg);
+              const chosenIdForType = this.draftSelectionsByType.get(typeName);
+              const isSelected = chosenIdForType === asg.id;
+              const typeHasOtherSelected = Boolean(chosenIdForType && !isSelected);
+              const subtasksCount = Array.isArray(asg.subtasks) ? asg.subtasks.length : 0;
+
+              return `
+                <div class="p-4 flex items-center justify-between gap-3 transition-colors ${
+                  isSelected ? 'bg-emerald-50/60' : 'bg-white'
+                }">
+                  <div class="min-w-0 flex-1 space-y-1">
+                    <div class="flex items-center gap-1.5 flex-wrap text-[11px] font-bold">
+                      <span class="px-2 py-0.5 rounded-md bg-blue-50 text-blue-950 border border-blue-100">${Utils.escapeHtml(typeName)}</span>
+                      ${levelText !== '-' ? `<span class="px-2 py-0.5 rounded-md bg-stone-100 text-slate-700 border border-stone-200">المستوى: ${Utils.escapeHtml(levelText)}</span>` : ''}
+                      ${subtasksCount > 0 ? `<span class="text-stone-500 tabular-nums">${subtasksCount} مهام فرعية</span>` : ''}
+                    </div>
+                    <div class="text-sm font-black text-slate-950 leading-snug">${Utils.escapeHtml(asg.title)}</div>
+                    ${asg.description ? `<p class="text-[11px] text-stone-500 line-clamp-2 leading-relaxed">${Utils.escapeHtml(asg.description)}</p>` : ''}
+                  </div>
+
+                  <button
+                    type="button"
+                    class="btn-reg-toggle inline-flex items-center justify-center w-11 h-11 rounded-xl border transition-all cursor-pointer shrink-0 active:scale-95 focus-visible:outline-2 focus-visible:outline-blue-800 ${
+                      isSelected
+                        ? 'bg-emerald-600 hover:bg-emerald-700 border-emerald-600 text-white shadow-xs'
+                        : (typeHasOtherSelected
+                            ? 'bg-stone-50 hover:bg-blue-900 border-stone-300 hover:border-blue-900 text-stone-600 hover:text-white'
+                            : 'bg-blue-50/80 hover:bg-blue-900 border-blue-200 hover:border-blue-900 text-blue-900 hover:text-white')
+                    }"
+                    data-asg-id="${asg.id}"
+                    data-asg-type="${Utils.escapeHtml(typeName)}"
+                    aria-pressed="${isSelected ? 'true' : 'false'}"
+                    aria-label="${isSelected ? 'إلغاء اختيار ' + Utils.escapeHtml(asg.title) : 'إضافة ' + Utils.escapeHtml(asg.title)}"
+                    title="${isSelected ? 'تمت الإضافة — انقر للإلغاء' : (typeHasOtherSelected ? 'استبدال اختيارك لهذا النوع' : 'إضافة إلى جدولك')}">
+                    ${isSelected
+                      ? `<svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.6" d="M5 13l4 4L19 7"/></svg>`
+                      : `<svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.4" d="M12 5v14m7-7H5"/></svg>`
+                    }
+                  </button>
+                </div>
+              `;
+            }).join('')}
+          </div>
+
+          <!-- Registration Table: Desktop (hidden sm:block) -->
+          <div class="hidden sm:block overflow-x-auto">
+            <table class="w-full text-right border-collapse">
+              <thead>
+                <tr class="border-b border-stone-200 bg-stone-50/50 text-[11px] sm:text-xs font-bold text-stone-600">
+                  <th class="py-3 px-4 font-bold">اسم التكليف</th>
+                  <th class="py-3 px-3 sm:px-4 font-bold whitespace-nowrap">النوع</th>
+                  <th class="py-3 px-3 sm:px-4 font-bold whitespace-nowrap">المستوى</th>
+                  <th class="py-3 px-3 sm:px-4 font-bold text-center whitespace-nowrap w-20">إضافة</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-stone-200/80 text-xs sm:text-sm">
+                ${catalogAssignments.map(asg => {
+                  const typeName = AssignmentService.getAssignmentType(asg);
+                  const levelText = AssignmentService.getAssignmentLevel(asg);
+                  const chosenIdForType = this.draftSelectionsByType.get(typeName);
+                  const isSelected = chosenIdForType === asg.id;
+                  const typeHasOtherSelected = Boolean(chosenIdForType && !isSelected);
+                  const subtasksCount = Array.isArray(asg.subtasks) ? asg.subtasks.length : 0;
+
+                  return `
+                    <tr class="transition-colors ${
+                      isSelected
+                        ? 'bg-emerald-50/60'
+                        : 'bg-white hover:bg-stone-50/80'
+                    }">
+                      <td class="py-3.5 px-4">
+                        <div class="font-bold text-slate-950 leading-snug">${Utils.escapeHtml(asg.title)}</div>
+                        ${(asg.description || subtasksCount > 0) ? `
+                          <div class="text-[11px] text-stone-500 mt-0.5 flex items-center gap-1.5 flex-wrap">
+                            ${subtasksCount > 0 ? `<span class="tabular-nums">${subtasksCount} مهام فرعية</span>` : ''}
+                            ${(subtasksCount > 0 && asg.description) ? `<span aria-hidden="true">·</span>` : ''}
+                            ${asg.description ? `<span class="truncate max-w-md">${Utils.escapeHtml(asg.description)}</span>` : ''}
+                          </div>
+                        ` : ''}
+                      </td>
+                      <td class="py-3.5 px-3 sm:px-4 whitespace-nowrap font-bold text-blue-950">
+                        ${Utils.escapeHtml(typeName)}
+                      </td>
+                      <td class="py-3.5 px-3 sm:px-4 whitespace-nowrap font-semibold ${levelText === '-' ? 'text-stone-400' : 'text-slate-700'}">
+                        ${Utils.escapeHtml(levelText)}
+                      </td>
+                      <td class="py-3 px-3 sm:px-4 text-center">
+                        <button
+                          type="button"
+                          class="btn-reg-toggle inline-flex items-center justify-center w-10 h-10 rounded-xl border transition-all cursor-pointer active:scale-95 focus-visible:outline-2 focus-visible:outline-blue-800 ${
+                            isSelected
+                              ? 'bg-emerald-600 hover:bg-emerald-700 border-emerald-600 text-white shadow-xs'
+                              : (typeHasOtherSelected
+                                  ? 'bg-stone-50 hover:bg-blue-900 border-stone-300 hover:border-blue-900 text-stone-600 hover:text-white'
+                                  : 'bg-blue-50/80 hover:bg-blue-900 border-blue-200 hover:border-blue-900 text-blue-900 hover:text-white')
+                          }"
+                          data-asg-id="${asg.id}"
+                          data-asg-type="${Utils.escapeHtml(typeName)}"
+                          aria-pressed="${isSelected ? 'true' : 'false'}"
+                          aria-label="${isSelected ? 'إلغاء اختيار ' + Utils.escapeHtml(asg.title) : 'إضافة ' + Utils.escapeHtml(asg.title)}"
+                          title="${isSelected ? 'تمت الإضافة — انقر للإلغاء' : (typeHasOtherSelected ? 'استبدال اختيارك لهذا النوع' : 'إضافة إلى جدولك')}">
+                          ${isSelected
+                            ? `<svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.6" d="M5 13l4 4L19 7"/></svg>`
+                            : `<svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.4" d="M12 5v14m7-7H5"/></svg>`
+                          }
+                        </button>
+                      </td>
+                    </tr>
+                  `;
+                }).join('')}
+              </tbody>
+            </table>
+          </div>
+
+          <!-- Footer Status & Confirm Action -->
+          <div class="p-4 sm:p-5 border-t border-stone-200 bg-stone-50/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div class="space-y-0.5 text-xs">
+              ${allTypesSelected ? `
+                <div class="font-black text-emerald-900">اكتمل اختيارك لجميع الأنواع المطلوبة ✓</div>
+                <div class="text-stone-600 tabular-nums">توزيع النقاط التلقائي: <strong class="text-slate-900">${previewBreakdownText}</strong> (الإجمالي 100 نقطة)</div>
+              ` : `
+                <div class="font-bold text-slate-800">اختر تكليفاً واحداً من كل نوع للمتابعة</div>
+                <div class="text-stone-500">المتبقي اختياره: <strong class="text-amber-900">${missingTypes.map(t => Utils.escapeHtml(t)).join(' · ')}</strong></div>
+              `}
+            </div>
+
+            ${allTypesSelected ? `
+              <button
+                type="button"
+                id="btn-confirm-student-registration"
+                class="px-5 py-2.5 min-h-[44px] rounded-xl bg-emerald-700 hover:bg-emerald-800 active:scale-[0.98] text-white text-xs sm:text-sm font-black shadow-sm transition-all cursor-pointer whitespace-nowrap shrink-0 flex items-center justify-center gap-2">
+                <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M5 13l4 4L19 7"/></svg>
+                <span>${isCompletion ? 'تأكيد إضافة التكاليف' : 'تأكيد واعتماد التكاليف'}</span>
+              </button>
+            ` : ''}
+          </div>
+        </div>
+      `;
+
+      // Bind "+" / "✓" toggle buttons
+      container.querySelectorAll('.btn-reg-toggle').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const asgId = btn.dataset.asgId;
+          const asgType = btn.dataset.asgType;
+          if (!asgId || !asgType) return;
+
+          const currentForType = this.draftSelectionsByType.get(asgType);
+          if (currentForType === asgId) {
+            this.draftSelectionsByType.delete(asgType);
+          } else {
+            this.draftSelectionsByType.set(asgType, asgId);
+          }
+          renderInner();
+        });
+      });
+
+      // Bind Confirm button (only rendered when all required types have 1 selection)
+      const confirmBtn = container.querySelector('#btn-confirm-student-registration');
+      if (confirmBtn) {
+        confirmBtn.addEventListener('click', async () => {
+          const newlyChosenIds = requiredTypes
+            .map(t => this.draftSelectionsByType.get(t))
+            .filter(Boolean);
+
+          if (newlyChosenIds.length !== requiredTypes.length) {
+            Utils.showToast('يرجى اختيار تكليف واحد من كل نوع قبل التأكيد.', 'warning');
+            return;
+          }
+
+          const chosenNames = newlyChosenIds
+            .map(id => {
+              const a = catalogMap.get(id);
+              return a ? `• ${a.title} (${AssignmentService.getAssignmentType(a)})` : '';
+            })
+            .filter(Boolean)
+            .join('\n');
+
+          const ok = await Utils.confirm(
+            `هل أنت متأكد من اعتماد هذه التكاليف؟ ستُنزل رسمياً في خطتك وتُوزّع الـ 100 نقطة بالتساوي:\n\n${chosenNames}`,
+            'تأكيد تسجيل التكاليف'
+          );
+          if (!ok) return;
+
+          confirmBtn.disabled = true;
+          confirmBtn.textContent = 'جارٍ الاعتماد والحفظ...';
+
+          try {
+            const finalIds = Array.from(new Set([...existingEnrolledIds, ...newlyChosenIds]));
+            await UserService.enrollStudentAssignments(student.id, finalIds);
+            student.enrolledAssignmentIds = finalIds;
+            this.draftSelectionsByType.clear();
+            Utils.showToast('تم اعتماد تكاليفك بنجاح وتوزيع الـ 100 نقطة بالتساوي ✓', 'success');
+            await this.refresh(student);
+          } catch (err) {
+            confirmBtn.disabled = false;
+            confirmBtn.textContent = isCompletion ? 'تأكيد إضافة التكاليف' : 'تأكيد واعتماد التكاليف';
+            Utils.showToast(err.message || 'تعذّر حفظ تسجيل التكاليف، حاول مجدداً.', 'error');
+          }
+        });
+      }
+    };
+
+    renderInner();
   },
 
   /**
@@ -325,7 +836,7 @@ export const StudentView = {
     const deadlinePillEl = document.getElementById('student-deadline-pill');
     if (!listEl) return;
 
-    const stats = preloadedStats || await ProgressService.getStudentOverallStats(student.id);
+    const stats = preloadedStats || await ProgressService.getStudentOverallStats(student.id, null, student);
     let items = [...stats.assignmentDetails];
 
     // Preserve original index & sort: incomplete first, completed at bottom
@@ -345,19 +856,13 @@ export const StudentView = {
     items = itemsWithIndex;
 
     if (countEl) {
-      countEl.textContent = `${items.length} تكليفات`;
+      countEl.textContent = `${items.length} تكليفات معتمدة · ${stats.totalMaxPoints} نقطة`;
     }
 
     // Unified Period & Countdown Compact Header Badge
     const allAsgs = items.map(d => d.assignment);
-    const startDates = allAsgs.map(a => a.startDate).filter(Boolean).sort();
     const endDates = allAsgs.map(a => a.endDate).filter(Boolean).sort();
     const latestEndDate = endDates.length > 0 ? endDates[endDates.length - 1] : null;
-    const firstStartDate = startDates.length > 0 ? startDates[0] : null;
-
-    if (latestEndDate) {
-      NotificationService.checkDeadlineAutoNotification(student, latestEndDate, stats.overallPercentage).catch(() => {});
-    }
 
     const updateDeadlinePill = () => {
       if (!deadlinePillEl) return;
@@ -509,18 +1014,26 @@ export const StudentView = {
           
           <div class="p-5 sm:p-6 space-y-4">
             
-            <!-- Streamlined Header: Title + Status + Clean Step Count (No Redundancy) -->
+            <!-- Streamlined Header: Title + Clean Type/Level/Points Metadata + Step Count -->
             <div class="space-y-2.5">
-              <div class="flex items-center justify-between gap-3 flex-wrap">
-                <div class="flex items-center gap-2 flex-wrap">
-                  ${statusBadge}
-                  <h4 class="card-asg-title text-base sm:text-lg font-black tracking-tight ${isDone ? 'text-slate-800 line-through decoration-emerald-500/50' : 'text-slate-950'}">
-                    ${Utils.escapeHtml(asg.title)}
-                  </h4>
+              <div class="flex items-start justify-between gap-3 flex-wrap">
+                <div class="space-y-1 min-w-0">
+                  <div class="flex items-center gap-2 flex-wrap">
+                    ${statusBadge}
+                    <h4 class="card-asg-title text-base sm:text-lg font-black tracking-tight ${isDone ? 'text-slate-800 line-through decoration-emerald-500/50' : 'text-slate-950'}">
+                      ${Utils.escapeHtml(asg.title)}
+                    </h4>
+                  </div>
+                  <div class="flex items-center gap-2 text-xs text-stone-500 font-semibold flex-wrap">
+                    <span class="text-blue-950 font-bold">${Utils.escapeHtml(AssignmentService.getAssignmentType(asg))}</span>
+                    ${AssignmentService.getAssignmentLevel(asg) !== '-' ? `<span aria-hidden="true">·</span><span>المستوى: ${Utils.escapeHtml(AssignmentService.getAssignmentLevel(asg))}</span>` : ''}
+                    <span aria-hidden="true">·</span>
+                    <span class="tabular-nums font-bold text-slate-700">${s.totalPoints} نقطة</span>
+                  </div>
                 </div>
 
                 <!-- Single Clean Progress Step Counter with Native Typography -->
-                <div class="text-xs font-bold text-slate-700 tabular-nums shrink-0">
+                <div class="text-xs font-bold text-slate-700 tabular-nums shrink-0 pt-0.5">
                   <span class="card-step-counter ${isDone ? 'text-emerald-700' : 'text-blue-900'} font-extrabold">${s.completedCount} من ${s.totalSubtasks} خطوات</span>
                 </div>
               </div>
@@ -588,7 +1101,7 @@ export const StudentView = {
                                 class="subtask-checkbox peer sr-only" 
                                 data-asg-id="${asg.id}" 
                                 data-sub-id="${sub.id}"
-                                data-points="${Number(sub.points) || 10}"
+                                data-points="${Number.isFinite(Number(sub.points)) ? Number(sub.points) : 0}"
                                 ${isChecked ? 'checked' : ''} 
                                 ${disabledAttr}>
                         
@@ -814,7 +1327,6 @@ export const StudentView = {
     listEl.querySelectorAll('.subtask-checkbox').forEach(chk => {
       chk.addEventListener('change', async () => {
         const asgId = chk.dataset.asgId;
-        const subId = chk.dataset.subId;
         const isChecked = chk.checked;
         const card = chk.closest('.assignment-card');
         if (!card) return;
@@ -934,7 +1446,8 @@ export const StudentView = {
         let earnedAllPoints = 0;
         const allCheckboxes = Array.from(listEl.querySelectorAll('.subtask-checkbox'));
         allCheckboxes.forEach(c => {
-          const pts = Number(c.dataset.points) || 10;
+          const parsedPts = Number(c.dataset.points);
+          const pts = Number.isFinite(parsedPts) ? parsedPts : 0;
           totalAllPoints += pts;
           if (c.checked) {
             earnedAllPoints += pts;
@@ -1165,7 +1678,7 @@ export const StudentView = {
    * Check and display first-time welcome pledge modal for students
    */
   checkFirstTimeWelcomeModal(student) {
-    if (!student || student.role !== 'student') return;
+    if (!student || student.role !== 'student') return false;
 
     const storageKeyId = 'taheel_welcome_ack_' + student.id;
     const storageKeyEmail = student.email ? 'taheel_welcome_ack_' + student.email.toLowerCase() : '';
@@ -1174,12 +1687,12 @@ export const StudentView = {
       localStorage.getItem(storageKeyId) === 'true' ||
       (storageKeyEmail && localStorage.getItem(storageKeyEmail) === 'true');
 
-    if (isAcknowledged) return;
+    if (isAcknowledged) return false;
 
     // Avoid duplicate modals
-    if (document.getElementById('student-first-welcome-modal')) return;
+    if (document.getElementById('student-first-welcome-modal')) return true;
 
-    const customLogo = Storage.getCustomLogo();
+    const customLogo = Storage.getLogoUrl();
 
     const modal = document.createElement('div');
     modal.id = 'student-first-welcome-modal';
@@ -1285,6 +1798,7 @@ export const StudentView = {
       }
     });
     observer.observe(document.body, { childList: true });
+    return true;
   },
 
   /**

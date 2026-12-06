@@ -1,52 +1,16 @@
 #!/usr/bin/env python3
-"""
-Generate all public/ icon assets from branding/taaheel-logo.png
-"""
-import os
+"""Generate public/ icons from branding/ (requires Pillow). Run from the project root."""
 import shutil
+from PIL import Image
 
-def main():
-    logo_path = 'branding/taaheel-logo.png'
-    if not os.path.exists(logo_path):
-        print(f"Error: {logo_path} not found")
-        return
+LOGO = 'branding/taaheel-logo.png'
+SHARE = 'branding/whatsapp-share.png'
 
-    os.makedirs('public', exist_ok=True)
-    os.makedirs('src/assets/images', exist_ok=True)
-    shutil.copyfile(logo_path, 'src/assets/images/taaheel-logo.png')
-
-    try:
-        from PIL import Image
-        im = Image.open(logo_path).convert('RGBA')
-
-        # Generate public/logo.png
-        im.resize((512, 512), Image.Resampling.LANCZOS).save('public/logo.png', format='PNG')
-        im.resize((512, 512), Image.Resampling.LANCZOS).save('public/whatsapp-share.png', format='PNG')
-        shutil.copyfile('public/whatsapp-share.png', 'public/logo-share.png')
-
-        # PWA icons
-        im.resize((192, 192), Image.Resampling.LANCZOS).save('public/pwa-192x192.png', format='PNG')
-        im.resize((512, 512), Image.Resampling.LANCZOS).save('public/pwa-512x512.png', format='PNG')
-
-        # Apple touch icon
-        im.resize((180, 180), Image.Resampling.LANCZOS).save('public/apple-touch-icon.png', format='PNG')
-
-        # Favicons
-        im.resize((32, 32), Image.Resampling.LANCZOS).save('public/favicon-32x32.png', format='PNG')
-        im.resize((16, 16), Image.Resampling.LANCZOS).save('public/favicon-16x16.png', format='PNG')
-        im.resize((32, 32), Image.Resampling.LANCZOS).save('public/favicon.ico', format='ICO')
-
-        print("All icons generated successfully from branding/taaheel-logo.png")
-    except ImportError:
-        # Fallback if Pillow is not installed
-        shutil.copyfile(logo_path, 'public/logo.png')
-        if os.path.exists('branding/whatsapp-share.png'):
-            shutil.copyfile('branding/whatsapp-share.png', 'public/whatsapp-share.png')
-            shutil.copyfile('branding/whatsapp-share.png', 'public/logo-share.png')
-        else:
-            shutil.copyfile(logo_path, 'public/whatsapp-share.png')
-            shutil.copyfile(logo_path, 'public/logo-share.png')
-        print("Pillow not installed; copied base assets from branding/")
-
-if __name__ == '__main__':
-    main()
+im = Image.open(LOGO).convert('RGBA')
+shutil.copyfile(LOGO, 'public/logo.png')
+shutil.copyfile(SHARE, 'public/whatsapp-share.png')
+for size, name in [(512, 'pwa-512x512.png'), (192, 'pwa-192x192.png'), (180, 'apple-touch-icon.png'),
+                   (32, 'favicon-32x32.png'), (16, 'favicon-16x16.png')]:
+    im.resize((size, size), Image.Resampling.LANCZOS).save(f'public/{name}', format='PNG')
+im.resize((32, 32), Image.Resampling.LANCZOS).save('public/favicon.ico', format='ICO')
+print('Icons generated from', LOGO)

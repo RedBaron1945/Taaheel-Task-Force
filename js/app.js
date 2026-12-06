@@ -14,6 +14,8 @@ import { SupervisorView } from './supervisor.js';
 import { AttendanceView } from './attendance.js';
 import { AttendanceService } from './attendanceService.js';
 import { NotificationService } from './notificationService.js';
+import { ExamService } from './examService.js';
+import { ExamPortalView } from './examPortal.js';
 import { Utils } from './utils.js';
 
 export const App = {
@@ -42,8 +44,11 @@ export const App = {
         return;
       }
 
-      // 4. Preserve General Supervisor Notifications workspace from disruptive full remounts
+      // 4. Preserve General Supervisor Notifications & Active Exam Editing/Taking workspaces from disruptive full remounts
       if (this.activeSection === 'notifications' || (this.activeSection === 'dashboard' && SupervisorView.activeTab === 'notifications')) {
+        return;
+      }
+      if (this.activeSection === 'exams' && (ExamPortalView.editingExam || ExamPortalView.activeStudentExamId)) {
         return;
       }
 
@@ -72,7 +77,7 @@ export const App = {
 
       if (user.role === 'supervisor') {
         const u1 = UserService.subscribeToStudents(() => {
-          safeMountCurrentSection(['students', 'hub', 'dashboard']);
+          safeMountCurrentSection(['students', 'assignments', 'hub', 'dashboard']);
         });
         const u2 = AssignmentService.subscribeToAssignments(() => {
           safeMountCurrentSection(['assignments', 'hub', 'dashboard']);
@@ -86,7 +91,13 @@ export const App = {
             window.AttendanceView.refreshDataSilently();
           }
         });
-        this.realtimeUnsubs.push(u1, u2, u3, u4);
+        const u5 = ExamService.subscribeToExams({ publishedOnly: false }, () => {
+          safeMountCurrentSection(['exams', 'hub']);
+        });
+        const u6 = ExamService.subscribeToSubmissions({}, () => {
+          safeMountCurrentSection(['exams', 'hub']);
+        });
+        this.realtimeUnsubs.push(u1, u2, u3, u4, u5, u6);
       } else if (user.role === 'mahad_supervisor') {
         const triggerLivePortalRefresh = () => {
           const portalRoot = document.getElementById('mahad-portal-root');
@@ -115,6 +126,12 @@ export const App = {
         const u2 = AssignmentService.subscribeToAssignments(triggerLivePortalRefresh);
         const u3 = ProgressService.subscribeToProgress(triggerLivePortalRefresh);
         const u4 = AttendanceService.subscribeToAttendance(triggerLivePortalRefresh);
+        const u5 = ExamService.subscribeToExams({ publishedOnly: false }, () => {
+          safeMountCurrentSection(['exams']);
+        });
+        const u6 = ExamService.subscribeToSubmissions({}, () => {
+          safeMountCurrentSection(['exams']);
+        });
         const handleCrossTabStorage = (e) => {
           if (!e.key || e.key.startsWith('taheel_')) {
             triggerLivePortalRefresh();
@@ -122,7 +139,7 @@ export const App = {
         };
         window.addEventListener('storage', handleCrossTabStorage);
         const uStorage = () => window.removeEventListener('storage', handleCrossTabStorage);
-        this.realtimeUnsubs.push(u1, u2, u3, u4, uStorage);
+        this.realtimeUnsubs.push(u1, u2, u3, u4, u5, u6, uStorage);
       } else if (user.role === 'attendance' || user.role === 'attendanceAdmin') {
         const uAtt = AttendanceService.subscribeToAttendance(() => {
           if (window.AttendanceView && typeof window.AttendanceView.refreshDataSilently === 'function') {
@@ -136,7 +153,22 @@ export const App = {
             safeMountCurrentSection(['home']);
           }
         });
-        this.realtimeUnsubs.push(uAsg);
+        const uSelf = UserService.subscribeToCurrentUser(user.id, () => {
+          if (this.currentUser && this.activeSection === 'home') {
+            safeMountCurrentSection(['home']);
+          }
+        });
+        const uExams = ExamService.subscribeToExams({ publishedOnly: true }, () => {
+          if (this.currentUser && this.activeSection === 'exams') {
+            safeMountCurrentSection(['exams']);
+          }
+        });
+        const uExamSubs = ExamService.subscribeToSubmissions({ studentId: ExamService.getEffectiveStudentId(user) }, () => {
+          if (this.currentUser && this.activeSection === 'exams') {
+            safeMountCurrentSection(['exams']);
+          }
+        });
+        this.realtimeUnsubs.push(uAsg, uSelf, uExams, uExamSubs);
       }
 
       // Subscribe to targeted notifications & sync existing device permission for all authenticated roles
@@ -156,22 +188,27 @@ export const App = {
       }
       lastRenderedUserId = newUserId;
       this.currentUser = user;
+      ExamPortalView.clearTimers();
+      ExamPortalView.activeStudentExamId = null;
+      ExamPortalView.activeStudentViewResultId = null;
+      ExamPortalView.editingExam = null;
+      ExamPortalView._previewingExam = false;
+      ExamPortalView._recentSubmissionByExam = {};
+      ExamPortalView._recentExamSnapshotById = {};
+      ExamPortalView._lastSubmittedHiddenExamTitle = '';
+      ExamPortalView._setFocusedShellMode?.(false);
       if (user) {
         if (user.role === 'supervisor') {
           if (!this.activeSection || this.activeSection === 'home') this.activeSection = 'hub';
         } else if (user.role === 'mahad_supervisor') {
-          this.activeSection = 'mahad_portal';
+          if (this.activeSection !== 'exams') this.activeSection = 'mahad_portal';
         } else if (user.role === 'attendance' || user.role === 'attendanceAdmin') {
           if (!this.activeSection || this.activeSection === 'home') this.activeSection = 'attendance';
         } else {
-          this.activeSection = 'home';
+          if (this.activeSection !== 'exams') this.activeSection = 'home';
         }
       }
       setupSubscriptionsForUser(user);
-      this.render();
-    });
-
-    window.addEventListener('logo-updated', () => {
       this.render();
     });
 
@@ -193,7 +230,7 @@ export const App = {
       this.updateHeaderNotifBadge();
     });
     window.addEventListener('storage', (e) => {
-      if (e.key === 'taheel_notif_seen_ids_v1') {
+      if (e.key === 'taheel_notif_seen_ids_v1' || e.key === 'taheel_notif_dismissed_ids_v1') {
         this.updateHeaderNotifBadge();
       }
     });
@@ -225,7 +262,7 @@ export const App = {
    * Render Login Screen
    */
   renderLoginScreen(root) {
-    const customLogo = Storage.getCustomLogo();
+    const customLogo = Storage.getLogoUrl();
 
     const logoMarkup = `
       <div class="relative z-20 -mb-9 sm:-mb-10 flex justify-center pointer-events-none select-none">
@@ -406,34 +443,21 @@ export const App = {
    */
   renderAuthenticatedApp(root) {
     const role = this.currentUser.role;
-    const customLogo = Storage.getCustomLogo();
-
-    let roleLabel = 'طالب';
-    let roleBadgeClass = 'text-blue-800 bg-blue-50 border-blue-200';
-    if (role === 'supervisor') {
-      roleLabel = 'مشرف عام';
-      roleBadgeClass = 'text-amber-800 bg-amber-50 border-amber-300';
-    } else if (role === 'mahad_supervisor') {
-      roleLabel = 'مشرفو المحاضن';
-      roleBadgeClass = 'text-blue-900 bg-blue-50 border-blue-200';
-    } else if (role === 'attendance' || role === 'attendanceAdmin') {
-      roleLabel = 'مسؤول الحضور';
-      roleBadgeClass = 'text-sky-800 bg-sky-50 border-sky-300';
-    }
+    const customLogo = Storage.getLogoUrl();
 
     const headerLogoHtml = customLogo
       ? `<img src="${customLogo}" alt="الشعار" class="h-10 w-10 sm:h-14 sm:w-14 md:h-16 md:w-auto max-w-[120px] sm:max-w-[180px] rounded-xl object-contain bg-white border border-amber-200/60 p-1 shrink-0 shadow-2xs select-none pointer-events-none" />`
       : `<div class="w-10 h-10 sm:w-12 sm:h-12 rounded-xl bg-gradient-to-br from-blue-900 via-blue-950 to-blue-900 text-amber-300 flex items-center justify-center font-bold text-base sm:text-lg shrink-0 shadow-sm border border-amber-400/40 select-none pointer-events-none">ت</div>`;
 
-    const colsClass = role === 'supervisor' ? 'grid-cols-4' : 'grid-cols-1';
-    const showBottomNav = role === 'supervisor';
+    const colsClass = role === 'supervisor' ? 'grid-cols-5' : (role === 'student' || role === 'mahad_supervisor' ? 'grid-cols-2' : 'grid-cols-1');
+    const showBottomNav = role === 'supervisor' || role === 'student' || role === 'mahad_supervisor';
 
     const showHeaderBack = role === 'supervisor' && this.activeSection !== 'hub';
 
     root.innerHTML = `
-      <div class="min-h-screen flex flex-col site-pattern-bg text-slate-900 ${showBottomNav ? 'pb-24 md:pb-6' : 'pb-6'}">
+      <div id="app-shell-wrapper" class="min-h-screen flex flex-col site-pattern-bg text-slate-900 ${showBottomNav ? 'pb-24 md:pb-6' : 'pb-6'}">
         <!-- Top App Bar with Uniform max-w-5xl Architecture aligned with Content -->
-        <header class="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-stone-200/80 px-3 sm:px-6 md:px-8 py-2.5 sm:py-3 shadow-xs">
+        <header id="app-top-header" class="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-stone-200/80 px-3 sm:px-6 md:px-8 py-2.5 sm:py-3 shadow-xs">
           <div class="max-w-5xl mx-auto flex items-center justify-between gap-2 sm:gap-4">
             
             <!-- Zone 1: Back Arrow (sub-views) + Brand & Logo -->
@@ -680,42 +704,63 @@ export const App = {
 
   renderNavLinksHtml(role) {
     if (role === 'student') {
+      const isHome = this.activeSection !== 'exams';
+      const isExams = this.activeSection === 'exams';
       return `
-        <button data-section="home" class="nav-link-btn px-4 py-2 rounded-xl transition-all font-bold text-xs sm:text-sm text-blue-900 bg-blue-50/90 border border-blue-200/90 shadow-2xs hover:bg-blue-100 flex items-center gap-2 cursor-pointer">
-          <svg class="w-4 h-4 text-blue-800" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2"/></svg>
-          <span>لوحة التكاليف</span>
-        </button>
+        <div class="flex items-center gap-1.5 p-1 bg-stone-100/80 rounded-xl border border-stone-200/80">
+          <button data-section="home" class="nav-link-btn px-3.5 py-1.5 rounded-lg transition-all font-bold text-xs ${isHome ? 'text-blue-900 bg-white shadow-2xs border border-stone-200/80' : 'text-stone-600 hover:text-slate-900'} cursor-pointer flex items-center gap-1.5 whitespace-nowrap">
+            <svg class="w-3.5 h-3.5 text-blue-800 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2"/></svg>
+            <span>لوحة التكاليف</span>
+          </button>
+          <button data-section="exams" class="nav-link-btn px-3.5 py-1.5 rounded-lg transition-all font-bold text-xs ${isExams ? 'text-blue-900 bg-white shadow-2xs border border-stone-200/80' : 'text-stone-600 hover:text-slate-900'} cursor-pointer flex items-center gap-1.5 whitespace-nowrap">
+            <svg class="w-3.5 h-3.5 text-emerald-700 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
+            <span>بوابة الإختبارات</span>
+          </button>
+        </div>
       `;
     } else if (role === 'supervisor') {
       const isHub = this.activeSection === 'hub';
       const isDashboard = this.activeSection === 'dashboard';
       const isNotifications = this.activeSection === 'notifications';
       const isAttendance = this.activeSection === 'attendance';
+      const isExams = this.activeSection === 'exams';
       return `
-        <div class="flex items-center gap-1.5 p-1 bg-stone-100/80 rounded-xl border border-stone-200/80">
-          <button data-section="hub" class="nav-link-btn px-3 py-1.5 rounded-lg transition-all font-bold text-xs ${isHub ? 'text-blue-900 bg-white shadow-2xs border border-stone-200/80' : 'text-stone-600 hover:text-slate-900'} cursor-pointer flex items-center gap-1.5" title="الخيارات الرئيسية">
-            <svg class="w-3.5 h-3.5 text-amber-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2V6zM14 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2V6zM4 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2v-2zM14 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2v-2z"/></svg>
+        <div class="flex items-center gap-1 p-1 bg-stone-100/80 rounded-xl border border-stone-200/80">
+          <button data-section="hub" class="nav-link-btn px-2.5 py-1.5 rounded-lg transition-all font-bold text-xs ${isHub ? 'text-blue-900 bg-white shadow-2xs border border-stone-200/80' : 'text-stone-600 hover:text-slate-900'} cursor-pointer flex items-center gap-1.5 whitespace-nowrap" title="الخيارات الرئيسية">
+            <svg class="w-3.5 h-3.5 text-amber-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2V6zM14 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2V6zM4 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2v-2zM14 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2v-2z"/></svg>
             <span>الخيارات الرئيسية</span>
           </button>
-          <button data-section="dashboard" class="nav-link-btn px-3 py-1.5 rounded-lg transition-all font-bold text-xs ${isDashboard ? 'text-blue-900 bg-white shadow-2xs border border-stone-200/80' : 'text-stone-600 hover:text-slate-900'} cursor-pointer flex items-center gap-1.5" title="غرفة القيادة وبيانات الطلاب">
-            <svg class="w-3.5 h-3.5 text-blue-700" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"/></svg>
+          <button data-section="dashboard" class="nav-link-btn px-2.5 py-1.5 rounded-lg transition-all font-bold text-xs ${isDashboard ? 'text-blue-900 bg-white shadow-2xs border border-stone-200/80' : 'text-stone-600 hover:text-slate-900'} cursor-pointer flex items-center gap-1.5 whitespace-nowrap" title="غرفة القيادة وبيانات الطلاب">
+            <svg class="w-3.5 h-3.5 text-blue-700 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"/></svg>
             <span>غرفة القيادة</span>
           </button>
-          <button data-section="notifications" class="nav-link-btn px-3 py-1.5 rounded-lg transition-all font-bold text-xs ${isNotifications ? 'text-blue-900 bg-white shadow-2xs border border-stone-200/80' : 'text-stone-600 hover:text-slate-900'} cursor-pointer flex items-center gap-1.5" title="مركز إدارة الإشعارات والتنبيهات">
-            <svg class="w-3.5 h-3.5 text-amber-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9"/></svg>
+          <button data-section="exams" class="nav-link-btn px-2.5 py-1.5 rounded-lg transition-all font-bold text-xs ${isExams ? 'text-blue-900 bg-white shadow-2xs border border-stone-200/80' : 'text-stone-600 hover:text-slate-900'} cursor-pointer flex items-center gap-1.5 whitespace-nowrap" title="بوابة الإختبارات والترتيب">
+            <svg class="w-3.5 h-3.5 text-emerald-700 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
+            <span>بوابة الإختبارات</span>
+          </button>
+          <button data-section="notifications" class="nav-link-btn px-2.5 py-1.5 rounded-lg transition-all font-bold text-xs ${isNotifications ? 'text-blue-900 bg-white shadow-2xs border border-stone-200/80' : 'text-stone-600 hover:text-slate-900'} cursor-pointer flex items-center gap-1.5 whitespace-nowrap" title="مركز إدارة الإشعارات والتنبيهات">
+            <svg class="w-3.5 h-3.5 text-amber-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9"/></svg>
             <span>الإشعارات</span>
           </button>
-          <button data-section="attendance" class="nav-link-btn px-3 py-1.5 rounded-lg transition-all font-bold text-xs ${isAttendance ? 'text-blue-900 bg-white shadow-2xs border border-stone-200/80' : 'text-stone-600 hover:text-slate-900'} cursor-pointer flex items-center gap-1.5" title="سجل الحضور الأسبوعي">
-            <svg class="w-3.5 h-3.5 text-sky-700" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4"/></svg>
+          <button data-section="attendance" class="nav-link-btn px-2.5 py-1.5 rounded-lg transition-all font-bold text-xs ${isAttendance ? 'text-blue-900 bg-white shadow-2xs border border-stone-200/80' : 'text-stone-600 hover:text-slate-900'} cursor-pointer flex items-center gap-1.5 whitespace-nowrap" title="سجل الحضور الأسبوعي">
+            <svg class="w-3.5 h-3.5 text-sky-700 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4"/></svg>
             <span>الحضور</span>
           </button>
         </div>
       `;
     } else if (role === 'mahad_supervisor') {
+      const isPortal = this.activeSection !== 'exams';
+      const isExams = this.activeSection === 'exams';
       return `
-        <div class="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-blue-50 text-blue-950 border border-blue-200/90 font-bold text-xs sm:text-sm shadow-2xs">
-          <svg class="w-4 h-4 text-blue-800" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"/></svg>
-          <span>بوابة مشرفي المحاضن · الإحصائيات المباشرة</span>
+        <div class="flex items-center gap-1.5 p-1 bg-stone-100/80 rounded-xl border border-stone-200/80">
+          <button data-section="mahad_portal" class="nav-link-btn px-3.5 py-1.5 rounded-lg transition-all font-bold text-xs ${isPortal ? 'text-blue-900 bg-white shadow-2xs border border-stone-200/80' : 'text-stone-600 hover:text-slate-900'} cursor-pointer flex items-center gap-1.5 whitespace-nowrap">
+            <svg class="w-3.5 h-3.5 text-blue-800 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"/></svg>
+            <span>الإحصائيات المباشرة</span>
+          </button>
+          <button data-section="exams" class="nav-link-btn px-3.5 py-1.5 rounded-lg transition-all font-bold text-xs ${isExams ? 'text-blue-900 bg-white shadow-2xs border border-stone-200/80' : 'text-stone-600 hover:text-slate-900'} cursor-pointer flex items-center gap-1.5 whitespace-nowrap">
+            <svg class="w-3.5 h-3.5 text-emerald-700 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
+            <span>ترتيب الإختبارات</span>
+          </button>
         </div>
       `;
     } else if (role === 'attendance' || role === 'attendanceAdmin') {
@@ -735,33 +780,77 @@ export const App = {
       const isDashboard = this.activeSection === 'dashboard';
       const isNotifications = this.activeSection === 'notifications';
       const isAttendance = this.activeSection === 'attendance';
+      const isExams = this.activeSection === 'exams';
       return `
         <button data-section="hub" class="mobile-tab-btn min-h-[48px] flex flex-col items-center justify-center py-1 ${isHub ? 'text-blue-900 font-extrabold' : 'text-stone-500 hover:text-slate-900'} active:scale-95 transition-transform cursor-pointer">
           <div class="p-1 rounded-xl ${isHub ? 'bg-blue-50 text-blue-900 shadow-2xs' : ''}">
             <svg class="w-5 h-5 ${isHub ? 'text-blue-900' : 'text-stone-400'}" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2V6zM14 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2V6zM4 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2v-2zM14 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2v-2z"/></svg>
           </div>
-          <span class="text-[11px] mt-0.5 ${isHub ? 'font-black text-blue-950' : 'font-medium'}">الرئيسية</span>
+          <span class="text-[10px] mt-0.5 whitespace-nowrap ${isHub ? 'font-black text-blue-950' : 'font-medium'}">الرئيسية</span>
         </button>
 
         <button data-section="dashboard" class="mobile-tab-btn min-h-[48px] flex flex-col items-center justify-center py-1 ${isDashboard ? 'text-blue-900 font-extrabold' : 'text-stone-500 hover:text-slate-900'} active:scale-95 transition-transform cursor-pointer">
           <div class="p-1 rounded-xl ${isDashboard ? 'bg-blue-50 text-blue-900 shadow-2xs' : ''}">
             <svg class="w-5 h-5 ${isDashboard ? 'text-blue-900' : 'text-stone-400'}" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"/></svg>
           </div>
-          <span class="text-[11px] mt-0.5 ${isDashboard ? 'font-black text-blue-950' : 'font-medium'}">غرفة القيادة</span>
+          <span class="text-[10px] mt-0.5 whitespace-nowrap ${isDashboard ? 'font-black text-blue-950' : 'font-medium'}">القيادة</span>
+        </button>
+
+        <button data-section="exams" class="mobile-tab-btn min-h-[48px] flex flex-col items-center justify-center py-1 ${isExams ? 'text-emerald-900 font-extrabold' : 'text-stone-500 hover:text-slate-900'} active:scale-95 transition-transform cursor-pointer">
+          <div class="p-1 rounded-xl ${isExams ? 'bg-emerald-50 text-emerald-800 shadow-2xs' : ''}">
+            <svg class="w-5 h-5 ${isExams ? 'text-emerald-800' : 'text-stone-400'}" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
+          </div>
+          <span class="text-[10px] mt-0.5 whitespace-nowrap ${isExams ? 'font-black text-emerald-950' : 'font-medium'}">الاختبارات</span>
         </button>
 
         <button data-section="attendance" class="mobile-tab-btn min-h-[48px] flex flex-col items-center justify-center py-1 ${isAttendance ? 'text-blue-900 font-extrabold' : 'text-stone-500 hover:text-slate-900'} active:scale-95 transition-transform cursor-pointer">
           <div class="p-1 rounded-xl ${isAttendance ? 'bg-blue-50 text-blue-900 shadow-2xs' : ''}">
             <svg class="w-5 h-5 ${isAttendance ? 'text-blue-900' : 'text-stone-400'}" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4"/></svg>
           </div>
-          <span class="text-[11px] mt-0.5 ${isAttendance ? 'font-black text-blue-950' : 'font-medium'}">التحضير</span>
+          <span class="text-[10px] mt-0.5 whitespace-nowrap ${isAttendance ? 'font-black text-blue-950' : 'font-medium'}">التحضير</span>
         </button>
 
         <button data-section="notifications" class="mobile-tab-btn min-h-[48px] flex flex-col items-center justify-center py-1 ${isNotifications ? 'text-blue-900 font-extrabold' : 'text-stone-500 hover:text-slate-900'} active:scale-95 transition-transform cursor-pointer">
           <div class="p-1 rounded-xl ${isNotifications ? 'bg-blue-50 text-blue-900 shadow-2xs' : ''}">
             <svg class="w-5 h-5 ${isNotifications ? 'text-blue-900' : 'text-stone-400'}" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9"/></svg>
           </div>
-          <span class="text-[11px] mt-0.5 ${isNotifications ? 'font-black text-blue-950' : 'font-medium'}">الإشعارات</span>
+          <span class="text-[10px] mt-0.5 whitespace-nowrap ${isNotifications ? 'font-black text-blue-950' : 'font-medium'}">الإشعارات</span>
+        </button>
+      `;
+    } else if (role === 'student') {
+      const isHome = this.activeSection !== 'exams';
+      const isExams = this.activeSection === 'exams';
+      return `
+        <button data-section="home" class="mobile-tab-btn min-h-[48px] flex flex-col items-center justify-center py-1 ${isHome ? 'text-blue-900 font-extrabold' : 'text-stone-500 hover:text-slate-900'} active:scale-95 transition-transform cursor-pointer">
+          <div class="p-1 rounded-xl ${isHome ? 'bg-blue-50 text-blue-900 shadow-2xs' : ''}">
+            <svg class="w-5 h-5 ${isHome ? 'text-blue-900' : 'text-stone-400'}" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2"/></svg>
+          </div>
+          <span class="text-[11px] mt-0.5 whitespace-nowrap ${isHome ? 'font-black text-blue-950' : 'font-medium'}">لوحة التكاليف</span>
+        </button>
+
+        <button data-section="exams" class="mobile-tab-btn min-h-[48px] flex flex-col items-center justify-center py-1 ${isExams ? 'text-emerald-900 font-extrabold' : 'text-stone-500 hover:text-slate-900'} active:scale-95 transition-transform cursor-pointer">
+          <div class="p-1 rounded-xl ${isExams ? 'bg-emerald-50 text-emerald-800 shadow-2xs' : ''}">
+            <svg class="w-5 h-5 ${isExams ? 'text-emerald-800' : 'text-stone-400'}" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
+          </div>
+          <span class="text-[11px] mt-0.5 whitespace-nowrap ${isExams ? 'font-black text-emerald-950' : 'font-medium'}">بوابة الإختبارات</span>
+        </button>
+      `;
+    } else if (role === 'mahad_supervisor') {
+      const isPortal = this.activeSection !== 'exams';
+      const isExams = this.activeSection === 'exams';
+      return `
+        <button data-section="mahad_portal" class="mobile-tab-btn min-h-[48px] flex flex-col items-center justify-center py-1 ${isPortal ? 'text-blue-900 font-extrabold' : 'text-stone-500 hover:text-slate-900'} active:scale-95 transition-transform cursor-pointer">
+          <div class="p-1 rounded-xl ${isPortal ? 'bg-blue-50 text-blue-900 shadow-2xs' : ''}">
+            <svg class="w-5 h-5 ${isPortal ? 'text-blue-900' : 'text-stone-400'}" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"/></svg>
+          </div>
+          <span class="text-[11px] mt-0.5 whitespace-nowrap ${isPortal ? 'font-black text-blue-950' : 'font-medium'}">الإحصائيات</span>
+        </button>
+
+        <button data-section="exams" class="mobile-tab-btn min-h-[48px] flex flex-col items-center justify-center py-1 ${isExams ? 'text-emerald-900 font-extrabold' : 'text-stone-500 hover:text-slate-900'} active:scale-95 transition-transform cursor-pointer">
+          <div class="p-1 rounded-xl ${isExams ? 'bg-emerald-50 text-emerald-800 shadow-2xs' : ''}">
+            <svg class="w-5 h-5 ${isExams ? 'text-emerald-800' : 'text-stone-400'}" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
+          </div>
+          <span class="text-[11px] mt-0.5 whitespace-nowrap ${isExams ? 'font-black text-emerald-950' : 'font-medium'}">الاختبارات</span>
         </button>
       `;
     }
@@ -769,6 +858,10 @@ export const App = {
   },
 
   switchSection(section) {
+    if (section !== 'exams') {
+      ExamPortalView.clearTimers();
+      ExamPortalView._setFocusedShellMode?.(false);
+    }
     this.activeSection = section;
     // Re-render desktop nav to reflect active states accurately
     const navContainer = document.getElementById('desktop-nav-links');
@@ -785,12 +878,13 @@ export const App = {
     const mobileNavContainer = document.getElementById('mobile-bottom-nav');
     if (mobileNavContainer && this.currentUser) {
       const role = this.currentUser.role;
-      const showBottomNav = role === 'supervisor';
+      const showBottomNav = role === 'supervisor' || role === 'student' || role === 'mahad_supervisor';
+      const colsClass = role === 'supervisor' ? 'grid-cols-5' : 'grid-cols-2';
       mobileNavContainer.className = `${showBottomNav ? 'md:hidden' : 'hidden'} fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-md border-t border-stone-200/90 shadow-lg px-2 py-1 bottom-nav-safe`;
-      
+
       if (showBottomNav) {
         mobileNavContainer.innerHTML = `
-          <div class="grid grid-cols-4 items-center justify-around max-w-md mx-auto">
+          <div class="grid ${colsClass} items-center justify-around max-w-md mx-auto">
             ${this.renderMobileTabsHtml(role)}
           </div>
         `;
@@ -830,14 +924,26 @@ export const App = {
       globalFooter.classList.toggle('hidden', role === 'supervisor' && this.activeSection === 'notifications');
     }
 
+    if (this.activeSection !== 'exams' || (!ExamPortalView.editingExam && !ExamPortalView.activeStudentExamId)) {
+      ExamPortalView._setFocusedShellMode?.(false);
+    }
+
     // Security guard: Student cannot access supervisor or attendance
     if (role === 'student') {
-      this.activeSection = 'home';
-      await StudentView.render(container, this.currentUser);
+      if (this.activeSection === 'exams') {
+        await ExamPortalView.renderStudentPortal(container, this.currentUser);
+      } else {
+        this.activeSection = 'home';
+        await StudentView.render(container, this.currentUser);
+      }
     } else if (role === 'mahad_supervisor') {
-      // Dedicated Live Statistics Portal exclusively for Mahad Supervisors (UID: OMMQ3zkyVFMVkNxf86pdJS7SHnL2)
-      this.activeSection = 'mahad_portal';
-      await SupervisorView.renderMahadSupervisorsPortal(container);
+      // Dedicated Live Statistics & Exam Rankings Portal exclusively for Mahad Supervisors
+      if (this.activeSection === 'exams') {
+        await ExamPortalView.renderSupervisorPortal(container, this.currentUser);
+      } else {
+        this.activeSection = 'mahad_portal';
+        await SupervisorView.renderMahadSupervisorsPortal(container);
+      }
     } else if (role === 'attendance' || role === 'attendanceAdmin') {
       // Security guard: Attendance officer is strictly directed to attendance only, never to hub or student data
       this.activeSection = 'attendance';
@@ -851,6 +957,10 @@ export const App = {
         container.innerHTML = `<div id="sup-sub-view-mount"></div>`;
         const subContainer = document.getElementById('sup-sub-view-mount');
         await SupervisorView.render(subContainer);
+      } else if (this.activeSection === 'exams') {
+        container.innerHTML = `<div id="sup-sub-view-mount"></div>`;
+        const subContainer = document.getElementById('sup-sub-view-mount');
+        await ExamPortalView.renderSupervisorPortal(subContainer, this.currentUser);
       } else if (this.activeSection === 'notifications') {
         container.innerHTML = `<div id="sup-sub-view-mount"></div>`;
         const subContainer = document.getElementById('sup-sub-view-mount');
@@ -1018,7 +1128,38 @@ export const App = {
             </div>
           </div>
 
-          <!-- Big Card 4: البوصلة القرآنية (4th section - رصاصي أنيق) -->
+          <!-- Big Card 4: بوابة الإختبارات -->
+          <div id="hub-card-exams" class="group relative bg-white hover:bg-gradient-to-b hover:from-white hover:to-emerald-50/40 rounded-3xl p-6 sm:p-7 border border-stone-200/90 hover:border-emerald-400 shadow-md hover:shadow-xl hover:-translate-y-1 transition-all duration-200 cursor-pointer flex flex-col justify-between">
+            <div class="space-y-4">
+              <!-- Card Top Header -->
+              <div class="flex items-center justify-between">
+                <div class="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-gradient-to-br from-emerald-600 to-teal-800 text-white flex items-center justify-center shadow-md shadow-emerald-600/20 group-hover:scale-105 transition-transform shrink-0">
+                  <svg class="w-7 h-7 sm:w-8 sm:h-8" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+                  </svg>
+                </div>
+              </div>
+
+              <div>
+                <h2 class="text-xl sm:text-2xl font-black text-slate-900 group-hover:text-emerald-950 transition-colors">
+                  بوابة الإختبارات
+                </h2>
+                <p class="text-xs sm:text-sm text-slate-600 mt-2 leading-relaxed">
+                  إعداد اختبارات التكاليف مع إحصائيات المجتازين
+                </p>
+              </div>
+            </div>
+
+            <!-- Unified Solid Royal Action Button -->
+            <div class="pt-6">
+              <button type="button" id="btn-hub-goto-exams" class="w-full min-h-[46px] py-3.5 px-5 rounded-2xl bg-blue-900 hover:bg-blue-950 active:scale-[0.99] text-white font-bold text-sm shadow-md shadow-blue-950/15 group-hover:shadow-lg flex items-center justify-center gap-2 transition-all cursor-pointer focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2">
+                <span>الدخول إلى بوابة الإختبارات</span>
+                <svg class="w-4 h-4 rotate-180 group-hover:-translate-x-1.5 transition-transform" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14 5l7 7m0 0l-7 7m7-7H3"/></svg>
+              </button>
+            </div>
+          </div>
+
+          <!-- Big Card 5: البوصلة القرآنية (رصاصي أنيق) -->
           <div id="hub-card-quran-compass" class="group relative bg-white hover:bg-gradient-to-b hover:from-white hover:to-slate-100/60 rounded-3xl p-6 sm:p-7 border border-stone-200/90 hover:border-slate-400 shadow-md hover:shadow-xl hover:-translate-y-1 transition-all duration-200 cursor-pointer flex flex-col justify-between">
             <div class="space-y-4">
               <!-- Card Top Header with Slate/Gray Icon & Status Badge -->
@@ -1065,6 +1206,9 @@ export const App = {
     });
     container.querySelector('#hub-card-notifications')?.addEventListener('click', () => {
       this.switchSection('notifications');
+    });
+    container.querySelector('#hub-card-exams')?.addEventListener('click', () => {
+      this.switchSection('exams');
     });
     const handleQuranCompassClick = (e) => {
       e?.stopPropagation();
@@ -1339,6 +1483,10 @@ export const App = {
   renderNotificationActivationBanner() {
     const host = document.getElementById('notif-activation-banner-host');
     if (!host || !this.currentUser) return;
+    if (window.__taheelExamFocusActive || ExamPortalView.activeStudentExamId) {
+      host.innerHTML = '';
+      return;
+    }
 
     const env = NotificationService.getEnvironmentInfo();
     if (env.permission === 'granted' || env.permission === 'denied' || NotificationService.isBannerDismissed()) {
@@ -1416,6 +1564,7 @@ export const App = {
    * Open Notifications Inbox & Device Activation Modal
    */
   openNotificationsInboxModal() {
+    if (window.__taheelExamFocusActive || ExamPortalView.activeStudentExamId) return;
     let modal = document.getElementById('notifications-inbox-modal');
     if (!modal) {
       modal = document.createElement('div');
@@ -1431,14 +1580,18 @@ export const App = {
       });
     }
 
+    this._openedInboxIds = [];
+
     const renderModalBody = () => {
       const env = NotificationService.getEnvironmentInfo();
       const items = NotificationService.getInboxItems();
       const seenBeforeOpen = NotificationService.getSeenIds();
 
-      // Mark current inbox notifications as seen
+      // Track displayed items so closing the inbox clears them automatically, and mark seen + OS-shown immediately
       if (items.length > 0) {
-        NotificationService.markSeenIds(items.map(i => i.id));
+        const ids = items.map(i => i.id);
+        this._openedInboxIds = Array.from(new Set([...(this._openedInboxIds || []), ...ids]));
+        NotificationService.markSeenIds(ids);
       }
 
       const platformLabel = env.isIOS ? 'Apple iOS' : (env.isAndroid ? 'Android' : 'المتصفح');
@@ -1504,16 +1657,25 @@ export const App = {
         custom: { label: 'رسالة إدارية', cls: 'bg-blue-100 text-blue-900 border-blue-200' },
         auto_new_assignment: { label: 'تكليف جديد', cls: 'bg-emerald-100 text-emerald-900 border-emerald-200' },
         auto_absence: { label: 'تنبيه غياب', cls: 'bg-rose-100 text-rose-900 border-rose-200' },
+        auto_excused: { label: 'تسجيل اعتذار', cls: 'bg-amber-100 text-amber-950 border-amber-200' },
         auto_deadline: { label: 'تذكير مهلة', cls: 'bg-amber-100 text-amber-950 border-amber-200' },
         auto_attendance: { label: 'موعد الجلسة', cls: 'bg-sky-100 text-sky-900 border-sky-200' }
+      };
+
+      const formatSenderLabel = (rawName) => {
+        const clean = String(rawName || '').trim();
+        if (!clean || clean === 'المشرف العام' || clean === 'الشيخ محمد الشواحي' || clean === 'الإدارة') {
+          return 'محمد الشواحي';
+        }
+        return clean;
       };
 
       const inboxHtml = items.length === 0
         ? `
           <div class="py-10 text-center bg-stone-50 rounded-2xl border border-stone-200/80 space-y-1.5">
             <div class="text-2xl">🔔</div>
-            <div class="text-xs sm:text-sm font-bold text-slate-700">لا توجد إشعارات واردة حالياً</div>
-            <p class="text-[11px] text-stone-500">ستظهر هنا جميع تنبيهات التكاليف والمواعيد والرسائل الموجهة إليك.</p>
+            <div class="text-xs sm:text-sm font-bold text-slate-700">لا توجد إشعارات جديدة حالياً</div>
+            <p class="text-[11px] text-stone-500">ستظهر هنا أي تنبيهات جديدة للتكاليف والمواعيد والرسائل الموجهة إليك.</p>
           </div>
         `
         : items.map(n => {
@@ -1522,18 +1684,22 @@ export const App = {
             const dateStr = n.createdAt
               ? new Date(n.createdAt).toLocaleString('ar-SA', { dateStyle: 'medium', timeStyle: 'short' })
               : '';
+            const senderDisplay = formatSenderLabel(n.senderName);
             return `
               <div class="p-3.5 rounded-2xl border ${isNew ? 'border-blue-300 bg-blue-50/40' : 'border-stone-200 bg-white'} space-y-1.5 transition-all">
-                <div class="flex items-center justify-between gap-2 flex-wrap">
-                  <div class="flex items-center gap-2">
+                <div class="flex items-start justify-between gap-2">
+                  <div class="flex items-center gap-2 min-w-0">
                     ${isNew ? '<span class="w-2 h-2 rounded-full bg-blue-600 shrink-0"></span>' : ''}
-                    <h4 class="text-xs sm:text-sm font-black text-slate-900">${Utils.escapeHtml(n.title || '')}</h4>
+                    <h4 class="text-xs sm:text-sm font-black text-slate-900 truncate">${Utils.escapeHtml(n.title || '')}</h4>
                   </div>
-                  <span class="text-[10px] font-bold px-2 py-0.5 rounded-md border ${badge.cls}">${badge.label}</span>
+                  <div class="flex items-center gap-1.5 shrink-0">
+                    <span class="text-[10px] font-bold px-2 py-0.5 rounded-md border ${badge.cls}">${badge.label}</span>
+                    <button type="button" class="btn-dismiss-inbox-item w-6 h-6 rounded-lg text-stone-400 hover:text-slate-700 hover:bg-stone-100 flex items-center justify-center text-sm font-bold cursor-pointer" data-notif-id="${Utils.escapeHtml(n.id)}" title="إخفاء الإشعار" aria-label="إخفاء الإشعار">&times;</button>
+                  </div>
                 </div>
                 <p class="text-xs text-slate-700 leading-relaxed whitespace-pre-line">${Utils.escapeHtml(n.body || '')}</p>
                 <div class="flex items-center justify-between text-[10px] text-stone-400 pt-1">
-                  <span>من: ${Utils.escapeHtml(n.senderName || 'الإدارة')}</span>
+                  <span>من: ${Utils.escapeHtml(senderDisplay)}</span>
                   <span class="tabular-nums">${Utils.escapeHtml(dateStr)}</span>
                 </div>
               </div>
@@ -1549,7 +1715,7 @@ export const App = {
               </span>
               <div>
                 <h3 class="text-base sm:text-lg font-black text-slate-900">صندوق الإشعارات والتنبيهات</h3>
-                <p class="text-[11px] text-stone-500">حالة التنبيهات على جهازك وأحدث الرسائل الواردة</p>
+                <p class="text-[11px] text-stone-500">تختفي الإشعارات المقروءة تلقائياً بعد إغلاق الصندوق</p>
               </div>
             </div>
             <button type="button" id="notif-inbox-close" class="w-9 h-9 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-600 flex items-center justify-center text-lg font-bold cursor-pointer">&times;</button>
@@ -1560,6 +1726,7 @@ export const App = {
             <div class="space-y-2.5">
               <div class="flex items-center justify-between">
                 <span class="text-xs font-black text-slate-800">الإشعارات الواردة (${items.length})</span>
+                ${items.length > 0 ? '<button type="button" id="btn-clear-all-inbox" class="text-[11px] font-bold text-rose-600 hover:text-rose-700 px-2 py-1 rounded-lg hover:bg-rose-50 transition-colors cursor-pointer">مسح الكل</button>' : ''}
               </div>
               ${inboxHtml}
             </div>
@@ -1568,6 +1735,24 @@ export const App = {
       `;
 
       modal.querySelector('#notif-inbox-close')?.addEventListener('click', () => this.closeNotificationsInboxModal());
+      modal.querySelector('#btn-clear-all-inbox')?.addEventListener('click', () => {
+        const currentIds = NotificationService.getInboxItems().map(i => i.id);
+        if (currentIds.length > 0) {
+          NotificationService.dismissInboxIds(currentIds);
+          this._openedInboxIds = [];
+          renderModalBody();
+        }
+      });
+      modal.querySelectorAll('.btn-dismiss-inbox-item').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const id = btn.dataset.notifId;
+          if (id) {
+            NotificationService.dismissInboxIds([id]);
+            this._openedInboxIds = (this._openedInboxIds || []).filter(x => x !== id);
+            renderModalBody();
+          }
+        });
+      });
       modal.querySelector('#btn-modal-ios-steps')?.addEventListener('click', () => {
         this.closeNotificationsInboxModal();
         this.openIOSInstallModal();
@@ -1601,6 +1786,10 @@ export const App = {
   },
 
   closeNotificationsInboxModal() {
+    if (Array.isArray(this._openedInboxIds) && this._openedInboxIds.length > 0) {
+      NotificationService.dismissInboxIds(this._openedInboxIds);
+      this._openedInboxIds = [];
+    }
     const modal = document.getElementById('notifications-inbox-modal');
     if (modal) {
       modal.classList.add('hidden');

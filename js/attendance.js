@@ -686,7 +686,6 @@ export const AttendanceView = {
     const todayY = today.getFullYear();
     const todayM = today.getMonth();
     const todayD = today.getDate();
-    const todayIso = `${todayY}-${String(todayM + 1).padStart(2, '0')}-${String(todayD).padStart(2, '0')}`;
 
     for (let dayNum = 1; dayNum <= totalDays; dayNum++) {
       const dateIso = `${year}-${String(month + 1).padStart(2, '0')}-${String(dayNum).padStart(2, '0')}`;

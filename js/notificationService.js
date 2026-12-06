@@ -16,21 +16,22 @@ import {
   query,
   where,
   onSnapshot,
+  writeBatch,
   getMessagingInstance,
   getFcmToken,
   onFcmMessage,
   isMessagingSupported
 } from './firebase.js';
-import { Storage, isDeletedStudent } from './storage.js';
+import { isDeletedStudent } from './storage.js';
 import { UserService } from './userService.js';
 
 const LOCAL_KEYS = {
   AUTO_RULES: 'taheel_notif_auto_rules_v1',
   SEEN_IDS: 'taheel_notif_seen_ids_v1',
+  DISMISSED_IDS: 'taheel_notif_dismissed_ids_v1',
   OS_SHOWN_IDS: 'taheel_notif_os_shown_ids_v1',
   DEVICE_ID: 'taheel_notif_device_id_v1',
   DISMISSED_BANNER: 'taheel_notif_banner_dismissed_v1',
-  DEADLINE_NOTIFIED_DATE: 'taheel_notif_deadline_24h_date_v1',
   SENT_LOG: 'taheel_notif_sent_log_v1',
   FCM_TOKEN: 'taheel_notif_fcm_token_v1',
   FCM_TOKEN_UID: 'taheel_notif_fcm_uid_v1',
@@ -44,15 +45,15 @@ export const DEFAULT_AUTO_RULES = {
     title: 'تكليف جديد في مرحلة التأهيل',
     body: 'تم إضافة تكليف جديد بعنوان «{assignmentTitle}». بادر بالدخول والإنجاز قبل انتهاء المهلة!'
   },
-  before_deadline_24h: {
-    enabled: true,
-    title: 'تنبيه عاجل: أقل من 24 ساعة على إغلاق التسليم',
-    body: 'حيّاك الله يا {studentName}، بقي أقل من 24 ساعة على انتهاء مهلة تسليم التكاليف. سارع بإكمال المتبقي!'
-  },
   on_absence_recorded: {
     enabled: true,
     title: 'تنبيه تسجيل غياب',
     body: 'أخي {studentName}، تم تسجيل غيابك في جلسة {date}. نأمل الحرص على الحضور أو رفع العذر مسبقاً.'
+  },
+  on_excused_recorded: {
+    enabled: true,
+    title: 'تسجيل اعتذار عن الجلسة',
+    body: 'أخي {studentName}، تم تسجيل اعتذارك في جلسة {date} بنجاح. نسأل الله لك التوفيق والسداد.'
   }
 };
 
@@ -132,6 +133,16 @@ export const NotificationService = {
     }
   },
 
+  getDismissedIds() {
+    try {
+      const raw = localStorage.getItem(LOCAL_KEYS.DISMISSED_IDS);
+      const arr = raw ? JSON.parse(raw) : [];
+      return new Set(Array.isArray(arr) ? arr : []);
+    } catch (_) {
+      return new Set();
+    }
+  },
+
   getOsShownIds() {
     try {
       const raw = localStorage.getItem(LOCAL_KEYS.OS_SHOWN_IDS);
@@ -143,30 +154,45 @@ export const NotificationService = {
   },
 
   markOsShownIds(ids) {
+    if (!Array.isArray(ids) || ids.length === 0) return;
     try {
       const shown = this.getOsShownIds();
-      ids.forEach(id => shown.add(id));
-      localStorage.setItem(LOCAL_KEYS.OS_SHOWN_IDS, JSON.stringify(Array.from(shown).slice(-150)));
+      ids.forEach(id => { if (id) shown.add(id); });
+      localStorage.setItem(LOCAL_KEYS.OS_SHOWN_IDS, JSON.stringify(Array.from(shown).slice(-250)));
     } catch (_) {}
   },
 
   markSeenIds(ids) {
+    if (!Array.isArray(ids) || ids.length === 0) return;
     try {
       const seen = this.getSeenIds();
-      ids.forEach(id => seen.add(id));
-      const trimmed = Array.from(seen).slice(-150);
+      ids.forEach(id => { if (id) seen.add(id); });
+      const trimmed = Array.from(seen).slice(-250);
       localStorage.setItem(LOCAL_KEYS.SEEN_IDS, JSON.stringify(trimmed));
-      window.dispatchEvent(new CustomEvent('notifications-inbox-updated', { detail: this._cachedInbox }));
+      this.markOsShownIds(ids);
+      window.dispatchEvent(new CustomEvent('notifications-inbox-updated', { detail: this.getInboxItems() }));
+    } catch (_) {}
+  },
+
+  dismissInboxIds(ids) {
+    if (!Array.isArray(ids) || ids.length === 0) return;
+    try {
+      const dismissed = this.getDismissedIds();
+      ids.forEach(id => { if (id) dismissed.add(id); });
+      localStorage.setItem(LOCAL_KEYS.DISMISSED_IDS, JSON.stringify(Array.from(dismissed).slice(-250)));
+      this.markSeenIds(ids);
     } catch (_) {}
   },
 
   getUnreadCount() {
     const seen = this.getSeenIds();
-    return this._cachedInbox.filter(n => !seen.has(n.id)).length;
+    const dismissed = this.getDismissedIds();
+    return this._cachedInbox.filter(n => n && n.id && !dismissed.has(n.id) && !seen.has(n.id)).length;
   },
 
   getInboxItems() {
-    return [...this._cachedInbox];
+    const dismissed = this.getDismissedIds();
+    return this._cachedInbox.filter(n => n && n.id && !dismissed.has(n.id));
   },
 
   isBannerDismissed() {
@@ -187,6 +213,7 @@ export const NotificationService = {
    * Display an OS notification via active Service Worker (fallback to window.Notification)
    */
   async showLocalOSNotification(title, body, tag = null, url = '/') {
+    if (typeof window !== 'undefined' && window.__taheelExamFocusActive) return false;
     const env = this.getEnvironmentInfo();
     if (!env.hasNotificationApi || Notification.permission !== 'granted') return false;
 
@@ -194,6 +221,12 @@ export const NotificationService = {
     try {
       if (env.hasServiceWorker) {
         const reg = await navigator.serviceWorker.ready;
+        if (reg && typeof reg.getNotifications === 'function' && tag) {
+          try {
+            const existing = await reg.getNotifications({ tag: cleanTag });
+            if (existing && existing.length > 0) return false;
+          } catch (_) {}
+        }
         if (reg && typeof reg.showNotification === 'function') {
           await reg.showNotification(title || 'مرحلة التأهيل', {
             body: body || '',
@@ -202,7 +235,7 @@ export const NotificationService = {
             dir: 'rtl',
             lang: 'ar',
             tag: cleanTag,
-            renotify: true,
+            renotify: false,
             vibrate: [140, 60, 140],
             data: { url }
           });
@@ -303,48 +336,53 @@ export const NotificationService = {
       const prevUid = localStorage.getItem(LOCAL_KEYS.FCM_TOKEN_UID) || '';
       const lastSyncTs = Number(localStorage.getItem(LOCAL_KEYS.FCM_LAST_SYNC) || 0);
       const tokenRotated = prevToken !== fcmToken || prevUid !== fbUser.uid;
-      const staleSync = (Date.now() - lastSyncTs) > 12 * 60 * 60 * 1000;
+      const staleSync = (Date.now() - lastSyncTs) > 6 * 60 * 60 * 1000;
 
-      localStorage.setItem(LOCAL_KEYS.FCM_TOKEN, fcmToken);
-      localStorage.setItem(LOCAL_KEYS.FCM_TOKEN_UID, fbUser.uid);
+      const deviceId = getOrCreateDeviceId();
+      const subDocId = `${fbUser.uid}_${deviceId}`;
+      let needsSync = Boolean(forceSync || tokenRotated || staleSync);
 
-      if (forceSync || tokenRotated || staleSync) {
-        const deviceId = getOrCreateDeviceId();
-        const subDocId = `${fbUser.uid}_${deviceId}`;
+      // Self-heal: verify Firestore doc still exists and has this exact fcmToken
+      if (!needsSync) {
+        try {
+          const existingSnap = await getDoc(doc(db, 'push_subscriptions', subDocId));
+          if (!existingSnap.exists()) {
+            needsSync = true;
+          } else {
+            const existingData = existingSnap.data() || {};
+            if (existingData.fcmToken !== fcmToken || existingData.permission !== 'granted') {
+              needsSync = true;
+            }
+          }
+        } catch (_) {
+          needsSync = true;
+        }
+      }
+
+      if (needsSync) {
         const nowIso = new Date().toISOString();
+        const allowedRoles = new Set(['supervisor', 'admin', 'attendance', 'attendanceAdmin', 'mahad_supervisor', 'student']);
+        const safeRole = allowedRoles.has(user?.role) ? user.role : 'student';
+        await setDoc(doc(db, 'push_subscriptions', subDocId), {
+          id: subDocId,
+          userId: fbUser.uid,
+          userName: String(user?.name || '').slice(0, 120),
+          role: safeRole,
+          mahadId: String(user?.mahadId || '').slice(0, 80),
+          platform: env.platform,
+          isStandalone: env.isStandalone,
+          permission: 'granted',
+          hasPushSubscription: true,
+          fcmToken,
+          fcmUpdatedAt: nowIso,
+          deviceId,
+          provider: 'fcm',
+          updatedAt: nowIso
+        }, { merge: true });
 
-        // 1) Update compatible metadata with merge:true (never overwrites existing legacy subscription)
-        try {
-          await setDoc(doc(db, 'push_subscriptions', subDocId), {
-            id: subDocId,
-            userId: fbUser.uid,
-            userName: user?.name || '',
-            role: user?.role || 'student',
-            mahadId: user?.mahadId || '',
-            platform: env.platform,
-            isStandalone: env.isStandalone,
-            permission: 'granted',
-            hasPushSubscription: true,
-            updatedAt: nowIso
-          }, { merge: true });
-        } catch (metaErr) {
-          console.warn('FCM subscription metadata sync notice:', metaErr);
-        }
-
-        // 2) Persist FCM token fields on the same deterministic device doc
-        // (Wrapped safely until Phase 2 Firestore rules allow fcmToken/fcmUpdatedAt/deviceId/provider)
-        try {
-          await setDoc(doc(db, 'push_subscriptions', subDocId), {
-            fcmToken,
-            fcmUpdatedAt: nowIso,
-            deviceId,
-            provider: 'fcm',
-            updatedAt: nowIso
-          }, { merge: true });
-          localStorage.setItem(LOCAL_KEYS.FCM_LAST_SYNC, String(Date.now()));
-        } catch (fcmWriteErr) {
-          console.info('FCM token cached locally; Firestore rules update needed to store fcmToken field:', fcmWriteErr?.code || fcmWriteErr?.message || fcmWriteErr);
-        }
+        localStorage.setItem(LOCAL_KEYS.FCM_TOKEN, fcmToken);
+        localStorage.setItem(LOCAL_KEYS.FCM_TOKEN_UID, fbUser.uid);
+        localStorage.setItem(LOCAL_KEYS.FCM_LAST_SYNC, String(Date.now()));
       }
 
       return { token: fcmToken, rotated: tokenRotated };
@@ -361,7 +399,7 @@ export const NotificationService = {
     }
   },
 
-  async handleIncomingForegroundPayload(item, onNewNotification = null) {
+  async handleIncomingForegroundPayload(item, onNewNotification = null, { skipOsNotification = false } = {}) {
     if (!item) return;
     const id = item.id || `fcm_${Date.now()}`;
     const title = item.title || 'مرحلة التأهيل';
@@ -369,20 +407,41 @@ export const NotificationService = {
     const url = item.url || '/';
     const tag = item.tag || `taheel-${id}`;
 
-    // Ensure arriving foreground push immediately appears in inbox & updates header ⋮ badge
-    if (!this._cachedInbox.some(n => n.id === id)) {
+    const dismissed = this.getDismissedIds();
+    const seen = this.getSeenIds();
+    if (dismissed.has(id) || seen.has(id)) {
+      if (item.id) this.markOsShownIds([item.id]);
+      return;
+    }
+
+    // Ensure arriving foreground push appears once in inbox (deduped by id or identical title+body within 90s)
+    const nowMs = Date.now();
+    const alreadyInInbox = this._cachedInbox.some(n => {
+      if (n.id === id) return true;
+      if (n.title === title && n.body === body) {
+        const ts = Date.parse(n.createdAt || '');
+        if (Number.isFinite(ts) && Math.abs(nowMs - ts) < 90000) return true;
+      }
+      return false;
+    });
+    if (!alreadyInInbox) {
       this._cachedInbox = [
         {
           id,
           title,
           body,
           url,
-          type: item.type || 'manual',
+          type: item.type || 'custom',
+          senderName: item.senderName || 'محمد الشواحي',
           createdAt: item.createdAt || new Date().toISOString()
         },
         ...this._cachedInbox
       ];
-      window.dispatchEvent(new CustomEvent('notifications-inbox-updated', { detail: this._cachedInbox }));
+      window.dispatchEvent(new CustomEvent('notifications-inbox-updated', { detail: this.getInboxItems() }));
+    }
+
+    if (typeof window !== 'undefined' && window.__taheelExamFocusActive) {
+      return;
     }
 
     if (item.id) {
@@ -391,7 +450,7 @@ export const NotificationService = {
       this.markOsShownIds([item.id]);
     }
 
-    if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+    if (!skipOsNotification && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
       await this.showLocalOSNotification(title, body, tag, url);
     }
 
@@ -411,6 +470,8 @@ export const NotificationService = {
       if (!msg) return;
       if (msg.type === 'MARK_NOTIF_SHOWN' && msg.id) {
         this.markOsShownIds([msg.id]);
+      } else if (msg.type === 'FCM_PUSH_DISPLAYED' && msg.payload) {
+        this.handleIncomingForegroundPayload(msg.payload, onNewNotification, { skipOsNotification: true }).catch(() => {});
       } else if (msg.type === 'FCM_PUSH_PAYLOAD' && msg.payload) {
         this.handleIncomingForegroundPayload(msg.payload, onNewNotification).catch(() => {});
       }
@@ -529,27 +590,37 @@ export const NotificationService = {
       }
     }
 
+    let savedToCloud = Boolean(fcmResult?.token);
     if (fbUser && subscriptionJson && subscriptionJson.endpoint) {
       const deviceId = getOrCreateDeviceId();
       const subDocId = `${fbUser.uid}_${deviceId}`;
+      const allowedRoles = new Set(['supervisor', 'admin', 'attendance', 'attendanceAdmin', 'mahad_supervisor', 'student']);
+      const safeRole = allowedRoles.has(user?.role) ? user.role : 'student';
       const record = {
         id: subDocId,
         userId: fbUser.uid,
-        userName: user?.name || '',
-        role: user?.role || 'student',
-        mahadId: user?.mahadId || '',
+        userName: String(user?.name || '').slice(0, 120),
+        role: safeRole,
+        mahadId: String(user?.mahadId || '').slice(0, 80),
         platform: env.platform,
         isStandalone: env.isStandalone,
         permission: 'granted',
         hasPushSubscription: true,
         subscription: subscriptionJson,
+        provider: fcmResult?.token ? 'both' : 'webpush',
+        deviceId,
         updatedAt: new Date().toISOString()
       };
       try {
         await setDoc(doc(db, 'push_subscriptions', subDocId), record, { merge: true });
+        savedToCloud = true;
       } catch (err) {
         console.warn('Save push subscription notice:', err);
       }
+    }
+
+    if (!savedToCloud) {
+      throw new Error('تعذر ربط الجهاز بخدمة الإشعارات في الخلفية. يرجى فتح الموقع من متصفح Chrome أو Safari (أو تثبيته كتطبيق على الشاشة الرئيسية) ثم إعادة المحاولة.');
     }
 
     await this.showLocalOSNotification(
@@ -603,17 +674,21 @@ export const NotificationService = {
       if (subscriptionJson && subscriptionJson.endpoint) {
         const deviceId = getOrCreateDeviceId();
         const subDocId = `${fbUser.uid}_${deviceId}`;
+        const allowedRoles = new Set(['supervisor', 'admin', 'attendance', 'attendanceAdmin', 'mahad_supervisor', 'student']);
+        const safeRole = allowedRoles.has(user?.role) ? user.role : 'student';
         await setDoc(doc(db, 'push_subscriptions', subDocId), {
           id: subDocId,
           userId: fbUser.uid,
-          userName: user.name || '',
-          role: user.role || 'student',
-          mahadId: user.mahadId || '',
+          userName: String(user.name || '').slice(0, 120),
+          role: safeRole,
+          mahadId: String(user.mahadId || '').slice(0, 80),
           platform: env.platform,
           isStandalone: env.isStandalone,
           permission: 'granted',
           hasPushSubscription: true,
           subscription: subscriptionJson,
+          provider: fcmResult?.token ? 'both' : 'webpush',
+          deviceId,
           updatedAt: new Date().toISOString()
         }, { merge: true });
       }
@@ -626,8 +701,8 @@ export const NotificationService = {
   normalizeRules(rawRules = {}) {
     return {
       on_new_assignment: { ...DEFAULT_AUTO_RULES.on_new_assignment, ...(rawRules.on_new_assignment || {}) },
-      before_deadline_24h: { ...DEFAULT_AUTO_RULES.before_deadline_24h, ...(rawRules.before_deadline_24h || {}) },
-      on_absence_recorded: { ...DEFAULT_AUTO_RULES.on_absence_recorded, ...(rawRules.on_absence_recorded || {}) }
+      on_absence_recorded: { ...DEFAULT_AUTO_RULES.on_absence_recorded, ...(rawRules.on_absence_recorded || {}) },
+      on_excused_recorded: { ...DEFAULT_AUTO_RULES.on_excused_recorded, ...(rawRules.on_excused_recorded || {}) }
     };
   },
 
@@ -665,8 +740,8 @@ export const NotificationService = {
     return { rules, pushConfig: this._pushConfig };
   },
 
-  async getAutoRules() {
-    if (this._cachedRules) return this._cachedRules;
+  async getAutoRules({ forceRefresh = false } = {}) {
+    if (!forceRefresh && this._cachedRules) return this._cachedRules;
     const cfg = await this.getNotificationConfig();
     return cfg.rules;
   },
@@ -701,7 +776,7 @@ export const NotificationService = {
   },
 
   /**
-   * Check whether a push_subscriptions document represents a real, active, deliverable FCM device
+   * Check whether a push_subscriptions document represents a real, active, deliverable FCM or Web Push device
    */
   isActivePushSubscription(sub) {
     if (!sub || typeof sub.userId !== 'string' || !sub.userId.trim()) return false;
@@ -709,27 +784,28 @@ export const NotificationService = {
     if (sub.permission !== 'granted') return false;
 
     const token = typeof sub.fcmToken === 'string' ? sub.fcmToken.trim() : '';
-    if (token.length < 20) return false;
+    const hasValidFcm = token.length >= 20;
 
-    const MAX_AGE_MS = 60 * 24 * 60 * 60 * 1000; // 60 days
-    const tsRaw = sub.fcmUpdatedAt || sub.updatedAt;
-    if (tsRaw) {
-      const ts = Date.parse(tsRaw);
-      if (Number.isFinite(ts) && (Date.now() - ts) > MAX_AGE_MS) {
-        return false;
-      }
-    }
-    return true;
+    const endpoint = typeof sub.subscription?.endpoint === 'string' ? sub.subscription.endpoint.trim() : '';
+    const hasValidWebPush = Boolean(
+      endpoint.startsWith('https://') &&
+      sub.subscription?.keys?.p256dh &&
+      sub.subscription?.keys?.auth
+    );
+
+    // No age limit: a student who hasn't opened the site in months must keep receiving pushes.
+    // Dead devices are detected by the push worker (FCM UNREGISTERED / Web Push 404-410) which clears them.
+    return hasValidFcm || hasValidWebPush;
   },
 
   /**
-   * Fetch strictly active, deduplicated FCM devices and optionally delete stale/legacy/duplicate records (Supervisor only)
+   * Fetch strictly active, deduplicated FCM/WebPush devices and optionally delete stale/duplicate records (Supervisor only)
    */
   async cleanupAndGetActiveSubscriptions({ cleanupStale = true } = {}) {
     if (!auth.currentUser) return { subscriptions: [], deletedCount: 0 };
     try {
       const snap = await getDocs(collection(db, 'push_subscriptions'));
-      const activeByToken = new Map();
+      const activeByKey = new Map();
       const staleDocIds = [];
 
       const getTimestamp = (item) => {
@@ -746,13 +822,18 @@ export const NotificationService = {
           return;
         }
 
-        const tokenKey = record.fcmToken.trim();
-        const existing = activeByToken.get(tokenKey);
+        const fcmTok = typeof record.fcmToken === 'string' ? record.fcmToken.trim() : '';
+        const wpEndpoint = typeof record.subscription?.endpoint === 'string' ? record.subscription.endpoint.trim() : '';
+        const dedupeKey = fcmTok.length >= 20
+          ? `${record.userId.trim()}::fcm::${fcmTok}`
+          : `${record.userId.trim()}::wp::${wpEndpoint}`;
+
+        const existing = activeByKey.get(dedupeKey);
         if (!existing) {
-          activeByToken.set(tokenKey, record);
+          activeByKey.set(dedupeKey, record);
         } else if (getTimestamp(record) >= getTimestamp(existing)) {
           staleDocIds.push(existing.id);
-          activeByToken.set(tokenKey, record);
+          activeByKey.set(dedupeKey, record);
         } else {
           staleDocIds.push(record.id);
         }
@@ -773,20 +854,12 @@ export const NotificationService = {
       }
 
       return {
-        subscriptions: Array.from(activeByToken.values()),
+        subscriptions: Array.from(activeByKey.values()),
         deletedCount
       };
     } catch (_) {
       return { subscriptions: [], deletedCount: 0 };
     }
-  },
-
-  /**
-   * Fetch all active registered device push subscriptions (Supervisor only)
-   */
-  async getAllSubscriptions() {
-    const { subscriptions } = await this.cleanupAndGetActiveSubscriptions({ cleanupStale: false });
-    return subscriptions;
   },
 
   /**
@@ -824,8 +897,13 @@ export const NotificationService = {
     }
 
     const notifId = 'notif_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7);
-    const senderName = sender?.name || 'المشرف العام';
-    const senderId = sender?.id || auth.currentUser?.uid || 'O83e55HQuyajVh3Ji4FJltobyg63';
+    const currentUid = auth.currentUser?.uid || '';
+    const defaultSenderName = currentUid === 'TnCoR9ZTSibHTvIt15VPeQHfGFy1' ? 'مسؤول التحضير' : 'محمد الشواحي';
+    const rawSenderName = (sender?.name || '').trim();
+    const senderName = (!rawSenderName || rawSenderName === 'المشرف العام' || rawSenderName === 'الشيخ محمد الشواحي')
+      ? defaultSenderName
+      : rawSenderName;
+    const senderId = sender?.id || currentUid || 'O83e55HQuyajVh3Ji4FJltobyg63';
 
     const docData = {
       id: notifId,
@@ -860,13 +938,30 @@ export const NotificationService = {
     let pushDispatchedCount = 0;
     try {
       await this.getNotificationConfig();
-      const workerUrl = this._pushConfig.workerUrl;
+      const workerUrl = String(this._pushConfig.workerUrl || '').trim();
       if (workerUrl && auth.currentUser) {
         const token = await auth.currentUser.getIdToken();
         const USER_BATCH_SIZE = 25;
-        const isAbsence = type === 'auto_absence';
-        const maxClientAttempts = isAbsence ? 2 : 1;
+        const maxClientAttempts = 3;
         let stopAllBatches = false;
+
+        const postToWorker = (bodyObj) => fetch(workerUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          body: JSON.stringify(bodyObj)
+        });
+
+        // Older deployed workers don't know 'auto_excused' — retry once as 'auto_absence'
+        const executeWorkerRequest = async (bodyObj) => {
+          const r = await postToWorker(bodyObj);
+          if (r.status === 400 && bodyObj?.type === 'auto_excused') {
+            const err = await r.clone().json().catch(() => ({}));
+            if (String(err?.error || '').includes('Invalid notification type')) {
+              return postToWorker({ ...bodyObj, type: 'auto_absence' });
+            }
+          }
+          return r;
+        };
 
         for (let i = 0; i < docData.targetStudentIds.length && !stopAllBatches; i += USER_BATCH_SIZE) {
           const batchIndex = Math.floor(i / USER_BATCH_SIZE);
@@ -897,47 +992,54 @@ export const NotificationService = {
 
             for (let attempt = 1; attempt <= maxClientAttempts; attempt++) {
               try {
-                resp = await fetch(workerUrl, {
-                  method: 'POST',
-                  headers: {
-                    'Content-Type': 'application/json',
-                    ...(token ? { Authorization: `Bearer ${token}` } : {})
-                  },
-                  body: JSON.stringify(payloadBody)
-                });
+                resp = await executeWorkerRequest(payloadBody);
                 json = await resp.json().catch(() => ({}));
 
                 if (resp.ok) {
                   pushDispatchedCount += Number(json?.sent) || 0;
-                  // On partial delivery (some devices failed transiently), retry remaining devices once for auto_absence
-                  if (isAbsence && attempt < maxClientAttempts && json?.status === 'partial' && json?.retryable) {
+                  // On partial delivery (some devices failed transiently), retry remaining devices
+                  if (attempt < maxClientAttempts && json?.status === 'partial' && json?.retryable) {
                     await new Promise(resolve => setTimeout(resolve, 650));
                     continue;
                   }
                   break;
                 }
 
-                const isRetryableStatus = resp.status === 409 || resp.status === 503;
-                if (isAbsence && attempt < maxClientAttempts && (isRetryableStatus || json?.retryable)) {
-                  const retryAfterSec = Number(resp.headers.get('Retry-After') || 0);
-                  const waitMs = retryAfterSec > 0 ? Math.min(2000, retryAfterSec * 1000) : 650;
+                const isDailyQuota =
+                  resp.status === 429 &&
+                  (json?.code === 'daily_general_quota_exceeded' || json?.code === 'daily_absence_quota_exceeded');
+                if (isDailyQuota) {
+                  stopAllBatches = true;
+                  break;
+                }
+
+                const retryAfterSec = Number(resp.headers.get('Retry-After') || 0);
+                const isPerMinuteRateLimit = resp.status === 429 && json?.code === 'per_minute_rate_limited';
+                // Per-minute limit: wait for the window to reset (up to ~1 min) instead of dropping the push
+                const isRetryableStatus =
+                  resp.status === 409 ||
+                  resp.status === 503 ||
+                  (isPerMinuteRateLimit && retryAfterSec <= 65);
+
+                if (attempt < maxClientAttempts && (isRetryableStatus || json?.retryable)) {
+                  const waitMs = retryAfterSec > 0
+                    ? Math.min(65000, retryAfterSec * 1000 + 250)
+                    : (attempt * 650);
                   await new Promise(resolve => setTimeout(resolve, waitMs));
                   continue;
                 }
                 break;
-              } catch (netErr) {
-                if (isAbsence && attempt < maxClientAttempts) {
-                  await new Promise(resolve => setTimeout(resolve, 650));
+              } catch (_) {
+                if (attempt < maxClientAttempts) {
+                  await new Promise(resolve => setTimeout(resolve, attempt * 650));
                   continue;
                 }
-                throw netErr;
+                resp = null;
+                break;
               }
             }
 
             if (!resp || !resp.ok) {
-              if (resp && resp.status === 429) {
-                stopAllBatches = true;
-              }
               break;
             }
 
@@ -947,9 +1049,7 @@ export const NotificationService = {
           }
         }
       }
-    } catch (pushErr) {
-      console.warn('Worker web push dispatch notice:', pushErr);
-    }
+    } catch (_) {}
 
     // Persist local push delivery count for Log display (keeps Firestore schema unchanged)
     try {
@@ -1020,6 +1120,60 @@ export const NotificationService = {
     }
   },
 
+  async deleteAllSentNotifications(notifIds = null) {
+    const targetIdsSet = Array.isArray(notifIds)
+      ? new Set(notifIds.map(id => String(id || '').trim()).filter(Boolean))
+      : null;
+
+    if (targetIdsSet && targetIdsSet.size === 0) return 0;
+
+    let deletedCount = 0;
+
+    if (auth.currentUser) {
+      let idsToDelete = [];
+      if (targetIdsSet) {
+        idsToDelete = Array.from(targetIdsSet);
+      } else {
+        const snap = await getDocs(collection(db, 'notifications'));
+        snap.forEach(d => idsToDelete.push(d.id));
+      }
+
+      const CHUNK_SIZE = 400;
+      for (let i = 0; i < idsToDelete.length; i += CHUNK_SIZE) {
+        const chunk = idsToDelete.slice(i, i + CHUNK_SIZE);
+        const batch = writeBatch(db);
+        chunk.forEach(id => batch.delete(doc(db, 'notifications', id)));
+        await batch.commit();
+        deletedCount += chunk.length;
+      }
+    }
+
+    try {
+      if (!targetIdsSet) {
+        localStorage.setItem(LOCAL_KEYS.SENT_LOG, JSON.stringify([]));
+        localStorage.setItem(LOCAL_KEYS.DELIVERY_STATS, JSON.stringify({}));
+      } else {
+        const raw = localStorage.getItem(LOCAL_KEYS.SENT_LOG);
+        const prev = raw ? JSON.parse(raw) : [];
+        if (Array.isArray(prev)) {
+          const next = prev.filter(n => !targetIdsSet.has(n?.id));
+          if (!auth.currentUser) {
+            deletedCount = prev.length - next.length;
+          }
+          localStorage.setItem(LOCAL_KEYS.SENT_LOG, JSON.stringify(next));
+        }
+        const rawStats = localStorage.getItem(LOCAL_KEYS.DELIVERY_STATS);
+        const statsMap = rawStats ? JSON.parse(rawStats) : null;
+        if (statsMap && typeof statsMap === 'object') {
+          targetIdsSet.forEach(id => delete statsMap[id]);
+          localStorage.setItem(LOCAL_KEYS.DELIVERY_STATS, JSON.stringify(statsMap));
+        }
+      }
+    } catch (_) {}
+
+    return deletedCount;
+  },
+
   /**
    * Subscribe to notifications targeted to the signed-in user
    */
@@ -1045,13 +1199,35 @@ export const NotificationService = {
           snapshot.forEach(d => items.push({ id: d.id, ...d.data() }));
           items.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
 
+          const seen = this.getSeenIds();
+          const dismissed = this.getDismissedIds();
           const osShown = this.getOsShownIds();
-          const newForOS = items.filter(n => !osShown.has(n.id));
 
           this._cachedInbox = items;
-          window.dispatchEvent(new CustomEvent('notifications-inbox-updated', { detail: items }));
+          window.dispatchEvent(new CustomEvent('notifications-inbox-updated', { detail: this.getInboxItems() }));
 
-          // Show OS notifications for newly arriving messages (skipping anything already displayed by SW)
+          // On initial page load, NEVER re-pop historical OS notifications (prevents repeats after SW push or reload)
+          if (isFirstLoad) {
+            if (items.length > 0) {
+              this.markOsShownIds(items.map(n => n.id));
+            }
+            isFirstLoad = false;
+            return;
+          }
+
+          // Suppress foreground/OS notification alerts while student is taking an active exam
+          if (typeof window !== 'undefined' && window.__taheelExamFocusActive) {
+            return;
+          }
+
+          // Only show a local OS notification for brand-new real-time arrivals not yet seen/dismissed/shown
+          const now = Date.now();
+          const newForOS = items.filter(n => {
+            if (!n.id || osShown.has(n.id) || seen.has(n.id) || dismissed.has(n.id)) return false;
+            const ageMs = now - new Date(n.createdAt || 0).getTime();
+            return ageMs >= -60000 && ageMs < 2 * 60 * 1000;
+          });
+
           if (newForOS.length > 0 && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
             (async () => {
               let existingTags = new Set();
@@ -1066,29 +1242,26 @@ export const NotificationService = {
               } catch (_) {}
 
               const latestShown = this.getOsShownIds();
-              const now = Date.now();
+              const latestSeen = this.getSeenIds();
+              const latestDismissed = this.getDismissedIds();
               const triggeredIds = [];
-              newForOS.forEach(n => {
+              for (const n of newForOS) {
                 const tag = `taheel-${n.id}`;
-                if (latestShown.has(n.id) || existingTags.has(tag)) {
+                if (latestShown.has(n.id) || latestSeen.has(n.id) || latestDismissed.has(n.id) || existingTags.has(tag)) {
                   triggeredIds.push(n.id);
-                  return;
+                  continue;
                 }
-                const ageMs = now - new Date(n.createdAt || 0).getTime();
-                if (!isFirstLoad || ageMs < 6 * 60 * 60 * 1000) {
-                  this.showLocalOSNotification(n.title, n.body, tag, n.url || '/');
-                  triggeredIds.push(n.id);
-                  if (typeof onNewNotification === 'function') {
-                    onNewNotification(n);
-                  }
+                await this.showLocalOSNotification(n.title, n.body, tag, n.url || '/');
+                triggeredIds.push(n.id);
+                if (typeof onNewNotification === 'function') {
+                  onNewNotification(n);
                 }
-              });
+              }
               if (triggeredIds.length > 0) {
                 this.markOsShownIds(triggeredIds);
               }
             })().catch(() => {});
           }
-          isFirstLoad = false;
         }, () => {});
       } catch (_) {}
     };
@@ -1118,17 +1291,17 @@ export const NotificationService = {
   },
 
   /**
-   * Automatic Trigger #1: New assignment created
+   * Automatic Trigger #1: New assignment published
    */
   async triggerNewAssignmentNotification(assignment, sender = null) {
-    if (!assignment || assignment.active === false) return;
+    if (!assignment || assignment.active === false || assignment.published === false) return;
     try {
-      const rules = await this.getAutoRules();
+      const rules = await this.getAutoRules({ forceRefresh: true });
       const rule = rules.on_new_assignment;
       if (!rule || !rule.enabled) return;
 
-      const students = await UserService.getStudents();
-      const ids = students.map(s => s.id).filter(Boolean);
+      const students = await UserService.getStudents(null, { remoteTimeoutMs: 10000 });
+      const ids = students.map(s => s?.id).filter(Boolean);
       if (ids.length === 0) return;
 
       const title = this.formatTemplate(rule.title, { assignmentTitle: assignment.title });
@@ -1140,11 +1313,71 @@ export const NotificationService = {
         type: 'auto_new_assignment',
         targetMode: 'all',
         targetStudentIds: ids,
-        targetSummary: `تلقائي: إضافة تكليف (${ids.length} طالب)`,
+        targetSummary: `تلقائي: نشر تكليف جديد (${ids.length} طالب)`,
         sender
       });
     } catch (err) {
       console.warn('Auto new-assignment notification notice:', err);
+    }
+  },
+
+  /**
+   * Automatic Trigger #1b: Supervisor clicks «نشر للطلاب» in the Assignments section
+   * Uses the supervisor's configured `on_new_assignment` Auto Notification rule & template.
+   */
+  async triggerCatalogPublishedNotification(publishedAssignments = [], sender = null, newlyPublished = []) {
+    if (!Array.isArray(publishedAssignments) || publishedAssignments.length === 0) {
+      return { sent: false, reason: 'empty_catalog' };
+    }
+    try {
+      const rules = await this.getAutoRules({ forceRefresh: true });
+      const rule = rules.on_new_assignment;
+      if (!rule || !rule.enabled) {
+        return { sent: false, reason: 'rule_disabled' };
+      }
+
+      const students = await UserService.getStudents(null, { remoteTimeoutMs: 10000 });
+      const ids = students.map(s => s?.id).filter(Boolean);
+      if (ids.length === 0) {
+        return { sent: false, reason: 'no_students' };
+      }
+
+      const targetList = (Array.isArray(newlyPublished) && newlyPublished.length > 0)
+        ? newlyPublished
+        : publishedAssignments;
+      const types = Array.from(new Set(publishedAssignments.map(a => String(a.assignmentType || '').trim() || 'عام')));
+      const assignmentTitle = targetList.length === 1
+        ? String(targetList[0].title || 'تكليف جديد').trim()
+        : `جدول التكاليف الجديدة (${publishedAssignments.length} تكليفات)`;
+
+      const vars = {
+        assignmentTitle,
+        assignmentsCount: publishedAssignments.length,
+        typesCount: types.length,
+        types: types.join('، ')
+      };
+
+      const title = this.formatTemplate(rule.title, vars) || DEFAULT_AUTO_RULES.on_new_assignment.title;
+      const body = this.formatTemplate(rule.body, vars) || DEFAULT_AUTO_RULES.on_new_assignment.body;
+
+      const sendRes = await this.sendNotification({
+        title,
+        body,
+        type: 'auto_new_assignment',
+        targetMode: 'all',
+        targetStudentIds: ids,
+        targetSummary: `تلقائي: نشر التكاليف للطلاب (${ids.length} طالب)`,
+        sender
+      });
+
+      return {
+        sent: true,
+        targetCount: ids.length,
+        pushDispatchedCount: sendRes?.pushDispatchedCount || 0
+      };
+    } catch (err) {
+      console.warn('Auto catalog-published notification notice:', err);
+      return { sent: false, reason: 'error', error: err?.message };
     }
   },
 
@@ -1154,11 +1387,11 @@ export const NotificationService = {
   async triggerAbsenceNotifications(studentIds, dateStr, sender = null) {
     if (!studentIds || studentIds.length === 0) return;
     try {
-      const rules = await this.getAutoRules();
+      const rules = await this.getAutoRules({ forceRefresh: true });
       const rule = rules.on_absence_recorded;
       if (!rule || !rule.enabled) return;
 
-      const allStudents = await UserService.getStudents();
+      const allStudents = await UserService.getStudents(null, { remoteTimeoutMs: 10000 });
       const map = new Map(allStudents.map(s => [s.id, s]));
 
       for (const sid of studentIds) {
@@ -1188,38 +1421,41 @@ export const NotificationService = {
   },
 
   /**
-   * Automatic Trigger #3: Client check for <24h deadline warning
+   * Automatic Trigger #3: Excused absence recorded for student(s)
    */
-  async checkDeadlineAutoNotification(student, latestEndDate, overallPercentage) {
-    if (!student || student.role !== 'student' || !latestEndDate) return;
-    if (Number(overallPercentage) >= 100) return;
-
-    const end = new Date(`${latestEndDate}T23:59:59`).getTime();
-    const diff = end - Date.now();
-    const oneDayMs = 24 * 60 * 60 * 1000;
-    if (diff <= 0 || diff >= oneDayMs) return;
-
+  async triggerExcusedNotifications(studentIds, dateStr, sender = null) {
+    if (!studentIds || studentIds.length === 0) return;
     try {
-      const notifiedKey = `${student.id}_${latestEndDate}`;
-      if (localStorage.getItem(LOCAL_KEYS.DEADLINE_NOTIFIED_DATE) === notifiedKey) return;
-
-      const rules = await this.getAutoRules();
-      const rule = rules.before_deadline_24h;
+      const rules = await this.getAutoRules({ forceRefresh: true });
+      const rule = rules.on_excused_recorded;
       if (!rule || !rule.enabled) return;
 
-      const hoursLeft = Math.max(1, Math.floor(diff / (1000 * 60 * 60)));
-      const vars = {
-        studentName: student.name || 'الطالب',
-        mahadName: student.mahadName || '',
-        hoursLeft,
-        date: latestEndDate
-      };
+      const allStudents = await UserService.getStudents(null, { remoteTimeoutMs: 10000 });
+      const map = new Map(allStudents.map(s => [s.id, s]));
 
-      const title = this.formatTemplate(rule.title, vars);
-      const body = this.formatTemplate(rule.body, vars);
+      for (const sid of studentIds) {
+        const st = map.get(sid);
+        if (!st) continue;
+        const vars = {
+          studentName: st.name || 'الطالب',
+          mahadName: st.mahadName || '',
+          date: dateStr || ''
+        };
+        const title = this.formatTemplate(rule.title, vars);
+        const body = this.formatTemplate(rule.body, vars);
 
-      localStorage.setItem(LOCAL_KEYS.DEADLINE_NOTIFIED_DATE, notifiedKey);
-      await this.showLocalOSNotification(title, body, `deadline_24h_${notifiedKey}`);
-    } catch (_) {}
+        await this.sendNotification({
+          title,
+          body,
+          type: 'auto_excused',
+          targetMode: 'single',
+          targetStudentIds: [sid],
+          targetSummary: `تلقائي: اعتذار ${st.name || sid} (${dateStr})`,
+          sender
+        });
+      }
+    } catch (err) {
+      console.warn('Auto excused notification notice:', err);
+    }
   }
 };

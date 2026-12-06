@@ -31,11 +31,14 @@ const MAX_ATTENDANCE_TARGETS = 1;
 const MAX_DEVICES_PER_REQUEST = 18;
 const MAX_CONCURRENCY = 5;
 const FETCH_TIMEOUT_MS = 8000;
+// Keep undelivered pushes queued for 7 days (phone off / no network), then drop
+const PUSH_TTL_SECONDS = 7 * 24 * 3600;
 
 // Persistent Firestore-backed Rate Limits (per-minute per-sender + separated global daily quotas)
 const RATE_LIMIT_WINDOW_MS = 60_000;
-const SUPERVISOR_MAX_REQ_PER_MIN = 40;
-const ATTENDANCE_MAX_REQ_PER_MIN = 15;
+// One request per student for absence/excuse notices: allow a whole cohort (~45) within one minute
+const SUPERVISOR_MAX_REQ_PER_MIN = 60;
+const ATTENDANCE_MAX_REQ_PER_MIN = 60;
 const DEFAULT_MAX_DAILY_GENERAL_INVOCATIONS = 150;
 const DEFAULT_MAX_DAILY_ABSENCE_INVOCATIONS = 200;
 const GENERAL_RATE_MAX_ATTEMPTS = 2;
@@ -49,6 +52,7 @@ const ALLOWED_TYPES = new Set([
   'custom',
   'auto_new_assignment',
   'auto_absence',
+  'auto_excused',
   'auto_deadline',
   'auto_attendance'
 ]);
@@ -120,7 +124,11 @@ function pemToArrayBuffer(pem) {
 
 function resolveCorsOrigin(origin, allowedOriginEnv) {
   if (!origin) return '';
-  if (origin.startsWith('http://localhost:') || origin.startsWith('http://127.0.0.1:')) {
+  if (
+    origin.startsWith('http://localhost:') ||
+    origin.startsWith('http://127.0.0.1:') ||
+    /^https:\/\/[a-zA-Z0-9._-]+\.workers\.dev$/.test(origin)
+  ) {
     return origin;
   }
   const list = String(allowedOriginEnv || '')
@@ -892,18 +900,25 @@ async function verifyTargetUsers(projectId, databaseId, candidateIds, senderProf
 
   const rows = await res.json();
   for (const row of Array.isArray(rows) ? rows : []) {
-    if (!row.found) continue;
-    const userObj = fromFirestoreDoc(row.found);
-    if (!userObj || userObj.deleted === true) continue;
-    const docUid = row.found.name.split('/').pop();
+    if (row.found) {
+      const userObj = fromFirestoreDoc(row.found);
+      if (!userObj || userObj.deleted === true) continue;
+      const docUid = row.found.name.split('/').pop();
 
-    if (!isSupervisorSender) {
-      if (userObj.role !== 'student') continue;
-      if (officerMahadScope && String(userObj.mahadId || '').trim() !== officerMahadScope) {
-        continue;
+      if (!isSupervisorSender) {
+        if (userObj.role !== 'student') continue;
+        if (officerMahadScope && String(userObj.mahadId || '').trim() !== officerMahadScope) {
+          continue;
+        }
+      }
+      verifiedIds.push(docUid);
+    } else if (isSupervisorSender && typeof row.missing === 'string') {
+      // Allow supervisor to reach registered push_subscriptions even if users/{uid} profile doc wasn't synced yet
+      const missingUid = row.missing.split('/').pop();
+      if (missingUid && VALID_ID_RE.test(missingUid)) {
+        verifiedIds.push(missingUid);
       }
     }
-    verifiedIds.push(docUid);
   }
   return verifiedIds;
 }
@@ -1015,6 +1030,28 @@ async function disableUnregisteredFcmToken(docName, hasLegacySub, accessToken) {
   return res.ok;
 }
 
+// Web Push endpoint answered 404/410: the browser subscription no longer exists
+async function disableGoneWebPushSubscription(docName, accessToken) {
+  if (!docName) return false;
+  const nowIso = new Date().toISOString();
+  const url =
+    `https://firestore.googleapis.com/v1/${docName}` +
+    '?updateMask.fieldPaths=subscription' +
+    '&updateMask.fieldPaths=updatedAt';
+  const res = await fetch(url, {
+    method: 'PATCH',
+    headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      fields: {
+        subscription: { nullValue: null },
+        updatedAt: { stringValue: nowIso }
+      }
+    }),
+    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS)
+  });
+  return res.ok;
+}
+
 // ============================================================
 // FCM HTTP v1 (Strict Data-only Payload) & Concurrency Pool
 // ============================================================
@@ -1074,9 +1111,18 @@ async function sendFcmHttpV1Message(projectId, token, input, accessToken) {
             tag: input.tag,
             type: input.type
           },
+          android: {
+            priority: 'high',
+            ttl: `${PUSH_TTL_SECONDS}s`
+          },
+          apns: {
+            headers: {
+              'apns-priority': '10'
+            }
+          },
           webpush: {
             headers: {
-              TTL: '86400',
+              TTL: String(PUSH_TTL_SECONDS),
               Urgency: 'high'
             }
           }
@@ -1296,7 +1342,7 @@ export default {
 
       // 5. Enforce anti-bulk & type restrictions for non-supervisors
       if (!isSupervisorSender) {
-        if (input.type !== 'auto_absence') {
+        if (input.type !== 'auto_absence' && input.type !== 'auto_excused') {
           return jsonResponse({ error: 'Forbidden: only supervisors can send general or custom notifications.' }, 403, headers);
         }
         if (input.targetStudentIds.length > MAX_ATTENDANCE_TARGETS) {
@@ -1305,7 +1351,7 @@ export default {
       }
 
       // 6. Enforce persistent per-minute limit + separated global daily quota + idempotency guard
-      const isAbsenceNotification = input.type === 'auto_absence';
+      const isAbsenceNotification = input.type === 'auto_absence' || input.type === 'auto_excused';
       const maxPerMinute = isSupervisorSender ? SUPERVISOR_MAX_REQ_PER_MIN : ATTENDANCE_MAX_REQ_PER_MIN;
       const maxDaily = isAbsenceNotification
         ? parsePositiveIntEnv(env.MAX_DAILY_ABSENCE_INVOCATIONS, DEFAULT_MAX_DAILY_ABSENCE_INVOCATIONS)
@@ -1440,11 +1486,18 @@ export default {
                 docs: []
               });
             }
-            fcmByToken.get(token).docs.push({ docId: sub._docId, docName: sub._docName, hasLegacySub });
+            fcmByToken.get(token).docs.push({
+              docId: sub._docId,
+              docName: sub._docName,
+              hasLegacySub,
+              endpoint: hasLegacySub ? endpoint : '',
+              subscription: hasLegacySub ? sub.subscription : null
+            });
           } else if (hasLegacySub && !legacyByEndpoint.has(endpoint)) {
             legacyByEndpoint.set(endpoint, {
               kind: 'webpush',
               deviceKey: `wp:${sub._docId}`,
+              docName: sub._docName,
               subscription: sub.subscription
             });
           }
@@ -1453,6 +1506,7 @@ export default {
         // Skip devices already delivered in a previous partial attempt of this same idempotencyKey
         const fcmTargets = Array.from(fcmByToken.values()).filter(t => !previousSentSet.has(t.deviceKey));
         const legacyTargets = Array.from(legacyByEndpoint.values()).filter(t => !previousSentSet.has(t.deviceKey));
+        const queuedLegacyEndpoints = new Set(legacyTargets.map(t => t.subscription?.endpoint).filter(Boolean));
         let fcmSent = 0;
         let webPushSent = 0;
         let failed = 0;
@@ -1475,7 +1529,7 @@ export default {
                 } catch (_) {}
               }
             }
-            return { deviceKey: target.deviceKey, ...outcome };
+            return { deviceKey: target.deviceKey, docs: target.docs, ...outcome };
           });
 
           for (const r of fcmOutcomes) {
@@ -1483,13 +1537,34 @@ export default {
               fcmSent++;
               deliveredKeySet.add(r.deviceKey);
             } else {
-              failed++;
-              if (r?.isTransient) transientFailed++;
+              // If FCM delivery failed and this device also has a valid Web Push subscription, queue it as fallback
+              let queuedFallback = false;
+              if (Array.isArray(r?.docs) && env.VAPID_PUBLIC_KEY && env.VAPID_PRIVATE_JWK) {
+                for (const docRef of r.docs) {
+                  if (docRef.hasLegacySub && docRef.subscription && docRef.endpoint && !queuedLegacyEndpoints.has(docRef.endpoint)) {
+                    const fallbackKey = `wp:${docRef.docId}`;
+                    if (!previousSentSet.has(fallbackKey)) {
+                      queuedLegacyEndpoints.add(docRef.endpoint);
+                      legacyTargets.push({
+                        kind: 'webpush',
+                        deviceKey: fallbackKey,
+                        docName: docRef.docName,
+                        subscription: docRef.subscription
+                      });
+                      queuedFallback = true;
+                    }
+                  }
+                }
+              }
+              if (!queuedFallback) {
+                failed++;
+                if (r?.isTransient) transientFailed++;
+              }
             }
           }
         }
 
-        // 10. Legacy Web Push fallback ONLY for devices without FCM token (redirect: manual prevents extra hops)
+        // 10. Legacy Web Push fallback for devices without FCM token or where FCM failed (redirect: manual prevents extra hops)
         if (legacyTargets.length > 0 && env.VAPID_PUBLIC_KEY && env.VAPID_PRIVATE_JWK) {
           let privateJwk = null;
           try {
@@ -1519,7 +1594,8 @@ export default {
                   headers: {
                     'Content-Type': 'application/octet-stream',
                     'Content-Encoding': 'aes128gcm',
-                    'TTL': '86400',
+                    'TTL': String(PUSH_TTL_SECONDS),
+                    'Urgency': 'high',
                     'Authorization': `vapid t=${jwt}, k=${env.VAPID_PUBLIC_KEY}`
                   },
                   body: encryptedBody,
@@ -1527,6 +1603,11 @@ export default {
                 });
                 if (res.ok || res.status === 201) {
                   return { deviceKey: item.deviceKey, ok: true, isTransient: false };
+                }
+                if (res.status === 404 || res.status === 410) {
+                  try {
+                    if (await disableGoneWebPushSubscription(item.docName, googleAccessToken)) unregisteredCleaned++;
+                  } catch (_) {}
                 }
                 const isPermanent = res.status === 404 || res.status === 410 || (res.status >= 400 && res.status < 500 && res.status !== 429);
                 return { deviceKey: item.deviceKey, ok: false, isTransient: !isPermanent };

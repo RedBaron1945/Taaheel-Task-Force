@@ -14,8 +14,6 @@ import {
   setDoc, 
   deleteDoc,
   getDocs, 
-  query,
-  where,
   onSnapshot,
   writeBatch,
   auth
@@ -40,12 +38,6 @@ let syncState = {
 };
 
 export const AttendanceService = {
-  /**
-   * Get current sync status
-   */
-  getSyncState() {
-    return { ...syncState };
-  },
 
   /**
    * Run cloud sync
@@ -104,16 +96,6 @@ export const AttendanceService = {
         }
       }
     }, intervalMs);
-  },
-
-  /**
-   * Stop auto periodic sync
-   */
-  stopAutoSync() {
-    if (autoSyncInterval) {
-      clearInterval(autoSyncInterval);
-      autoSyncInterval = null;
-    }
   },
 
   /**
@@ -248,10 +230,18 @@ export const AttendanceService = {
     const now = new Date().toISOString();
     const batch = writeBatch(db);
     const updatedRecords = [];
+    const newlyAbsentIds = [];
+    const newlyExcusedIds = [];
 
     studentIds.forEach(sid => {
       if (isDeletedStudent(sid)) return;
       const recordId = `${sid}_${dateStr}`;
+      const prevStatus = recordMap.get(recordId)?.status;
+      if (status === 'absent' && prevStatus !== 'absent') {
+        newlyAbsentIds.push(sid);
+      } else if (status === 'excused' && prevStatus !== 'excused') {
+        newlyExcusedIds.push(sid);
+      }
       const rec = {
         id: recordId,
         studentId: sid,
@@ -273,8 +263,10 @@ export const AttendanceService = {
 
     try {
       await batch.commit();
-      if (status === 'absent') {
-        NotificationService.triggerAbsenceNotifications(studentIds, dateStr).catch(() => {});
+      if (status === 'absent' && newlyAbsentIds.length > 0) {
+        NotificationService.triggerAbsenceNotifications(newlyAbsentIds, dateStr).catch(() => {});
+      } else if (status === 'excused' && newlyExcusedIds.length > 0) {
+        NotificationService.triggerExcusedNotifications(newlyExcusedIds, dateStr).catch(() => {});
       }
     } catch (err) {
       console.error('Firestore batch record error:', err);
@@ -282,36 +274,6 @@ export const AttendanceService = {
     }
 
     return updatedRecords;
-  },
-
-  /**
-   * Clear all attendance records for a specific date across all devices
-   */
-  async clearAttendanceForDate(dateStr) {
-    await ensureAuthReady();
-    const all = Storage.getAttendance() || [];
-    const filtered = all.filter(item => item.date !== dateStr);
-    Storage.saveAttendance(filtered);
-
-    window.dispatchEvent(new CustomEvent('attendance-updated', { detail: { date: dateStr, action: 'cleared' } }));
-
-    try {
-      const q = query(collection(db, 'attendance'), where('date', '==', dateStr));
-      const snapshot = await getDocs(q);
-      const batch = writeBatch(db);
-      let batchCount = 0;
-      snapshot.forEach(docSnap => {
-        batch.delete(doc(db, 'attendance', docSnap.id));
-        batchCount++;
-      });
-      if (batchCount > 0) {
-        await batch.commit();
-      }
-    } catch (err) {
-      console.warn('Firestore batch delete for date background notice:', err);
-    }
-
-    return true;
   },
 
   /**
@@ -332,6 +294,8 @@ export const AttendanceService = {
 
     const all = Storage.getAttendance() || [];
     const existingIndex = all.findIndex(item => item.studentId === studentId && item.date === dateStr);
+    const wasAlreadyAbsent = existingIndex > -1 && all[existingIndex]?.status === 'absent';
+    const wasAlreadyExcused = existingIndex > -1 && all[existingIndex]?.status === 'excused';
     const recordId = `${studentId}_${dateStr}`;
 
     const record = {
@@ -356,8 +320,10 @@ export const AttendanceService = {
     // 2. Persist to Cloud Firestore
     try {
       await setDoc(doc(db, 'attendance', recordId), record);
-      if (status === 'absent') {
+      if (status === 'absent' && !wasAlreadyAbsent) {
         NotificationService.triggerAbsenceNotifications([studentId], dateStr).catch(() => {});
+      } else if (status === 'excused' && !wasAlreadyExcused) {
+        NotificationService.triggerExcusedNotifications([studentId], dateStr).catch(() => {});
       }
     } catch (err) {
       console.error('Firestore attendance write error:', err);

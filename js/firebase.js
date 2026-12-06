@@ -17,7 +17,6 @@ import {
   setDoc, 
   updateDoc,
   deleteDoc,
-  addDoc,
   getDocs, 
   collection, 
   query, 
@@ -44,7 +43,6 @@ export {
   setDoc,
   updateDoc,
   deleteDoc,
-  addDoc,
   getDocs,
   collection,
   query,
@@ -52,19 +50,15 @@ export {
   onSnapshot,
   writeBatch,
   deleteField,
-  persistentLocalCache,
-  persistentMultipleTabManager,
   fbGetToken as getFcmToken,
   fbOnMessage as onFcmMessage,
   fbIsMessagingSupported as isMessagingSupported
 };
 
-import firebaseAppletConfig from '../firebase-applet-config.json';
-
-export const firebaseConfig = firebaseAppletConfig;
+import firebaseConfig from '../firebase-config.json';
 
 // Initialize Firebase App
-export const app = initializeApp(firebaseConfig);
+const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);
 
 // Initialize Firestore with persistent IndexedDB multi-tab cache and auto-detected transport

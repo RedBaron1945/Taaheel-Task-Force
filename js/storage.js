@@ -5,7 +5,7 @@
  */
 
 import { INITIAL_DATA } from './data.js';
-import { getOfficialLogoDataUrl } from './logo.js';
+const LOGO_URL = '/logo.png';
 
 const STORAGE_KEYS = {
   MAHADEN: 'taheel_mahaden_v8',
@@ -13,8 +13,8 @@ const STORAGE_KEYS = {
   ASSIGNMENTS: 'taheel_assignments_v8',
   PROGRESS: 'taheel_progress_v8',
   ATTENDANCE: 'taheel_attendance_v8',
-  CURRENT_USER_ID: 'taheel_session_user_v8',
-  CUSTOM_LOGO: 'taheel_custom_logo_v3'
+  UNIFIED_SCHEDULE: 'taheel_unified_schedule_v8',
+  CURRENT_USER_ID: 'taheel_session_user_v8'
 };
 
 export const DELETED_STUDENT_UIDS = [
@@ -26,7 +26,8 @@ export const DELETED_STUDENT_UIDS = [
   'FD8dmiCpgmRI75dMB3tPi7uMqfi2', // جبرين محمد حسن
   'LysyjhmEqVN1Q10ZLpEkUzfWXDQ2', // مالك أنس الحاج
   'snpnOpFc9lXiYk8unz2I96RSn283', // حسين خضر
-  'P7C4KPVTwtV16PBoflzvjhpBDks2'  // محمد عبدالفتاح نوح
+  'P7C4KPVTwtV16PBoflzvjhpBDks2', // محمد عبدالفتاح نوح
+  'wibSrTyllLhUGR5KFv5Ct9YFANN2'  // سعيد باعطية
 ];
 
 export const isDeletedStudent = (u) => {
@@ -48,7 +49,9 @@ export const isDeletedStudent = (u) => {
       name.includes('مالك أنس') ||
       name.includes('مالك انس') ||
       normName.includes('حسينخضر') ||
-      normName.includes('محمدعبدالفتاحنوح')
+      normName.includes('محمدعبدالفتاحنوح') ||
+      normName.includes('سعيدباعطيه') ||
+      normName.includes('سعيدباعطية')
     ) return true;
     if (
       email.includes('sFtURW5zOSPu68halRL3u6IoZB03') ||
@@ -58,7 +61,8 @@ export const isDeletedStudent = (u) => {
       lowerEmail.includes('fd8dmicpgmri75dmb3tpi7umqfi2') ||
       lowerEmail.includes('lysyjhmeqvn1q10zlpekuzfwxdq2') ||
       lowerEmail.includes('snpnopfc9lxiyk8unz2i96rsn283') ||
-      lowerEmail.includes('p7c4kpvtwtv16pboflzvjhpbdks2')
+      lowerEmail.includes('p7c4kpvtwtv16pboflzvjhpbdks2') ||
+      lowerEmail.includes('wibsrtylllhugr5kfv5ct9yfann2')
     ) return true;
     
     // Ensure Abdulrahman Bawazir has strictly ONE record: the new one (8GqPbLceefR8mfVBLzKPCMGmIUj2)
@@ -80,9 +84,15 @@ export const Storage = {
       const keysToRemove = [];
       for (let i = 0; i < localStorage.length; i++) {
         const k = localStorage.key(i);
-        if (k && k.startsWith('taheel_') && k !== STORAGE_KEYS.CUSTOM_LOGO && k !== 'taheel_custom_logo_v3') {
-          // Never purge student welcome notice acknowledgments or migration flags
-          if (k.startsWith('taheel_welcome_ack_') || k.startsWith('taheel_legacy_') || k.startsWith('taheel_migrated_')) {
+        if (k && k.startsWith('taheel_')) {
+          // Never purge student welcome notice acknowledgments, migration flags, or notification state
+          if (
+            k.startsWith('taheel_welcome_ack_') ||
+            k.startsWith('taheel_legacy_') ||
+            k.startsWith('taheel_migrated_') ||
+            k.startsWith('taheel_notif_') ||
+            k.startsWith('taheel_student_enroll_')
+          ) {
             continue;
           }
           if (!k.endsWith('_v8')) {
@@ -245,7 +255,7 @@ export const Storage = {
   resetToDefaults() {
     localStorage.setItem(STORAGE_KEYS.MAHADEN, JSON.stringify(INITIAL_DATA.mahaden));
     localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(INITIAL_DATA.users));
-    localStorage.setItem(STORAGE_KEYS.ASSIGNMENTS, JSON.stringify(INITIAL_DATA.assignments));
+    localStorage.setItem(STORAGE_KEYS.ASSIGNMENTS, JSON.stringify([]));
     localStorage.setItem(STORAGE_KEYS.PROGRESS, JSON.stringify({}));
     localStorage.setItem(STORAGE_KEYS.ATTENDANCE, JSON.stringify([]));
     // Note: Do NOT set CURRENT_USER_ID here so the login screen is displayed on first load.
@@ -259,10 +269,6 @@ export const Storage = {
     } catch {
       return INITIAL_DATA.mahaden;
     }
-  },
-
-  saveMahaden(mahaden) {
-    localStorage.setItem(STORAGE_KEYS.MAHADEN, JSON.stringify(mahaden));
   },
 
   // USERS
@@ -350,28 +356,58 @@ export const Storage = {
   getAssignments() {
     try {
       const data = localStorage.getItem(STORAGE_KEYS.ASSIGNMENTS);
-      let localAsgs = data ? JSON.parse(data) : [];
-      if (Array.isArray(localAsgs) && localAsgs.length > 0) {
-        const isOldDemo = localAsgs.some(a => 
-          a.id === 'asg_1_hifz' || 
-          a.id === 'asg_2_asmaa' || 
-          a.id === 'asg_3_tuhfa' || 
-          a.id === 'asg_4_rooh' || 
+      if (data === null) return [];
+      const localAsgs = JSON.parse(data);
+      if (!Array.isArray(localAsgs)) return [];
+      const isOldDemo = localAsgs.some(a =>
+        a && (
+          a.id === 'asg_1_hifz' ||
+          a.id === 'asg_2_asmaa' ||
+          a.id === 'asg_3_tuhfa' ||
+          a.id === 'asg_4_rooh' ||
           a.id === 'asg_5_kifah'
-        );
-        if (!isOldDemo) {
-          return localAsgs;
-        }
+        )
+      );
+      if (isOldDemo) {
+        localStorage.setItem(STORAGE_KEYS.ASSIGNMENTS, JSON.stringify([]));
+        return [];
       }
-      localStorage.setItem(STORAGE_KEYS.ASSIGNMENTS, JSON.stringify(INITIAL_DATA.assignments));
-      return INITIAL_DATA.assignments;
+      return localAsgs;
     } catch {
-      return INITIAL_DATA.assignments;
+      return [];
     }
   },
 
   saveAssignments(assignments) {
-    localStorage.setItem(STORAGE_KEYS.ASSIGNMENTS, JSON.stringify(assignments));
+    localStorage.setItem(STORAGE_KEYS.ASSIGNMENTS, JSON.stringify(Array.isArray(assignments) ? assignments : []));
+  },
+
+  // UNIFIED SCHEDULE DATES
+  getUnifiedSchedule() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEYS.UNIFIED_SCHEDULE);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (parsed && (parsed.startDate || parsed.endDate)) {
+        return {
+          startDate: parsed.startDate || '',
+          endDate: parsed.endDate || ''
+        };
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  },
+
+  saveUnifiedSchedule(schedule) {
+    try {
+      if (!schedule || (!schedule.startDate && !schedule.endDate)) return;
+      localStorage.setItem(STORAGE_KEYS.UNIFIED_SCHEDULE, JSON.stringify({
+        startDate: String(schedule.startDate || ''),
+        endDate: String(schedule.endDate || '')
+      }));
+    } catch (_) {}
   },
 
   // PROGRESS
@@ -402,44 +438,9 @@ export const Storage = {
     localStorage.setItem(STORAGE_KEYS.ATTENDANCE, JSON.stringify(attendance || []));
   },
 
-  // LOGO
-  getCustomLogo() {
-    try {
-      const keys = [
-        'taheel_custom_logo_v3',
-        'taheel_custom_logo_v5',
-        'taheel_custom_logo_v4',
-        'taheel_custom_logo_v2',
-        'taheel_custom_logo_v1',
-        'taheel_custom_logo',
-        'taheel_logo',
-        'custom_logo',
-        'app_logo'
-      ];
-      for (const k of keys) {
-        const val = localStorage.getItem(k);
-        if (val && typeof val === 'string' && val.length > 20) {
-          if (k !== STORAGE_KEYS.CUSTOM_LOGO) {
-            localStorage.setItem(STORAGE_KEYS.CUSTOM_LOGO, val);
-          }
-          return val;
-        }
-      }
-    } catch (_) {}
-    return getOfficialLogoDataUrl();
-  },
-
-  saveCustomLogo(logoDataUrl) {
-    if (logoDataUrl) {
-      localStorage.setItem(STORAGE_KEYS.CUSTOM_LOGO, logoDataUrl);
-      localStorage.setItem('taheel_custom_logo_v3', logoDataUrl);
-      localStorage.setItem('taheel_custom_logo_v5', logoDataUrl);
-    } else {
-      localStorage.removeItem(STORAGE_KEYS.CUSTOM_LOGO);
-      localStorage.removeItem('taheel_custom_logo_v3');
-      localStorage.removeItem('taheel_custom_logo_v5');
-    }
-    window.dispatchEvent(new CustomEvent('logo-updated', { detail: logoDataUrl }));
+  // LOGO — always the official logo (public/logo.png)
+  getLogoUrl() {
+    return LOGO_URL;
   },
 
   // SESSION

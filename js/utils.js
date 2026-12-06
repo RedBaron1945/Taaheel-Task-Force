@@ -53,36 +53,6 @@ export const Utils = {
   },
 
   /**
-   * Determine the single designated Thursday in the middle of a given month ("الخميسية")
-   * Finds the Thursday closest to the 15th of the month.
-   */
-  getMonthlyKhamisDay(year, month) {
-    const totalDays = new Date(year, month + 1, 0).getDate();
-    let bestDay = null;
-    let minDiff = 999;
-    for (let d = 1; d <= totalDays; d++) {
-      if (new Date(year, month, d).getDay() === 4) {
-        const diff = Math.abs(d - 15);
-        if (diff < minDiff) {
-          minDiff = diff;
-          bestDay = d;
-        }
-      }
-    }
-    return bestDay;
-  },
-
-  /**
-   * Check if a given date is a Thursday ("الخميسية")
-   */
-  isMonthlyKhamisDay(dateStr) {
-    if (!dateStr) return false;
-    const [y, m, d] = dateStr.split('-').map(Number);
-    const date = new Date(y, m - 1, d);
-    return date.getDay() === 4;
-  },
-
-  /**
    * Check if day is a valid attendance session:
    * Sunday (0), Tuesday (2), or Thursday (4) ("الخميسية" - كل أيام الخميس)
    */
@@ -103,37 +73,6 @@ export const Utils = {
       'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'
     ];
     return months[monthIndex] || '';
-  },
-
-  /**
-   * Generate list of past and upcoming Sunday, Tuesday, and Thursday dates around current date
-   */
-  getRecentSundaysAndTuesdays(count = 12) {
-    const dates = [];
-    const today = new Date();
-    // Start search from 21 days ago up to 14 days ahead
-    const cursor = new Date(today);
-    cursor.setDate(cursor.getDate() - 21);
-
-    while (dates.length < count) {
-      const day = cursor.getDay();
-      if (day === 0 || day === 2 || day === 4) {
-        const y = cursor.getFullYear();
-        const m = String(cursor.getMonth() + 1).padStart(2, '0');
-        const d = String(cursor.getDate()).padStart(2, '0');
-        const iso = `${y}-${m}-${d}`;
-        let dayName = 'الأحد';
-        if (day === 2) dayName = 'الثلاثاء';
-        else if (day === 4) dayName = 'الخميس (الخميسية)';
-        dates.push({
-          date: iso,
-          label: `${dayName} (${d}/${m}/${y})`,
-          isToday: cursor.toDateString() === today.toDateString()
-        });
-      }
-      cursor.setDate(cursor.getDate() + 1);
-    }
-    return dates;
   },
 
   /**

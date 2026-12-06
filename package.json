@@ -1,21 +1,25 @@
 {
-  "name": "marhalat-altaaheel",
+  "name": "taaheel-platform",
   "private": true,
   "version": "1.0.0",
-  "description": "منصة مرحلة التأهيل لمتابعة طلاب الدفعة 48: الحضور والخميسيات وتكاليف القرآن والدروس",
+  "description": "منصة مرحلة التأهيل لمتابعة طلاب الدفعة 48 ورصد الحضور والتكاليف.",
   "type": "module",
   "scripts": {
     "dev": "vite --port=3000 --host=0.0.0.0",
     "build": "vite build",
     "preview": "vite preview",
-    "clean": "rm -rf dist"
+    "deploy": "vite build && npx wrangler deploy",
+    "deploy:worker": "cd cloudflare-worker && npx wrangler deploy",
+    "deploy:rules": "npx firebase-tools deploy --only firestore:rules"
   },
   "dependencies": {
-    "@tailwindcss/vite": "^4.3.3",
     "canvas-confetti": "^1.9.4",
     "firebase": "^12.19.0",
-    "tailwindcss": "^4.3.3",
-    "vite": "^8.3.0",
     "xlsx": "^0.18.5"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.3",
+    "tailwindcss": "^4.3.3",
+    "vite": "^8.3.0"
   }
 }

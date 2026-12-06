@@ -1,21 +1,35 @@
-# منصة مرحلة التأهيل
+<div align="center">
+  <img src="public/logo.png" alt="شعار مرحلة التأهيل" width="160" />
 
-تطبيق ويب عربي (RTL) لمتابعة طلاب الدفعة 48: رصد حضور الجلسات والخميسيات، وتكاليف القرآن والدروس، ولوحة الإنجاز. يعمل كتطبيق ويب تقدمي (PWA) قابل للتثبيت على الجوال.
+  # منصة مرحلة التأهيل
 
-## البوابات
-
-- **بوابة الطالب:** عرض التكليفات وتسجيل الإنجاز ومتابعة النقاط.
-- **بوابة المشرف العام:** إدارة الطلاب والتكليفات والمحاضن والإعدادات.
-- **بوابة مسؤول التحضير:** تسجيل الحضور والغياب.
+  منصة لمتابعة طلاب الدفعة 48: رصد حضور الجلسات والخميسيات، وتكاليف القرآن والدروس، والاختبارات، والإشعارات.
+</div>
 
 ## التقنيات
 
-- JavaScript (ES Modules) بدون إطار عمل
-- Vite و Tailwind CSS 4
-- Firebase: المصادقة وقاعدة بيانات Firestore
-- Cloudflare Workers (أصول ثابتة) أو GitHub Pages للاستضافة
+- **الواجهة:** JavaScript (ES Modules) + [Vite](https://vite.dev) + Tailwind CSS 4
+- **البيانات والدخول:** Firebase (Auth + Firestore + Cloud Messaging)
+- **الاستضافة:** Cloudflare Workers (ملفات ثابتة من `dist/`)
+- **الإشعارات:** Cloudflare Worker مستقل في `cloudflare-worker/`
 
-## التشغيل محليًا
+## هيكل المشروع
+
+```
+index.html              الصفحة الرئيسية ونوافذ الحوار الثابتة
+js/                     منطق التطبيق (app.js هو نقطة الدخول)
+css/                    الأنماط الإضافية
+src/index.css           مدخل Tailwind
+public/                 الأيقونات والشعار و sw.js و manifest.json
+branding/               الصور الأصلية للشعار (مصدر الأيقونات)
+cloudflare-worker/      خدمة إرسال الإشعارات (Push Worker)
+tools/                  سكربتات مساعدة (توليد الأيقونات ومفاتيح VAPID)
+firestore.rules         قواعد حماية Firestore
+firebase-config.json    إعدادات Firebase للعميل (عامة وليست سرية)
+docs/                   توثيق الحماية
+```
+
+## التشغيل محلياً
 
 المتطلبات: Node.js 20 أو أحدث.
 
@@ -24,63 +38,24 @@ npm install
 npm run dev
 ```
 
-يعمل التطبيق على `http://localhost:3000`.
+ثم افتح http://localhost:3000
 
-## الأوامر
-
-| الأمر | الوظيفة |
-| --- | --- |
-| `npm run dev` | تشغيل خادم التطوير |
-| `npm run build` | بناء النسخة النهائية في مجلد `dist` |
-| `npm run preview` | معاينة النسخة المبنية |
-
-## هيكل المشروع
-
-```
-index.html            الصفحة الرئيسية
-css/                  أنماط التطبيق (style.css, responsive.css)
-src/index.css         استيراد Tailwind
-js/
-  app.js              نقطة الدخول
-  auth.js             تسجيل الدخول والأدوار
-  firebase.js         تهيئة Firebase (يقرأ firebase-applet-config.json)
-  *Service.js         خدمات Firestore (المستخدمون، التكليفات، الحضور، الإنجاز)
-  student.js          واجهة الطالب
-  supervisor.js       واجهة المشرف ومسؤول التحضير
-  attendance.js       واجهة التحضير
-public/               الأيقونات وملفات PWA (manifest.json, sw.js)
-branding/             الأصول الأصلية للشعار
-tools/                سكربت توليد الأيقونات
-firebase-applet-config.json  إعدادات مشروع Firebase للويب
-firestore.rules       قواعد أمان Firestore
-security_spec.md      مواصفات الأمان
-wrangler.jsonc        إعدادات النشر على Cloudflare
-```
-
-## توليد الأيقونات
-
-يولّد السكربت أيقونات `public/` من `branding/taaheel-logo.png` (يحتاج Python وحزمة Pillow):
+## البناء والنشر
 
 ```bash
-python3 tools/generate-icons.py
+npm run build          # يبني الموقع في dist/
+npm run deploy         # يبني وينشر الموقع على Cloudflare (wrangler.jsonc)
+npm run deploy:worker  # ينشر خدمة الإشعارات (cloudflare-worker/wrangler.toml)
+npm run deploy:rules   # ينشر قواعد Firestore
 ```
 
-## إشعارات الدفع
+أسرار خدمة الإشعارات تُضاف عبر `npx wrangler secret put <NAME>` من داخل مجلد `cloudflare-worker/`
+(`FIREBASE_CLIENT_EMAIL`، `FIREBASE_PRIVATE_KEY`، واختيارياً `VAPID_PUBLIC_KEY` و `VAPID_PRIVATE_JWK`).
+لا تضع أي مفتاح سري داخل المستودع.
 
-يرسل الإشعارات Worker مستقل في `cloudflare-worker/` (اسمه `taaheel-push-worker`) ولا يؤثر على استضافة الموقع. لا يوجد فيه أي سر داخل الملفات، والأسرار تُضبط بأوامر Wrangler فقط:
+## سكربتات مساعدة
 
 ```bash
-cd cloudflare-worker
-npx wrangler secret put FIREBASE_CLIENT_EMAIL
-npx wrangler secret put FIREBASE_PRIVATE_KEY
-npx wrangler deploy
+python3 tools/generate-icons.py   # يولّد أيقونات public/ من branding/ (يتطلب Pillow)
+node tools/generate-vapid.mjs     # يولّد زوج مفاتيح VAPID
 ```
-
-مفتاح VAPID العام يُضبط في `.env` باسم `VITE_FIREBASE_VAPID_KEY` أو في Firestore ضمن `settings/notifications`. وللنسخة الاحتياطية من Web Push يولّد `node tools/generate-vapid.mjs` زوج المفاتيح.
-
-## النشر
-
-شغّل `npm run build` ثم انشر مجلد `dist/`:
-
-- **Cloudflare:** عبر `wrangler deploy` (الإعدادات في `wrangler.jsonc`).
-- **قواعد Firestore:** `firebase deploy --only firestore:rules` بعد أي تعديل.

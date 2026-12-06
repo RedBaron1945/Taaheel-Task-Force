@@ -15,8 +15,6 @@ import {
   query, 
   where, 
   onSnapshot, 
-  handleFirestoreError, 
-  OperationType,
   writeBatch,
   deleteField,
   deleteDoc 
@@ -29,30 +27,65 @@ const FALLATAH_UID = 'lNvo1cqasUZA4oct1q3BMgR0B4I3';
 const FALLATAH_OLD_NAME = 'إبراهيم أنس فالته';
 const FALLATAH_NEW_NAME = 'إبراهيم أنس فلاتة';
 
+const PHONE_MIGRATIONS = {
+  '9lV2DtkzTxguTjRsNOGZuhWXxsN2': '+966 50 325 5030', // أمجد محمد باعباد
+  'BxdmnHxCmTb93SrShyiUfKIL3ji2': '+966 54 845 8523'  // عمر عبد العزيز علي (المطري)
+};
+
 let studentUnsubscribe = null;
+let currentUserUnsubscribe = null;
 let fallatahNameHealed = false;
+const healedPhoneUids = new Set();
+const manuallyUpdatedPhoneUids = new Set();
+
+function canHealUserInFirestore(targetUid) {
+  if (!auth.currentUser) return false;
+  const uid = auth.currentUser.uid;
+  const email = (auth.currentUser.email || '').toLowerCase();
+  return (
+    uid === targetUid ||
+    uid === 'O83e55HQuyajVh3Ji4FJltobyg63' ||
+    uid === 'tpNwAC13RsZs3RB7hfBRefwzedH2' ||
+    email === 'bbrys005@gmail.com'
+  );
+}
 
 function normalizeLegacyUserRecord(userObj) {
-  if (!userObj || userObj.id !== FALLATAH_UID) return userObj;
-  if (userObj.name === FALLATAH_OLD_NAME) {
-    if (!fallatahNameHealed && auth.currentUser) {
-      const uid = auth.currentUser.uid;
-      const email = (auth.currentUser.email || '').toLowerCase();
-      if (
-        uid === FALLATAH_UID ||
-        uid === 'O83e55HQuyajVh3Ji4FJltobyg63' ||
-        uid === 'tpNwAC13RsZs3RB7hfBRefwzedH2' ||
-        email === 'bbrys005@gmail.com'
-      ) {
-        fallatahNameHealed = true;
-        setDoc(doc(db, 'users', FALLATAH_UID), { name: FALLATAH_NEW_NAME }, { merge: true }).catch(() => {
-          fallatahNameHealed = false;
+  if (!userObj || !userObj.id) return userObj;
+  let updated = userObj;
+
+  if (updated.id === FALLATAH_UID && updated.name === FALLATAH_OLD_NAME) {
+    if (!fallatahNameHealed && canHealUserInFirestore(FALLATAH_UID)) {
+      fallatahNameHealed = true;
+      setDoc(doc(db, 'users', FALLATAH_UID), { name: FALLATAH_NEW_NAME }, { merge: true }).catch(() => {
+        fallatahNameHealed = false;
+      });
+    }
+    updated = { ...updated, name: FALLATAH_NEW_NAME };
+  }
+
+  const targetPhone = PHONE_MIGRATIONS[updated.id];
+  if (targetPhone && !manuallyUpdatedPhoneUids.has(updated.id)) {
+    const currentDigits = String(updated.phone || '').replace(/\D+/g, '');
+    const targetDigits = targetPhone.replace(/\D+/g, '');
+    if (currentDigits !== targetDigits || updated.phone !== targetPhone) {
+      if (!healedPhoneUids.has(updated.id) && canHealUserInFirestore(updated.id)) {
+        healedPhoneUids.add(updated.id);
+        setDoc(doc(db, 'users', updated.id), { phone: targetPhone }, { merge: true }).catch(() => {
+          healedPhoneUids.delete(updated.id);
         });
       }
+      updated = { ...updated, phone: targetPhone };
     }
-    return { ...userObj, name: FALLATAH_NEW_NAME };
   }
-  return userObj;
+
+  if (updated.category !== undefined) {
+    const copy = { ...updated };
+    delete copy.category;
+    updated = copy;
+  }
+
+  return updated;
 }
 
 export const UserService = {
@@ -64,71 +97,11 @@ export const UserService = {
   },
 
   /**
-   * Get all users with Firestore integration and cache fallback
-   */
-  async getAllUsers() {
-    const localUsers = Storage.getUsers();
-    const mergedMap = new Map();
-    INITIAL_DATA.users.forEach(u => mergedMap.set(u.id, u));
-    localUsers.forEach(u => mergedMap.set(u.id, { ...mergedMap.get(u.id), ...u }));
-
-    if (auth.currentUser) {
-      try {
-        const snapshot = await getDocs(collection(db, 'users'));
-        if (!snapshot.empty) {
-          snapshot.forEach(docSnap => {
-            if (docSnap.id === OLD_BAWAZEER_UID || DELETED_STUDENT_UIDS.includes(docSnap.id)) return; // Discard deleted/deprecated UIDs
-            const remoteUser = normalizeLegacyUserRecord({ id: docSnap.id, ...docSnap.data() });
-            const existing = mergedMap.get(remoteUser.id) || {};
-            mergedMap.set(remoteUser.id, {
-              ...existing,
-              ...remoteUser,
-              phone: remoteUser.phone || existing.phone || ''
-            });
-          });
-        }
-      } catch (err) {
-        console.warn('Firestore users fetch warning:', err);
-      }
-    }
-
-    // Guarantee old and deleted UIDs are completely purged
-    mergedMap.delete(OLD_BAWAZEER_UID);
-    DELETED_STUDENT_UIDS.forEach(delId => mergedMap.delete(delId));
-    for (const [id, u] of mergedMap.entries()) {
-      if (isDeletedStudent(u)) mergedMap.delete(id);
-    }
-
-    // Guarantee Abdulrahman Bawazir has strictly ONE record: NEW_BAWAZEER_UID
-    let bawazirKept = false;
-    for (const [id, u] of mergedMap.entries()) {
-      const norm = (u.name || '').replace(/\s+/g, '');
-      if (norm === 'عبدالرحمنباوزير' || (u.name && u.name.includes('باوزير'))) {
-        if (id === NEW_BAWAZEER_UID && !bawazirKept) {
-          bawazirKept = true;
-        } else {
-          mergedMap.delete(id);
-        }
-      }
-    }
-
-    const merged = Array.from(mergedMap.values());
-    Storage.saveUsers(merged);
-
-    // Trigger cleanup, phone sync, and migration in Firestore in background if authenticated
-    this.purgeDeletedStudentsFromFirestore().catch(() => {});
-    this.syncStudentUidMigration().catch(() => {});
-    this.syncAllStudentPhonesToFirestore().catch(() => {});
-
-    const isOfficer = auth.currentUser?.uid === 'TnCoR9ZTSibHTvIt15VPeQHfGFy1';
-    return isOfficer ? merged.filter(u => u.role === 'student') : merged;
-  },
-
-  /**
    * Get all students (role === 'student')
    * Synchronized directly with Firestore, always preserving all registered students
    */
-  async getStudents(mahadId = null) {
+  // remoteTimeoutMs: UI callers use a short race for speed; notification senders wait for the full Firestore list
+  async getStudents(mahadId = null, { remoteTimeoutMs = 600 } = {}) {
     const localUsers = Storage.getUsers();
     const studentsMap = new Map();
 
@@ -154,14 +127,18 @@ export const UserService = {
     if (!auth.currentUser && typeof auth.authStateReady === 'function') {
       try { await Promise.race([auth.authStateReady(), new Promise(r => setTimeout(r, 250))]); } catch (_) {}
     }
+    const remoteStudentIds = new Set();
+    let remoteSnapshotCompleted = false;
     if (auth.currentUser) {
       try {
         const q = query(collection(db, 'users'), where('role', '==', 'student'));
         const fetchRemote = async () => {
           const snapshot = await getDocs(q);
+          remoteSnapshotCompleted = true;
           if (!snapshot.empty) {
             snapshot.forEach(docSnap => {
               if (docSnap.id === OLD_BAWAZEER_UID || isDeletedStudent(docSnap.id)) return;
+              remoteStudentIds.add(docSnap.id);
               const remoteStudent = normalizeLegacyUserRecord({ id: docSnap.id, ...docSnap.data() });
               if (isDeletedStudent(remoteStudent)) return;
               const existing = studentsMap.get(remoteStudent.id) || {};
@@ -173,7 +150,7 @@ export const UserService = {
             });
           }
         };
-        const timeout = new Promise((resolve) => setTimeout(resolve, 400));
+        const timeout = new Promise((resolve) => setTimeout(resolve, remoteTimeoutMs));
         await Promise.race([fetchRemote(), timeout]);
       } catch (err) {
         console.warn('Firestore students fetch warning:', err);
@@ -199,7 +176,14 @@ export const UserService = {
       return st;
     });
 
-    // Deduplicate students by name and ensure Abdulrahman Bawazir has strictly ONE record (NEW_BAWAZEER_UID)
+    // Deduplicate students by name, preferring authoritative Firestore records (`remoteStudentIds`)
+    // and ensuring Abdulrahman Bawazir has strictly ONE record (NEW_BAWAZEER_UID)
+    students.sort((a, b) => {
+      const aRemote = remoteStudentIds.has(a?.id) ? 0 : 1;
+      const bRemote = remoteStudentIds.has(b?.id) ? 0 : 1;
+      return aRemote - bRemote;
+    });
+
     const seenNames = new Set();
     const cleanStudents = [];
     for (const st of students) {
@@ -232,6 +216,30 @@ export const UserService = {
        (auth.currentUser.email && auth.currentUser.email.toLowerCase() === 'bbrys005@gmail.com'))
     ) {
       this.purgeDeletedStudentsFromFirestore().catch(() => {});
+
+      // Ensure all active students exist in Firestore `users/{uid}` so Cloudflare Worker `verifyTargetUsers` never drops anyone
+      if (remoteSnapshotCompleted) {
+        const missingStudents = students.filter(st => st && st.id && !remoteStudentIds.has(st.id));
+        if (missingStudents.length > 0) {
+          (async () => {
+            for (const st of missingStudents) {
+              try {
+                const cleanDoc = {
+                  id: String(st.id),
+                  name: String(st.name || '').slice(0, 120),
+                  email: String(st.email || `${st.id}@taaheeltaskforce.com`).slice(0, 120),
+                  role: 'student',
+                  mahadId: String(st.mahadId || '').slice(0, 80),
+                  mahadName: String(st.mahadName || '').slice(0, 120),
+                  phone: String(st.phone || '').slice(0, 40),
+                  createdAt: String(st.createdAt || '2026-09-01T08:00:00Z').slice(0, 64)
+                };
+                await setDoc(doc(db, 'users', st.id), cleanDoc, { merge: true });
+              } catch (_) {}
+            }
+          })().catch(() => {});
+        }
+      }
     }
 
     if (mahadId && mahadId !== 'all') {
@@ -270,51 +278,6 @@ export const UserService = {
     // Trigger update event
     window.dispatchEvent(new CustomEvent('students-updated', { detail: student }));
     return student;
-  },
-
-  /**
-   * Update student phone number and sync to Firestore & Storage
-   */
-  async updateStudentPhone(studentId, phone) {
-    const cleanPhone = (phone || '').trim();
-    const users = Storage.getUsers();
-    const user = users.find(u => u.id === studentId);
-    if (user) {
-      user.phone = cleanPhone;
-      Storage.saveUsers(users);
-    }
-    if (auth.currentUser) {
-      try {
-        await setDoc(doc(db, 'users', studentId), { phone: cleanPhone }, { merge: true });
-      } catch (err) {
-        console.warn('Firestore update phone warning:', err);
-      }
-    }
-    window.dispatchEvent(new CustomEvent('students-updated', { detail: { id: studentId, phone: cleanPhone } }));
-    return cleanPhone;
-  },
-
-  /**
-   * Save all registered student phone numbers to Cloud Firestore server
-   */
-  async syncAllStudentPhonesToFirestore() {
-    if (!auth.currentUser) return;
-    try {
-      const batch = writeBatch(db);
-      let count = 0;
-      INITIAL_DATA.users.forEach(u => {
-        if (u.role === 'student' && u.phone && !isDeletedStudent(u)) {
-          const userRef = doc(db, 'users', u.id);
-          batch.set(userRef, { phone: u.phone }, { merge: true });
-          count++;
-        }
-      });
-      if (count > 0) {
-        await batch.commit();
-      }
-    } catch (err) {
-      console.warn('Firestore student phones batch sync warning:', err);
-    }
   },
 
   /**
@@ -375,7 +338,7 @@ export const UserService = {
 
             const merged = Array.from(userMap.values());
             const studentList = merged.filter(u => u.role === 'student');
-            const newHash = JSON.stringify(studentList.map(s => `${s.id}:${s.name}:${s.mahadId}`));
+            const newHash = JSON.stringify(studentList.map(s => `${s.id}:${s.name}:${s.mahadId}:${s.phone || ''}:${(s.enrolledAssignmentIds || []).join(',')}`));
 
             if (newHash !== lastStudentsHash) {
               lastStudentsHash = newHash;
@@ -403,7 +366,7 @@ export const UserService = {
     const handleLocalUpdate = () => {
       const allUsers = Storage.getUsers();
       const studentList = allUsers.filter(u => u.role === 'student');
-      const newHash = JSON.stringify(studentList.map(s => `${s.id}:${s.name}:${s.mahadId}`));
+      const newHash = JSON.stringify(studentList.map(s => `${s.id}:${s.name}:${s.mahadId}:${s.phone || ''}:${(s.enrolledAssignmentIds || []).join(',')}`));
       if (newHash !== lastStudentsHash) {
         lastStudentsHash = newHash;
         if (callback) callback(studentList);
@@ -415,6 +378,134 @@ export const UserService = {
       if (studentUnsubscribe) studentUnsubscribe();
       window.removeEventListener('students-updated', handleLocalUpdate);
     };
+  },
+
+  /**
+   * Real-time subscription to the currently signed-in user's Firestore doc
+   * (keeps student enrollment & profile synced if updated by supervisor)
+   */
+  subscribeToCurrentUser(userId, callback) {
+    if (currentUserUnsubscribe) {
+      currentUserUnsubscribe();
+      currentUserUnsubscribe = null;
+    }
+    if (!userId) return () => {};
+
+    let lastHash = '';
+    const attach = () => {
+      if (!auth.currentUser) return;
+      try {
+        currentUserUnsubscribe = onSnapshot(doc(db, 'users', userId), (docSnap) => {
+          if (!docSnap.exists()) return;
+          const remoteUser = normalizeLegacyUserRecord({ id: docSnap.id, ...docSnap.data() });
+          const nextHash = JSON.stringify({
+            name: remoteUser.name || '',
+            phone: remoteUser.phone || '',
+            mahadId: remoteUser.mahadId || '',
+            enrolled: Array.isArray(remoteUser.enrolledAssignmentIds) ? remoteUser.enrolledAssignmentIds : [],
+            enrolledAt: remoteUser.enrolledAt || ''
+          });
+          if (nextHash !== lastHash) {
+            lastHash = nextHash;
+            Storage.addStudent(remoteUser);
+            try {
+              if (Array.isArray(remoteUser.enrolledAssignmentIds)) {
+                localStorage.setItem('taheel_student_enroll_' + userId, JSON.stringify(remoteUser.enrolledAssignmentIds));
+              }
+            } catch (_) {}
+            if (window.App && window.App.currentUser && window.App.currentUser.id === userId) {
+              window.App.currentUser = { ...window.App.currentUser, ...remoteUser };
+            }
+            if (callback) callback(remoteUser);
+          }
+        }, () => {});
+      } catch (_) {}
+    };
+
+    if (auth.currentUser) {
+      attach();
+    } else if (typeof auth.authStateReady === 'function') {
+      auth.authStateReady().then(() => {
+        if (auth.currentUser && !currentUserUnsubscribe) attach();
+      }).catch(() => {});
+    }
+
+    return () => {
+      if (currentUserUnsubscribe) {
+        currentUserUnsubscribe();
+        currentUserUnsubscribe = null;
+      }
+    };
+  },
+
+  /**
+   * Save student's confirmed assignment registration (enrolledAssignmentIds) to Firestore & local cache
+   */
+  async enrollStudentAssignments(studentId, assignmentIds) {
+    if (!studentId) throw new Error('معرّف الطالب غير صالح.');
+    const cleanIds = Array.from(new Set(
+      (Array.isArray(assignmentIds) ? assignmentIds : [])
+        .map(id => String(id || '').trim())
+        .filter(Boolean)
+    )).slice(0, 50);
+
+    if (cleanIds.length === 0) {
+      throw new Error('يرجى اختيار تكليف واحد من كل نوع قبل التأكيد.');
+    }
+
+    const nowIso = new Date().toISOString();
+    const patch = {
+      enrolledAssignmentIds: cleanIds,
+      enrolledAt: nowIso,
+      updatedAt: nowIso
+    };
+
+    // Persist locally first for instant UI
+    Storage.updateUser(studentId, patch);
+    try {
+      localStorage.setItem('taheel_student_enroll_' + studentId, JSON.stringify(cleanIds));
+    } catch (_) {}
+
+    if (window.App && window.App.currentUser && window.App.currentUser.id === studentId) {
+      window.App.currentUser = { ...window.App.currentUser, ...patch };
+    }
+
+    // Persist to Cloud Firestore (also clean any legacy category field if present)
+    if (auth.currentUser) {
+      await setDoc(doc(db, 'users', studentId), { ...patch, category: deleteField() }, { merge: true });
+    }
+
+    window.dispatchEvent(new CustomEvent('students-updated', { detail: { id: studentId, ...patch } }));
+    return patch;
+  },
+
+  /**
+   * Reset a student's assignment registration (Supervisor action to allow re-selection)
+   */
+  async resetStudentEnrollment(studentId) {
+    if (!studentId) throw new Error('معرّف الطالب غير صالح.');
+    const nowIso = new Date().toISOString();
+    const patch = {
+      enrolledAssignmentIds: [],
+      enrolledAt: '',
+      updatedAt: nowIso
+    };
+
+    Storage.updateUser(studentId, patch);
+    try {
+      localStorage.removeItem('taheel_student_enroll_' + studentId);
+    } catch (_) {}
+
+    if (window.App && window.App.currentUser && window.App.currentUser.id === studentId) {
+      window.App.currentUser = { ...window.App.currentUser, ...patch };
+    }
+
+    if (auth.currentUser) {
+      await setDoc(doc(db, 'users', studentId), { ...patch, category: deleteField() }, { merge: true });
+    }
+
+    window.dispatchEvent(new CustomEvent('students-updated', { detail: { id: studentId, ...patch } }));
+    return patch;
   },
 
   /**
@@ -490,7 +581,7 @@ export const UserService = {
     try {
       const docSnap = await getDoc(doc(db, 'users', cleanId));
       if (docSnap.exists()) {
-        const remoteUser = { id: docSnap.id, ...docSnap.data() };
+        const remoteUser = normalizeLegacyUserRecord({ id: docSnap.id, ...docSnap.data() });
         Storage.addStudent(remoteUser);
         return remoteUser;
       }
@@ -620,17 +711,36 @@ export const UserService = {
   async purgeAvatarFromFirestore() {
     try {
       const snap = await getDocs(collection(db, 'users'));
-      if (snap.empty) return;
-      const batch = writeBatch(db);
-      let count = 0;
-      snap.forEach(d => {
-        if (d.data().avatar !== undefined) {
-          batch.update(doc(db, 'users', d.id), { avatar: deleteField() });
-          count++;
+      if (!snap.empty) {
+        const batch = writeBatch(db);
+        let count = 0;
+        snap.forEach(d => {
+          const data = d.data();
+          const updates = {};
+          if (data.avatar !== undefined) updates.avatar = deleteField();
+          if (data.category !== undefined) updates.category = deleteField();
+          if (Object.keys(updates).length > 0) {
+            batch.update(doc(db, 'users', d.id), updates);
+            count++;
+          }
+        });
+        if (count > 0) {
+          await batch.commit();
         }
-      });
-      if (count > 0) {
-        await batch.commit();
+      }
+      const asgSnap = await getDocs(collection(db, 'assignments'));
+      if (!asgSnap.empty) {
+        const asgBatch = writeBatch(db);
+        let asgCount = 0;
+        asgSnap.forEach(d => {
+          if (d.data().targetCategories !== undefined) {
+            asgBatch.update(doc(db, 'assignments', d.id), { targetCategories: deleteField() });
+            asgCount++;
+          }
+        });
+        if (asgCount > 0) {
+          await asgBatch.commit();
+        }
       }
     } catch (_) {
       // Handled silently
@@ -658,7 +768,7 @@ export const UserService = {
 
       // 4. Save to Cloud Firestore
       const userRef = doc(db, 'users', studentId);
-      await setDoc(userRef, { hasAcknowledgedWelcomeNotice: true }, { merge: true });
+      await setDoc(userRef, { hasAcknowledgedWelcomeNotice: true, category: deleteField() }, { merge: true });
     } catch (e) {
       console.warn('Welcome notice ack sync notice:', e);
     }
@@ -722,34 +832,6 @@ export const UserService = {
       }
     } catch (e) {
       console.warn('Purge deleted students notice:', e);
-    }
-  },
-
-  /**
-   * Migrate and sync Abdulrahman Bawazeer new UID into Firestore and purge old UID
-   */
-  async syncStudentUidMigration() {
-    if (!auth.currentUser) return;
-    try {
-      const student = INITIAL_DATA.users.find(u => u.id === NEW_BAWAZEER_UID);
-      if (!student) return;
-
-      const isSupervisor = auth.currentUser.uid === 'O83e55HQuyajVh3Ji4FJltobyg63';
-      const isSelf = auth.currentUser.uid === NEW_BAWAZEER_UID;
-
-      // 1. Ensure new student doc is registered in Firestore
-      if (isSupervisor || isSelf) {
-        await setDoc(doc(db, 'users', NEW_BAWAZEER_UID), student, { merge: true });
-      }
-
-      // 2. If supervisor, delete the obsolete doc from Firestore
-      if (isSupervisor) {
-        try {
-          await deleteDoc(doc(db, 'users', OLD_BAWAZEER_UID));
-        } catch (_) {}
-      }
-    } catch (e) {
-      console.warn('Migration sync notice:', e);
     }
   },
 

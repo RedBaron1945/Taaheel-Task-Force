@@ -17,7 +17,8 @@ import {
   db,
   doc,
   getDoc,
-  setDoc
+  setDoc,
+  deleteField
 } from './firebase.js';
 
 let authStateListeners = [];
@@ -106,16 +107,35 @@ export const Auth = {
               };
             }
             if (user) {
+              const remoteFixPatch = {};
               if (user.id === 'lNvo1cqasUZA4oct1q3BMgR0B4I3' && user.name === 'إبراهيم أنس فالته') {
                 user.name = 'إبراهيم أنس فلاتة';
+                remoteFixPatch.name = user.name;
                 needsRemoteNameFix = true;
+              }
+              if (user.id === '9lV2DtkzTxguTjRsNOGZuhWXxsN2' && user.phone !== '+966 50 325 5030') {
+                user.phone = '+966 50 325 5030';
+                remoteFixPatch.phone = user.phone;
+                needsRemoteNameFix = true;
+              }
+              if (user.id === 'BxdmnHxCmTb93SrShyiUfKIL3ji2' && user.phone !== '+966 54 845 8523') {
+                user.phone = '+966 54 845 8523';
+                remoteFixPatch.phone = user.phone;
+                needsRemoteNameFix = true;
+              }
+              if (user.category !== undefined) {
+                delete user.category;
+                if (existedInFirestore) {
+                  remoteFixPatch.category = deleteField();
+                  needsRemoteNameFix = true;
+                }
               }
               user.email = fbUser.email || user.email;
               Storage.addStudent(user);
               if (user.role !== 'mahad_supervisor' && (!existedInFirestore || needsRemoteNameFix)) {
                 try {
                   if (existedInFirestore && needsRemoteNameFix) {
-                    await setDoc(doc(db, 'users', fbUser.uid), { name: user.name }, { merge: true });
+                    await setDoc(doc(db, 'users', fbUser.uid), remoteFixPatch, { merge: true });
                   } else {
                     await setDoc(doc(db, 'users', fbUser.uid), user, { merge: true });
                   }
@@ -155,27 +175,6 @@ export const Auth = {
         console.error('Error in auth state listener:', err);
       }
     }
-  },
-
-  /**
-   * Get the currently logged-in user
-   */
-  async getCurrentUser() {
-    if (auth.currentUser) {
-      if (DELETED_STUDENT_UIDS.includes(auth.currentUser.uid)) {
-        try { await fbSignOut(auth); } catch (_) {}
-        Storage.setCurrentUserId(null);
-        return null;
-      }
-      let user = await UserService.getUserById(auth.currentUser.uid);
-      if (user) return user;
-    }
-    const currentId = Storage.getCurrentUserId();
-    if (!currentId || DELETED_STUDENT_UIDS.includes(currentId)) {
-      if (currentId) Storage.setCurrentUserId(null);
-      return null;
-    }
-    return UserService.getUserById(currentId);
   },
 
   /**
@@ -253,6 +252,16 @@ export const Auth = {
             if (user.id === 'lNvo1cqasUZA4oct1q3BMgR0B4I3' && user.name === 'إبراهيم أنس فالته') {
               user.name = 'إبراهيم أنس فلاتة';
             }
+            if (user.id === '9lV2DtkzTxguTjRsNOGZuhWXxsN2' && user.phone !== '+966 50 325 5030') {
+              user.phone = '+966 50 325 5030';
+            }
+            if (user.id === 'BxdmnHxCmTb93SrShyiUfKIL3ji2' && user.phone !== '+966 54 845 8523') {
+              user.phone = '+966 54 845 8523';
+            }
+            const hadLegacyCategory = user.category !== undefined;
+            if (hadLegacyCategory) {
+              delete user.category;
+            }
             user.email = cred.user.email || user.email;
             Storage.addStudent(user);
             Storage.setCurrentUserId(user.id);
@@ -260,7 +269,8 @@ export const Auth = {
             // Self-heal document directly in Cloud Firestore (skip for read-only mahad_supervisor role)
             if (user.role !== 'mahad_supervisor') {
               try {
-                await setDoc(doc(db, 'users', cred.user.uid), user, { merge: true });
+                const syncPayload = hadLegacyCategory ? { ...user, category: deleteField() } : user;
+                await setDoc(doc(db, 'users', cred.user.uid), syncPayload, { merge: true });
               } catch (fsErr) {
                 console.warn('Auto-sync user doc to Firestore notice:', fsErr);
               }

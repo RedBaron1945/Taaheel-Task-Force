@@ -89,8 +89,16 @@
   <body class="bg-stone-50 text-slate-900 antialiased selection:bg-amber-200 selection:text-blue-950">
     <!-- App Root Container -->
     <div id="app-root">
-      <div class="min-h-screen flex items-center justify-center p-6 text-slate-400 text-sm">
-        جارٍ تهيئة منصة مرحلة التأهيل...
+      <div class="min-h-screen flex flex-col items-center justify-center p-6 text-center gap-2.5">
+        <div class="text-slate-500 text-sm sm:text-base font-bold">
+          جارٍ تهيئة منصة مرحلة التأهيل...
+        </div>
+        <p class="max-w-xs text-xs text-stone-500 leading-relaxed">
+          ملاحظة: في حال استغرق الانتظار وقتاً طويلاً، قم بإعادة تحميل الصفحة.
+        </p>
+        <button type="button" onclick="window.location.reload()" class="mt-1 px-4 py-2 rounded-xl border border-stone-200 bg-white hover:bg-stone-100 text-xs font-bold text-blue-900 shadow-2xs transition-colors cursor-pointer">
+          إعادة تحميل الصفحة
+        </button>
       </div>
     </div>
 

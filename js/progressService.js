@@ -102,96 +102,6 @@ export const ProgressService = {
   },
 
   /**
-   * Get completed subtask IDs for a student on a specific assignment
-   */
-  async getStudentAssignmentCompleted(studentId, assignmentId) {
-    const all = Storage.getProgress() || {};
-    const studentData = all[studentId] || {};
-    if (studentData[assignmentId]) {
-      return studentData[assignmentId];
-    }
-    const freshStudent = await this.getStudentProgress(studentId);
-    return freshStudent[assignmentId] || [];
-  },
-
-  /**
-   * Toggle a subtask's completion status for a student.
-   * Throws an error if the assignment is expired.
-   */
-  async toggleSubtask(studentId, assignmentId, subtaskId) {
-    const assignment = await AssignmentService.getAssignmentById(assignmentId);
-    if (!assignment) throw new Error('التكليف غير موجود');
-
-    if (AssignmentService.isExpired(assignment)) {
-      throw new Error('عذراً، انتهى وقت تسليم هذا التكليف وأصبح للقراءة فقط.');
-    }
-
-    const all = Storage.getProgress() || {};
-    if (!all[studentId]) all[studentId] = {};
-    if (!all[studentId][assignmentId]) all[studentId][assignmentId] = [];
-
-    let list = [...all[studentId][assignmentId]];
-    const index = list.indexOf(subtaskId);
-
-    const subtasks = assignment.subtasks || [];
-    const targetIdx = subtasks.findIndex(s => s.id === subtaskId);
-
-    if (targetIdx > -1) {
-      if (index === -1) {
-        // Checking: ensure this step and all prior steps are completed
-        for (let i = 0; i <= targetIdx; i++) {
-          if (!list.includes(subtasks[i].id)) {
-            list.push(subtasks[i].id);
-          }
-        }
-      } else {
-        // Unchecking: remove this step and all subsequent steps smoothly
-        const toRemove = new Set();
-        for (let i = targetIdx; i < subtasks.length; i++) {
-          toRemove.add(subtasks[i].id);
-        }
-        list = list.filter(id => !toRemove.has(id));
-      }
-    } else {
-      if (index > -1) {
-        list.splice(index, 1);
-      } else {
-        list.push(subtaskId);
-      }
-    }
-
-    all[studentId][assignmentId] = list;
-    Storage.saveProgress(all);
-    window.dispatchEvent(new CustomEvent('progress-updated', { detail: { studentId, assignmentId, list } }));
-
-    // Record last activity for student
-    try {
-      const subtaskObj = subtasks.find(s => s.id === subtaskId);
-      const isDone = list.includes(subtaskId);
-      const actionText = isDone ? 'إنجاز مهمة' : 'تراجع عن مهمة';
-      UserService.recordUserActivity(studentId, {
-        type: 'assignment',
-        text: `${actionText}: ${subtaskObj?.title || 'مهمة مقررة'} (${assignment.title})`,
-        timestamp: new Date().toISOString()
-      });
-    } catch (_) {}
-
-    // Queue write to Firestore in background
-    const progressDocId = `${studentId}_${assignmentId}`;
-    setDoc(doc(db, 'progress', progressDocId), {
-      id: progressDocId,
-      studentId,
-      assignmentId,
-      completedSubtaskIds: list,
-      updatedAt: new Date().toISOString()
-    }).catch(err => {
-      console.warn('Firestore progress write background notice:', err);
-    });
-
-    return list;
-  },
-
-  /**
    * Save explicit list of completed subtasks for an assignment
    */
   async saveAssignmentSubtasks(studentId, assignmentId, completedIds) {
@@ -315,10 +225,16 @@ export const ProgressService = {
   },
 
   /**
-   * Calculate summary statistics for a student
+   * Calculate summary statistics for a student based strictly on their confirmed enrolled assignments
+   * with 100 points distributed evenly across their chosen assignments.
    */
-  async calculateStudentStats(studentId, assignments = null) {
-    const allAssignments = assignments || (await AssignmentService.getAllAssignments());
+  async calculateStudentStats(studentId, assignments = null, studentObj = undefined) {
+    const rawAssignments = assignments || (await AssignmentService.getAllAssignments());
+    let resolvedStudent = (studentObj && typeof studentObj === 'object') ? studentObj : null;
+    if (!resolvedStudent) {
+      resolvedStudent = await UserService.getUserById(studentId);
+    }
+    const allAssignments = AssignmentService.getStudentEffectiveAssignments(rawAssignments, resolvedStudent);
     const studentProgress = await this.getStudentProgress(studentId);
 
     let totalEarnedPoints = 0;
@@ -334,7 +250,6 @@ export const ProgressService = {
 
     for (const asg of allAssignments) {
       const isExpired = AssignmentService.isExpired(asg);
-      const subtasks = asg.subtasks || [];
       const completedSubtaskIds = studentProgress[asg.id] || [];
 
       const stats = this.getAssignmentStats(asg, completedSubtaskIds);
@@ -374,7 +289,7 @@ export const ProgressService = {
 
     return {
       totalEarnedPoints,
-      totalMaxPoints: totalMaxPoints > 0 ? totalMaxPoints : 100,
+      totalMaxPoints: totalMaxPoints > 0 ? totalMaxPoints : (allAssignments.length === 0 ? 0 : 100),
       overallPercentage,
       totalSubtasksAcrossAll,
       totalCompletedSubtasksAcrossAll,
@@ -389,7 +304,7 @@ export const ProgressService = {
   /**
    * Alias for getStudentOverallStats
    */
-  async getStudentOverallStats(studentId, assignments = null) {
-    return this.calculateStudentStats(studentId, assignments);
+  async getStudentOverallStats(studentId, assignments = null, studentObj = undefined) {
+    return this.calculateStudentStats(studentId, assignments, studentObj);
   }
 };

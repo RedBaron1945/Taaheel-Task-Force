@@ -3,7 +3,7 @@
  * Provides instant 0ms offline caching + Android & iOS PWA Push Notifications.
  */
 
-const CACHE_NAME = 'taheel-cache-v9';
+const CACHE_NAME = 'taheel-cache-v12';
 const STATIC_ASSETS = [
   '/',
   '/index.html',
@@ -131,21 +131,6 @@ self.addEventListener('fetch', (event) => {
 // Web Push & FCM Background Notifications (Android & iOS 16.4+ PWA)
 // Unified inside /sw.js to preserve offline caching and avoid dual-SW conflicts
 // ============================================================
-const recentPushKeys = new Map();
-
-function shouldSkipDuplicatePush(dedupeKey) {
-  if (!dedupeKey) return false;
-  const now = Date.now();
-  for (const [k, ts] of recentPushKeys.entries()) {
-    if (now - ts > 60000) recentPushKeys.delete(k);
-  }
-  if (recentPushKeys.has(dedupeKey)) {
-    return true;
-  }
-  recentPushKeys.set(dedupeKey, now);
-  return false;
-}
-
 self.addEventListener('push', (event) => {
   let raw = {};
   let fallbackText = '';
@@ -160,15 +145,20 @@ self.addEventListener('push', (event) => {
     }
   }
 
-  // Strictly prioritize FCM Data-only payload (with legacy Web Push payload fallback)
+  // Extract from FCM data payload, FCM notification payload, or Legacy Web Push payload
   const fcmData = (raw && typeof raw.data === 'object' && raw.data) ? raw.data : {};
-  const title = fcmData.title || raw.title || 'مرحلة التأهيل';
+  const fcmNotif = (raw && typeof raw.notification === 'object' && raw.notification)
+    ? raw.notification
+    : ((raw && raw.webpush && typeof raw.webpush.notification === 'object' && raw.webpush.notification) ? raw.webpush.notification : {});
+
+  const title = fcmData.title || fcmNotif.title || raw.title || 'مرحلة التأهيل';
   const body =
     fcmData.body ||
+    fcmNotif.body ||
     raw.body ||
     fallbackText ||
     'لديك تنبيه جديد في منصة مرحلة التأهيل';
-  const rawTargetUrl = fcmData.url || raw.url || '/';
+  const rawTargetUrl = fcmData.url || fcmNotif.click_action || raw.url || '/';
   let targetUrl = '/';
   try {
     const parsed = new URL(rawTargetUrl, self.location.origin);
@@ -177,54 +167,72 @@ self.addEventListener('push', (event) => {
     targetUrl = '/';
   }
 
-  const notificationId = fcmData.id || raw.id || null;
+  const notificationId = fcmData.id || raw.id || raw.messageId || null;
   const tag =
     fcmData.tag ||
     raw.tag ||
-    (notificationId ? `taheel-${notificationId}` : 'taheel-push');
-
-  const dedupeKey = notificationId || (tag !== 'taheel-push' ? `${tag}:${title}:${body}` : null);
-  if (shouldSkipDuplicatePush(dedupeKey)) {
-    return;
-  }
+    (notificationId ? `taheel-${notificationId}` : `taheel-push-${Date.now()}`);
 
   event.waitUntil((async () => {
-    const windowClients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-    const visibleClients = windowClients.filter(c => c.visibilityState === 'visible' || c.focused);
-
-    // If app is open in foreground, delegate to unified OS_SHOWN_IDS deduper to avoid double notifications
-    if (visibleClients.length > 0) {
-      for (const client of visibleClients) {
-        client.postMessage({
-          type: 'FCM_PUSH_PAYLOAD',
-          payload: { id: notificationId, title, body, url: targetUrl, tag }
-        });
-      }
-      return;
-    }
-
-    // Prevent stacking duplicate OS notifications for the same tag
+    // Check if an identical tag is already visible so we only vibrate on first display
+    let alreadyVisibleInTray = false;
     if (notificationId && typeof self.registration.getNotifications === 'function') {
       try {
         const existing = await self.registration.getNotifications({ tag });
-        if (existing && existing.length > 0) return;
+        if (existing && existing.length > 0) alreadyVisibleInTray = true;
       } catch (_) {}
     }
 
-    await self.registration.showNotification(title, {
-      body,
-      icon: '/pwa-192x192.png',
-      badge: '/favicon-32x32.png',
-      dir: 'rtl',
-      lang: 'ar',
-      tag,
-      renotify: !notificationId && Boolean(fcmData.renotify === 'true' || fcmData.renotify === true),
-      vibrate: [160, 80, 160],
-      data: {
-        url: targetUrl,
-        notificationId
+    // CRITICAL: ALWAYS call showNotification on every push event.
+    // Returning from a push event without calling showNotification violates the browser's
+    // userVisibleOnly:true requirement and causes iOS Safari & Android Chrome to throttle
+    // or block background push notifications when the site/app is closed.
+    // Passing the same `tag` natively updates the existing notification in-place without duplicates.
+    try {
+      await self.registration.showNotification(title, {
+        body,
+        icon: '/pwa-192x192.png',
+        badge: '/favicon-32x32.png',
+        dir: 'rtl',
+        lang: 'ar',
+        tag,
+        renotify: !alreadyVisibleInTray,
+        silent: alreadyVisibleInTray,
+        vibrate: alreadyVisibleInTray ? undefined : [160, 80, 160],
+        data: {
+          url: targetUrl,
+          notificationId
+        }
+      });
+    } catch (_) {
+      await self.registration.showNotification(title, {
+        body,
+        icon: '/pwa-192x192.png',
+        tag,
+        data: {
+          url: targetUrl,
+          notificationId
+        }
+      });
+    }
+
+    // Inform any open clients so they update the ⋮ badge & inbox and mark OS-shown (no duplicate popup)
+    try {
+      const windowClients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+      for (const client of windowClients) {
+        client.postMessage({
+          type: 'FCM_PUSH_DISPLAYED',
+          payload: {
+            id: notificationId,
+            title,
+            body,
+            url: targetUrl,
+            tag,
+            type: fcmData.type || raw.type || 'custom'
+          }
+        });
       }
-    });
+    } catch (_) {}
   })());
 });
 
