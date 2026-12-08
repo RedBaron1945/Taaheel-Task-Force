@@ -274,16 +274,6 @@ export const INITIAL_DATA = {
       mahadName: 'تأسيس الرغامة',
       createdAt: '2026-09-01T08:00:00Z'
     },
-    {
-      id: 'udizbwik0xSCjX34BeqYJSXHGyc2',
-      name: 'فارس سكندر علي',
-      email: 'udizbwik0xSCjX34BeqYJSXHGyc2@taaheeltaskforce.com',
-      phone: '+966 56 926 9521',
-      role: 'student',
-      mahadId: 'mahd_tasees_raghama',
-      mahadName: 'تأسيس الرغامة',
-      createdAt: '2026-09-01T08:00:00Z'
-    },
 
     // --- تكوين الرغامة ---
     {
@@ -423,16 +413,6 @@ export const INITIAL_DATA = {
       name: 'محمد عبدالله سالم بن محفوظ',
       email: 'kbXFvAu8lqU7Dyx1RnFtpBktVmq1@taaheeltaskforce.com',
       phone: '+966 50 075 2779',
-      role: 'student',
-      mahadId: 'mahd_tasees_naseem',
-      mahadName: 'تأسيس النسيم',
-      createdAt: '2026-09-01T08:00:00Z'
-    },
-    {
-      id: 'S6RfYhnG2ATsQ27gVgkGPH4oWg83',
-      name: 'عبدالله الصبياني',
-      email: 'S6RfYhnG2ATsQ27gVgkGPH4oWg83@taaheeltaskforce.com',
-      phone: '+966 56 785 9767',
       role: 'student',
       mahadId: 'mahd_tasees_naseem',
       mahadName: 'تأسيس النسيم',

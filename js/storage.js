@@ -27,7 +27,9 @@ export const DELETED_STUDENT_UIDS = [
   'LysyjhmEqVN1Q10ZLpEkUzfWXDQ2', // مالك أنس الحاج
   'snpnOpFc9lXiYk8unz2I96RSn283', // حسين خضر
   'P7C4KPVTwtV16PBoflzvjhpBDks2', // محمد عبدالفتاح نوح
-  'wibSrTyllLhUGR5KFv5Ct9YFANN2'  // سعيد باعطية
+  'wibSrTyllLhUGR5KFv5Ct9YFANN2', // سعيد باعطية
+  'udizbwik0xSCjX34BeqYJSXHGyc2', // فارس سكندر علي
+  'S6RfYhnG2ATsQ27gVgkGPH4oWg83'  // عبدالله الصبياني
 ];
 
 export const isDeletedStudent = (u) => {

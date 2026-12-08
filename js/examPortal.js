@@ -514,7 +514,22 @@ export const ExamPortalView = {
       `;
     }).join('');
 
-    bodyEl.innerHTML = `<div class="space-y-4">${cardsHtml}</div>`;
+    bodyEl.innerHTML = `
+      <div class="space-y-4">
+        <div class="flex items-center justify-between gap-3">
+          <h2 class="text-sm sm:text-base font-black text-slate-900">الاختبارات (${exams.length})</h2>
+          <button type="button" id="btn-create-exam" class="min-h-[42px] px-4 py-2 rounded-xl bg-blue-900 hover:bg-blue-950 text-white font-bold text-xs sm:text-sm shadow-2xs transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-blue-900">
+            + إنشاء اختبار جديد
+          </button>
+        </div>
+        ${cardsHtml}
+      </div>
+    `;
+
+    bodyEl.querySelector('#btn-create-exam')?.addEventListener('click', () => {
+      this._openEditorWithDraft(null);
+      this.renderSupervisorPortal(rootContainer, currentUser);
+    });
 
     const closeAllCardMenus = () => {
       bodyEl.querySelectorAll('.exam-card-more-menu').forEach(m => m.classList.add('hidden'));
