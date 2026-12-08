@@ -603,10 +603,76 @@ export const ExamService = {
   },
 
   /**
-   * Build the overall student ranking across all exams
+   * Build sorted student rankings for one exam (examId) or across all exams ('ALL')
    */
-  buildRankings({ exams = [], submissions = [], students = [] }) {
+  buildRankings({ examId = 'ALL', exams = [], submissions = [], students = [] }) {
     const validStudents = (students || []).filter(s => s && s.role === 'student' && !isDeletedStudent(s));
+    const studentMap = new Map(validStudents.map(s => [s.id, s]));
+
+    if (examId && examId !== 'ALL') {
+      const targetExam = exams.find(e => e.id === examId);
+      const maxPts = roundScore(targetExam?.totalPoints || 0);
+      const examSubs = submissions.filter(s => s.examId === examId);
+      const subByStudent = new Map(examSubs.map(s => [s.studentId, s]));
+
+      const submittedRows = examSubs.map(sub => {
+        const stu = studentMap.get(sub.studentId) || {};
+        const max = roundScore(sub.maxScore || maxPts);
+        const total = roundScore(sub.totalScore || 0);
+        const pct = max > 0 ? Math.round((total / max) * 1000) / 10 : 0;
+        return {
+          studentId: sub.studentId,
+          studentName: stu.name || sub.studentName || 'طالب',
+          mahadId: stu.mahadId || sub.mahadId || '',
+          mahadName: stu.mahadName || sub.mahadName || '—',
+          submitted: true,
+          submission: sub,
+          autoScore: roundScore(sub.autoScore || 0),
+          manualScore: roundScore(sub.manualScore || 0),
+          totalScore: total,
+          maxScore: max,
+          percentage: pct,
+          gradingStatus: sub.gradingStatus || 'auto_graded',
+          durationSeconds: Number(sub.durationSeconds || 0),
+          submittedAt: sub.submittedAt || ''
+        };
+      });
+
+      submittedRows.sort((a, b) => {
+        if (b.totalScore !== a.totalScore) return b.totalScore - a.totalScore;
+        if (b.percentage !== a.percentage) return b.percentage - a.percentage;
+        if (a.durationSeconds !== b.durationSeconds) return a.durationSeconds - b.durationSeconds;
+        return String(a.submittedAt).localeCompare(String(b.submittedAt));
+      });
+
+      submittedRows.forEach((row, idx) => {
+        row.rank = idx + 1;
+      });
+
+      const notSubmittedRows = validStudents
+        .filter(s => !subByStudent.has(s.id))
+        .map(s => ({
+          studentId: s.id,
+          studentName: s.name || 'طالب',
+          mahadId: s.mahadId || '',
+          mahadName: s.mahadName || '—',
+          submitted: false,
+          submission: null,
+          autoScore: 0,
+          manualScore: 0,
+          totalScore: 0,
+          maxScore: maxPts,
+          percentage: 0,
+          gradingStatus: 'not_submitted',
+          durationSeconds: 0,
+          submittedAt: '',
+          rank: null
+        }))
+        .sort((a, b) => String(a.studentName).localeCompare(String(b.studentName), 'ar'));
+
+      return { submittedRows, notSubmittedRows };
+    }
+
 
     // Aggregate across ALL exams
     // Max = published exams + any exam that already has submissions (same set the rankings screen lists)

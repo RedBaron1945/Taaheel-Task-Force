@@ -42,6 +42,7 @@ const QUESTION_TYPE_LABELS = {
 export const ExamPortalView = {
   supTab: 'exams', // 'exams' | 'rankings'
   editingExam: null, // draft object when supervisor is creating/editing an exam
+  rankingExamId: 'ALL', // 'ALL' = overall ranking, or one exam id
   rankingMahadFilter: 'all',
   rankingStatusFilter: 'all', // 'all' | 'submitted' | 'pending_review' | 'not_submitted'
   rankingSearchQuery: '',
@@ -1865,10 +1866,17 @@ export const ExamPortalView = {
     const students = this._cachedStudents || [];
     const mahaden = this._cachedMahaden || [];
 
-    // Overall ranking across all exams: published exams + any exam that already has submissions
-    const rankedExams = this._getRankedExams(exams, submissions);
+    // Exams in the overall ranking: published exams + any exam that already has submissions
+    const allRankedExams = this._getRankedExams(exams, submissions);
+    if (this.rankingExamId !== 'ALL' && !allRankedExams.some(e => e.id === this.rankingExamId)) {
+      this.rankingExamId = 'ALL';
+    }
+    const selectedExam = this.rankingExamId === 'ALL' ? null : allRankedExams.find(e => e.id === this.rankingExamId);
+    // When one exam is selected, scores, details and the PDF cover that exam only
+    const rankedExams = selectedExam ? [selectedExam] : allRankedExams;
 
     const { submittedRows, notSubmittedRows } = ExamService.buildRankings({
+      examId: selectedExam ? selectedExam.id : 'ALL',
       exams,
       submissions,
       students
@@ -1910,6 +1918,7 @@ export const ExamPortalView = {
 
     const statusLabelMap = {
       graded: { text: 'تم التصحيح', cls: 'text-blue-800' },
+      auto_graded: { text: 'تم التصحيح', cls: 'text-blue-800' },
       pending_review: { text: 'يحتاج تصحيح مقالي', cls: 'text-amber-700 font-bold' },
       not_submitted: { text: 'لم يختبر بعد', cls: 'text-stone-400' }
     };
@@ -1934,6 +1943,14 @@ export const ExamPortalView = {
       <div class="space-y-4">
         <!-- Filters & Summary -->
         <section class="bg-white rounded-2xl border border-stone-200/90 p-4 sm:p-5 space-y-4 shadow-2xs">
+          <div>
+            <label for="ranking-exam-select" class="block text-[11px] font-bold text-stone-600 mb-1">الاختبار</label>
+            <select id="ranking-exam-select" class="w-full min-h-[42px] px-3 py-2 rounded-xl border border-stone-200 bg-stone-50 text-xs sm:text-sm font-bold text-slate-900 cursor-pointer">
+              <option value="ALL" ${!selectedExam ? 'selected' : ''}>الترتيب العام لجميع الاختبارات</option>
+              ${allRankedExams.map(ex => `<option value="${Utils.escapeHtml(ex.id)}" ${selectedExam?.id === ex.id ? 'selected' : ''}>${Utils.escapeHtml(ex.title)} (${ex.totalPoints} درجة)</option>`).join('')}
+            </select>
+          </div>
+
           <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
               <label for="ranking-mahad-select" class="block text-[11px] font-bold text-stone-600 mb-1">تصفية حسب المحضن</label>
@@ -1980,7 +1997,10 @@ export const ExamPortalView = {
 
           <div class="flex items-center justify-between gap-2 pt-1 flex-wrap">
             <div class="text-xs text-stone-600 leading-relaxed">
-              الترتيب العام لـ <strong class="text-slate-900 tabular-nums">${rankedExams.length}</strong> اختبارات · المجموع من <strong class="text-slate-900 tabular-nums">${overallMax}</strong> درجة · اضغط على الطالب لعرض التفاصيل
+              ${selectedExam
+                ? `نتائج «<strong class="text-slate-900 exam-text">${Utils.escapeHtml(selectedExam.title)}</strong>» فقط · من <strong class="text-slate-900 tabular-nums">${overallMax}</strong> درجة`
+                : `الترتيب العام لـ <strong class="text-slate-900 tabular-nums">${rankedExams.length}</strong> اختبارات · المجموع من <strong class="text-slate-900 tabular-nums">${overallMax}</strong> درجة`}
+              · اضغط على الطالب لعرض التفاصيل
             </div>
             <button type="button" id="btn-export-exam-pdf" class="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-blue-900 hover:bg-blue-950 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors">
               <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
@@ -2002,8 +2022,8 @@ export const ExamPortalView = {
                   <tr>
                     <th class="py-3 px-4 w-16">الترتيب</th>
                     <th class="py-3 px-4">الطالب والمحضن</th>
-                    <th class="py-3 px-3">درجات الاختبارات</th>
-                    <th class="py-3 px-3">المجموع</th>
+                    ${selectedExam ? '' : '<th class="py-3 px-3">درجات الاختبارات</th>'}
+                    <th class="py-3 px-3">${selectedExam ? 'الدرجة' : 'المجموع'}</th>
                     <th class="py-3 px-3">الحالة</th>
                   </tr>
                 </thead>
@@ -2017,7 +2037,7 @@ export const ExamPortalView = {
                           <div class="font-bold text-slate-900">${Utils.escapeHtml(row.studentName)}</div>
                           <div class="text-xs text-stone-500">${Utils.escapeHtml(row.mahadName || '—')}</div>
                         </td>
-                        <td class="py-3 px-3"><div class="flex flex-wrap gap-1">${examChipsHtml(row)}</div></td>
+                        ${selectedExam ? '' : `<td class="py-3 px-3"><div class="flex flex-wrap gap-1">${examChipsHtml(row)}</div></td>`}
                         <td class="py-3 px-3 tabular-nums">
                           ${row.submitted ? `
                             <div class="font-black text-blue-950">${row.totalScore} <span class="text-xs font-medium text-stone-500">/ ${row.maxScore}</span></div>
@@ -2054,7 +2074,7 @@ export const ExamPortalView = {
                       ` : '<span class="text-xs text-stone-400">لم يختبر</span>'}
                     </div>
                   </div>
-                  ${rankedExams.length > 0 ? `<div class="flex flex-wrap gap-1">${examChipsHtml(row)}</div>` : ''}
+                  ${!selectedExam && rankedExams.length > 0 ? `<div class="flex flex-wrap gap-1">${examChipsHtml(row)}</div>` : ''}
                 </button>
               `;
             }).join('')}
@@ -2063,6 +2083,10 @@ export const ExamPortalView = {
       </div>
     `;
 
+    bodyEl.querySelector('#ranking-exam-select')?.addEventListener('change', (e) => {
+      this.rankingExamId = e.target.value;
+      this.renderRankingsAndGrading(bodyEl, rootContainer, currentUser, { isReadOnly });
+    });
     bodyEl.querySelector('#ranking-mahad-select')?.addEventListener('change', (e) => {
       this.rankingMahadFilter = e.target.value;
       this.renderRankingsAndGrading(bodyEl, rootContainer, currentUser, { isReadOnly });
@@ -2089,7 +2113,7 @@ export const ExamPortalView = {
       }
       this.openExamGradesPdfModal({
         displayRows,
-        selectedExam: null,
+        selectedExam,
         mahaden,
         mahadFilter: this.rankingMahadFilter,
         statusFilter: this.rankingStatusFilter,
@@ -2383,7 +2407,7 @@ export const ExamPortalView = {
         </div>
 
         <div class="flex items-center justify-between gap-3 py-3">
-          <div class="text-xs font-bold text-stone-600">المجموع الكلي <span class="font-semibold text-stone-500">(${subs.length} من ${rankedExams.length} اختبارات)</span></div>
+          <div class="text-xs font-bold text-stone-600">${rankedExams.length === 1 ? 'درجة الاختبار' : `المجموع الكلي <span class="font-semibold text-stone-500">(${subs.length} من ${rankedExams.length} اختبارات)</span>`}</div>
           <div class="text-xl font-black text-blue-950 tabular-nums">${totalScore} <span class="text-sm font-semibold text-stone-500">/ ${overallMax}</span></div>
         </div>
 
@@ -2398,7 +2422,7 @@ export const ExamPortalView = {
               <div class="p-3.5 rounded-2xl border ${sub ? 'border-stone-200 bg-white' : 'border-dashed border-stone-200 bg-stone-50/60'} space-y-2.5">
                 <div class="flex items-start justify-between gap-3">
                   <div class="min-w-0">
-                    <div class="text-[11px] font-bold text-stone-500">الاختبار ${i + 1}</div>
+                    ${rankedExams.length > 1 ? `<div class="text-[11px] font-bold text-stone-500">الاختبار ${i + 1}</div>` : ''}
                     <div class="text-sm font-bold text-slate-900 leading-snug exam-text">${Utils.escapeHtml(ex.title || 'اختبار')}</div>
                     <div class="text-xs mt-0.5">${status}</div>
                   </div>
