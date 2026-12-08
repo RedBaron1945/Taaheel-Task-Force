@@ -580,4 +580,13 @@ input::placeholder {
   }
 }
 
+/* Exam questions, options, answers and names: always show the full text and break very long words */
+.exam-text {
+  overflow-wrap: anywhere;
+  word-break: normal;
+}
 
+#exam-portal-root,
+.modal-dialog {
+  overflow-wrap: break-word;
+}

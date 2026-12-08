@@ -27,6 +27,13 @@
   .bottom-nav-safe {
     padding-bottom: max(0.4rem, env(safe-area-inset-bottom, 0px));
   }
+
+  /* iOS Safari zooms the page when focusing a field under 16px; keep fields at 16px on phones */
+  input:not([type="radio"]):not([type="checkbox"]):not([type="range"]),
+  select,
+  textarea {
+    font-size: 16px !important;
+  }
 }
 
 /* Small mobile devices (320px - 360px) */

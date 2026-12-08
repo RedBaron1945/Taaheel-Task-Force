@@ -42,7 +42,6 @@ const QUESTION_TYPE_LABELS = {
 export const ExamPortalView = {
   supTab: 'exams', // 'exams' | 'rankings'
   editingExam: null, // draft object when supervisor is creating/editing an exam
-  selectedRankingExamId: '', // examId or 'ALL'
   rankingMahadFilter: 'all',
   rankingStatusFilter: 'all', // 'all' | 'submitted' | 'pending_review' | 'not_submitted'
   rankingSearchQuery: '',
@@ -204,12 +203,6 @@ export const ExamPortalView = {
     this._cachedStudents = students;
     this._cachedMahaden = mahaden;
 
-    if (!this.selectedRankingExamId) {
-      this.selectedRankingExamId = exams[0]?.id || 'ALL';
-    } else if (this.selectedRankingExamId !== 'ALL' && !exams.some(e => e.id === this.selectedRankingExamId)) {
-      this.selectedRankingExamId = exams[0]?.id || 'ALL';
-    }
-
     if (isFocusedEditor) {
       container.innerHTML = `<div id="exam-portal-root" class="max-w-5xl mx-auto"><div id="exam-portal-body"></div></div>`;
       const bodyEl = container.querySelector('#exam-portal-body');
@@ -243,15 +236,15 @@ export const ExamPortalView = {
 
         <!-- Sub-Navigation Tabs -->
         ${!isReadOnly ? `
-          <div class="flex items-center gap-1.5 p-1.5 bg-stone-100/90 rounded-2xl border border-stone-200/90 w-full sm:w-fit shadow-2xs" role="tablist">
-            <button type="button" data-exam-tab="exams" class="exam-sup-tab min-h-[42px] px-4 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer flex items-center gap-2 whitespace-nowrap ${this.supTab === 'exams' ? 'bg-white text-blue-950 shadow-2xs border border-stone-200/80' : 'text-stone-600 hover:text-slate-900'}">
-              <svg class="w-4 h-4 ${this.supTab === 'exams' ? 'text-blue-800' : 'text-stone-400'}" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
+          <div class="grid grid-cols-2 sm:flex sm:items-center gap-1.5 p-1.5 bg-stone-100/90 rounded-2xl border border-stone-200/90 w-full sm:w-fit shadow-2xs" role="tablist">
+            <button type="button" data-exam-tab="exams" class="exam-sup-tab min-w-0 min-h-[42px] px-2.5 sm:px-4 py-2 rounded-xl text-xs sm:text-sm font-bold leading-tight text-center transition-all cursor-pointer flex flex-wrap items-center justify-center gap-x-1.5 gap-y-0.5 ${this.supTab === 'exams' ? 'bg-white text-blue-950 shadow-2xs border border-stone-200/80' : 'text-stone-600 hover:text-slate-900'}">
+              <svg class="w-4 h-4 shrink-0 ${this.supTab === 'exams' ? 'text-blue-800' : 'text-stone-400'}" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
               <span>الاختبارات والأسئلة (${exams.length})</span>
             </button>
-            <button type="button" data-exam-tab="rankings" class="exam-sup-tab min-h-[42px] px-4 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer flex items-center gap-2 whitespace-nowrap ${this.supTab === 'rankings' ? 'bg-white text-blue-950 shadow-2xs border border-stone-200/80' : 'text-stone-600 hover:text-slate-900'}">
-              <svg class="w-4 h-4 ${this.supTab === 'rankings' ? 'text-amber-600' : 'text-stone-400'}" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"/></svg>
+            <button type="button" data-exam-tab="rankings" class="exam-sup-tab min-w-0 min-h-[42px] px-2.5 sm:px-4 py-2 rounded-xl text-xs sm:text-sm font-bold leading-tight text-center transition-all cursor-pointer flex flex-wrap items-center justify-center gap-x-1.5 gap-y-0.5 ${this.supTab === 'rankings' ? 'bg-white text-blue-950 shadow-2xs border border-stone-200/80' : 'text-stone-600 hover:text-slate-900'}">
+              <svg class="w-4 h-4 shrink-0 ${this.supTab === 'rankings' ? 'text-amber-600' : 'text-stone-400'}" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"/></svg>
               <span>ترتيب الطلاب والتصحيح</span>
-              ${pendingReviewTotal > 0 ? `<span class="text-[11px] font-black text-amber-800 tabular-nums">· ${pendingReviewTotal} للمراجعة</span>` : ''}
+              ${pendingReviewTotal > 0 ? `<span class="text-[11px] font-black text-amber-800 tabular-nums whitespace-nowrap">· ${pendingReviewTotal} للمراجعة</span>` : ''}
             </button>
           </div>
         ` : ''}
@@ -470,7 +463,7 @@ export const ExamPortalView = {
             </div>
 
             <h2 class="text-base sm:text-lg font-black text-slate-900 leading-snug">${Utils.escapeHtml(exam.title)}</h2>
-            ${exam.description ? `<p class="text-xs sm:text-sm text-stone-600 leading-relaxed line-clamp-2">${Utils.escapeHtml(exam.description)}</p>` : ''}
+            ${exam.description ? `<p class="text-xs sm:text-sm text-stone-600 leading-relaxed whitespace-pre-line exam-text">${Utils.escapeHtml(exam.description)}</p>` : ''}
 
             <!-- Single-Line Summary (Zero Values Gray) -->
             <div class="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs tabular-nums pt-0.5">
@@ -811,9 +804,6 @@ export const ExamPortalView = {
       try {
         await ExamService.deleteExam(exam.id);
         this._clearLocalEditorDraft(exam.id);
-        if (this.selectedRankingExamId === exam.id) {
-          this.selectedRankingExamId = 'ALL';
-        }
         close();
         Utils.showToast('تم حذف الاختبار بنجاح', 'success');
         await this.renderSupervisorPortal(rootContainer, currentUser);
@@ -1642,7 +1632,6 @@ export const ExamPortalView = {
           createdBy: draft.createdBy || currentUser?.id
         });
         this._clearLocalEditorDraft(previousId);
-        this.selectedRankingExamId = saved.id;
 
         if (publishNow) {
           this.editingExam = null;
@@ -1781,7 +1770,7 @@ export const ExamPortalView = {
                   ${opts.map((opt, oIdx) => `
                     <label class="prev-mcq-label flex items-center gap-3 min-h-[46px] px-4 py-2.5 rounded-xl border cursor-pointer transition-colors ${ans === oIdx ? 'border-blue-900 bg-blue-50/50 text-blue-950 font-bold' : 'border-stone-200 bg-white hover:border-blue-900/50 text-slate-800'}" data-q-id="${Utils.escapeHtml(q.id)}">
                       <input type="radio" name="prev_ans_${Utils.escapeHtml(q.id)}" value="${oIdx}" class="prev-mcq-radio w-4 h-4 accent-blue-900 cursor-pointer shrink-0" data-q-id="${Utils.escapeHtml(q.id)}" ${ans === oIdx ? 'checked' : ''} />
-                      <span class="text-sm leading-relaxed">${Utils.escapeHtml(opt || `الخيار ${oIdx + 1}`)}</span>
+                      <span class="text-sm leading-relaxed min-w-0 exam-text">${Utils.escapeHtml(opt || `الخيار ${oIdx + 1}`)}</span>
                     </label>
                   `).join('')}
                 </div>
@@ -1812,7 +1801,7 @@ export const ExamPortalView = {
                   <span class="tabular-nums text-blue-900">السؤال ${idx + 1} · ${QUESTION_TYPE_LABELS[q.type] || ''}</span>
                   <span class="tabular-nums">${q.points} درجة</span>
                 </div>
-                <div class="text-sm sm:text-base font-bold text-slate-900 leading-relaxed">${Utils.escapeHtml(q.text || 'نص السؤال')}</div>
+                <div class="text-sm sm:text-base font-bold text-slate-900 leading-relaxed exam-text">${Utils.escapeHtml(q.text || 'نص السؤال')}</div>
                 ${inputHtml}
               </section>
             `;
@@ -1876,18 +1865,15 @@ export const ExamPortalView = {
     const students = this._cachedStudents || [];
     const mahaden = this._cachedMahaden || [];
 
-    const selectedExam = this.selectedRankingExamId && this.selectedRankingExamId !== 'ALL'
-      ? exams.find(e => e.id === this.selectedRankingExamId)
-      : null;
+    // Overall ranking across all exams: published exams + any exam that already has submissions
+    const rankedExams = this._getRankedExams(exams, submissions);
 
     const { submittedRows, notSubmittedRows } = ExamService.buildRankings({
-      examId: selectedExam ? selectedExam.id : 'ALL',
       exams,
       submissions,
       students
     });
 
-    // Apply filters
     const filterFn = (row) => {
       if (this.rankingMahadFilter !== 'all' && row.mahadId !== this.rankingMahadFilter) return false;
       if (this.rankingSearchQuery.trim()) {
@@ -1918,33 +1904,41 @@ export const ExamPortalView = {
     const avgPct = totalSubmittedCount > 0
       ? Math.round((submittedRows.reduce((s, r) => s + r.percentage, 0) / totalSubmittedCount) * 10) / 10
       : 0;
+    const overallMax = rankedExams.reduce((sum, e) => sum + (Number(e.totalPoints) || 0), 0);
     const topScore = totalSubmittedCount > 0 ? submittedRows[0].totalScore : 0;
-    const topMax = totalSubmittedCount > 0 ? submittedRows[0].maxScore : (selectedExam?.totalPoints || 0);
+    const topMax = totalSubmittedCount > 0 ? submittedRows[0].maxScore : overallMax;
 
     const statusLabelMap = {
-      auto_graded: { text: 'مصحّح تلقائيًا', cls: 'text-emerald-700' },
-      graded: { text: 'تمت المراجعة والاعتماد', cls: 'text-blue-800' },
+      graded: { text: 'تم التصحيح', cls: 'text-blue-800' },
       pending_review: { text: 'يحتاج تصحيح مقالي', cls: 'text-amber-700 font-bold' },
       not_submitted: { text: 'لم يختبر بعد', cls: 'text-stone-400' }
     };
 
+    // Per-exam score chips: "1: 19/20" in exam order
+    const examChipsHtml = (row) => {
+      const subByExam = new Map((row.submissions || []).map(s => [s.examId, s]));
+      return rankedExams.map((ex, i) => {
+        const sub = subByExam.get(ex.id);
+        const cls = !sub
+          ? 'bg-stone-50 text-stone-400 border-stone-200'
+          : sub.gradingStatus === 'pending_review'
+            ? 'bg-amber-50 text-amber-800 border-amber-200'
+            : 'bg-blue-50 text-blue-950 border-blue-200';
+        return `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border text-[11px] font-bold tabular-nums ${cls}" title="${Utils.escapeHtml(ex.title)}">
+          <span class="text-stone-500 font-semibold">${i + 1}:</span>${sub ? `${sub.totalScore}/${sub.maxScore}` : '—'}
+        </span>`;
+      }).join('');
+    };
+
     bodyEl.innerHTML = `
       <div class="space-y-4">
-        <!-- Filters & Controls Toolbar -->
+        <!-- Filters & Summary -->
         <section class="bg-white rounded-2xl border border-stone-200/90 p-4 sm:p-5 space-y-4 shadow-2xs">
-          <div class="grid grid-cols-1 md:grid-cols-4 gap-3">
-            <div>
-              <label for="ranking-exam-select" class="block text-[11px] font-bold text-stone-600 mb-1">اختر الاختبار</label>
-              <select id="ranking-exam-select" class="w-full min-h-[42px] px-3 py-2 rounded-xl border border-stone-200 bg-stone-50 text-xs sm:text-sm font-bold text-slate-900 cursor-pointer">
-                <option value="ALL" ${!selectedExam ? 'selected' : ''}>الترتيب العام لجميع الاختبارات</option>
-                ${exams.map(ex => `<option value="${Utils.escapeHtml(ex.id)}" ${selectedExam?.id === ex.id ? 'selected' : ''}>${Utils.escapeHtml(ex.title)} (${ex.totalPoints} درجة)</option>`).join('')}
-              </select>
-            </div>
-
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
               <label for="ranking-mahad-select" class="block text-[11px] font-bold text-stone-600 mb-1">تصفية حسب المحضن</label>
               <select id="ranking-mahad-select" class="w-full min-h-[42px] px-3 py-2 rounded-xl border border-stone-200 bg-stone-50 text-xs sm:text-sm font-bold text-slate-900 cursor-pointer">
-                <option value="all" ${this.rankingMahadFilter === 'all' ? 'selected' : ''}>جميع المحاضن (7)</option>
+                <option value="all" ${this.rankingMahadFilter === 'all' ? 'selected' : ''}>جميع المحاضن</option>
                 ${mahaden.map(m => `<option value="${Utils.escapeHtml(m.id)}" ${this.rankingMahadFilter === m.id ? 'selected' : ''}>${Utils.escapeHtml(m.name)}</option>`).join('')}
               </select>
             </div>
@@ -1965,29 +1959,28 @@ export const ExamPortalView = {
             </div>
           </div>
 
-          <!-- Summary Metrics Strip -->
           <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-3 border-t border-stone-100">
-            <div class="p-3 rounded-xl bg-stone-50 border border-stone-200/70">
+            <div class="p-3 rounded-xl bg-stone-50 border border-stone-200/70 min-w-0">
               <div class="text-[11px] font-semibold text-stone-500">المختبرون</div>
               <div class="text-lg font-black text-slate-900 tabular-nums mt-0.5">${totalSubmittedCount} <span class="text-xs font-semibold text-stone-500">/ ${totalStudentsCount}</span></div>
             </div>
-            <div class="p-3 rounded-xl bg-stone-50 border border-stone-200/70">
+            <div class="p-3 rounded-xl bg-stone-50 border border-stone-200/70 min-w-0">
               <div class="text-[11px] font-semibold text-stone-500">متوسط الدرجات</div>
               <div class="text-lg font-black text-blue-950 tabular-nums mt-0.5">${avgPct}%</div>
             </div>
-            <div class="p-3 rounded-xl bg-stone-50 border border-stone-200/70">
+            <div class="p-3 rounded-xl bg-stone-50 border border-stone-200/70 min-w-0">
               <div class="text-[11px] font-semibold text-stone-500">أعلى درجة</div>
               <div class="text-lg font-black text-emerald-700 tabular-nums mt-0.5">${topScore} <span class="text-xs font-semibold text-stone-500">/ ${topMax}</span></div>
             </div>
-            <div class="p-3 rounded-xl bg-stone-50 border border-stone-200/70">
+            <div class="p-3 rounded-xl bg-stone-50 border border-stone-200/70 min-w-0">
               <div class="text-[11px] font-semibold text-stone-500">بانتظار تصحيح مقالي</div>
               <div class="text-lg font-black ${pendingCount > 0 ? 'text-amber-700' : 'text-slate-900'} tabular-nums mt-0.5">${pendingCount}</div>
             </div>
           </div>
 
           <div class="flex items-center justify-between gap-2 pt-1 flex-wrap">
-            <div class="text-xs text-stone-500">
-              ${selectedExam ? `عرض نتائج اختبار: <strong class="text-slate-900">${Utils.escapeHtml(selectedExam.title)}</strong>` : 'عرض الترتيب التراكمي لجميع الاختبارات'}
+            <div class="text-xs text-stone-600 leading-relaxed">
+              الترتيب العام لـ <strong class="text-slate-900 tabular-nums">${rankedExams.length}</strong> اختبارات · المجموع من <strong class="text-slate-900 tabular-nums">${overallMax}</strong> درجة · اضغط على الطالب لعرض التفاصيل
             </div>
             <button type="button" id="btn-export-exam-pdf" class="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-blue-900 hover:bg-blue-950 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors">
               <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
@@ -1996,12 +1989,12 @@ export const ExamPortalView = {
           </div>
         </section>
 
-        <!-- Rankings Desktop Table -->
         ${displayRows.length === 0 ? `
           <div class="bg-white rounded-2xl border border-stone-200 p-8 text-center text-xs sm:text-sm text-stone-500">
             لا توجد نتائج مطابقة للتصفية المحددة.
           </div>
         ` : `
+          <!-- Rankings Desktop Table -->
           <div class="hidden md:block bg-white rounded-2xl border border-stone-200/90 overflow-hidden shadow-2xs">
             <div class="overflow-x-auto">
               <table class="w-full text-right border-collapse">
@@ -2009,35 +2002,22 @@ export const ExamPortalView = {
                   <tr>
                     <th class="py-3 px-4 w-16">الترتيب</th>
                     <th class="py-3 px-4">الطالب والمحضن</th>
-                    ${selectedExam ? `
-                      <th class="py-3 px-3">التلقائي</th>
-                      <th class="py-3 px-3">المقالي/التعديل</th>
-                    ` : `<th class="py-3 px-3">الاختبارات</th>`}
-                    <th class="py-3 px-3">الدرجة النهائية</th>
+                    <th class="py-3 px-3">درجات الاختبارات</th>
+                    <th class="py-3 px-3">المجموع</th>
                     <th class="py-3 px-3">الحالة</th>
-                    ${!isReadOnly ? '<th class="py-3 px-4 text-left">التصحيح والإجراءات</th>' : ''}
                   </tr>
                 </thead>
                 <tbody class="divide-y divide-stone-100 text-sm">
                   ${displayRows.map(row => {
-                    const st = statusLabelMap[row.gradingStatus] || statusLabelMap.auto_graded;
-                    const rankBadge = row.rank
-                      ? (row.rank <= 3 ? `<span class="font-black text-amber-700 tabular-nums">#${row.rank}</span>` : `<span class="font-bold text-slate-700 tabular-nums">#${row.rank}</span>`)
-                      : '<span class="text-stone-400">—</span>';
-
+                    const st = statusLabelMap[row.gradingStatus] || statusLabelMap.graded;
                     return `
-                      <tr class="hover:bg-stone-50/70 transition-colors">
-                        <td class="py-3 px-4">${rankBadge}</td>
+                      <tr class="exam-rank-row hover:bg-blue-50/40 transition-colors cursor-pointer" data-student-id="${Utils.escapeHtml(row.studentId)}" tabindex="0">
+                        <td class="py-3 px-4 tabular-nums ${row.rank && row.rank <= 3 ? 'font-black text-amber-700' : 'font-bold text-slate-700'}">${row.rank ? `#${row.rank}` : '<span class="text-stone-400">—</span>'}</td>
                         <td class="py-3 px-4">
                           <div class="font-bold text-slate-900">${Utils.escapeHtml(row.studentName)}</div>
                           <div class="text-xs text-stone-500">${Utils.escapeHtml(row.mahadName || '—')}</div>
                         </td>
-                        ${selectedExam ? `
-                          <td class="py-3 px-3 tabular-nums text-slate-700">${row.submitted ? row.autoScore : '—'}</td>
-                          <td class="py-3 px-3 tabular-nums text-slate-700">${row.submitted ? row.manualScore : '—'}</td>
-                        ` : `
-                          <td class="py-3 px-3 tabular-nums text-slate-700">${row.submitted ? `${row.examsTaken} اختبار` : '0'}</td>
-                        `}
+                        <td class="py-3 px-3"><div class="flex flex-wrap gap-1">${examChipsHtml(row)}</div></td>
                         <td class="py-3 px-3 tabular-nums">
                           ${row.submitted ? `
                             <div class="font-black text-blue-950">${row.totalScore} <span class="text-xs font-medium text-stone-500">/ ${row.maxScore}</span></div>
@@ -2045,22 +2025,6 @@ export const ExamPortalView = {
                           ` : '<span class="text-stone-400">—</span>'}
                         </td>
                         <td class="py-3 px-3 text-xs ${st.cls}">${st.text}</td>
-                        ${!isReadOnly ? `
-                          <td class="py-3 px-4 text-left">
-                            ${row.submitted ? `
-                              <div class="inline-flex items-center gap-1.5">
-                                <button type="button" class="btn-grade-student px-3 py-1.5 rounded-xl ${row.gradingStatus === 'pending_review' ? 'bg-amber-500 hover:bg-amber-600 text-white' : 'bg-blue-900 hover:bg-blue-950 text-white'} text-xs font-bold cursor-pointer" data-student-id="${Utils.escapeHtml(row.studentId)}" data-sub-id="${Utils.escapeHtml(row.submission?.id || '')}">
-                                  ${row.gradingStatus === 'pending_review' ? 'تصحيح الإجابات' : 'مراجعة وتعديل'}
-                                </button>
-                                ${selectedExam && row.submission ? `
-                                  <button type="button" class="btn-reset-attempt px-2.5 py-1.5 rounded-xl text-rose-700 hover:bg-rose-50 text-xs font-bold cursor-pointer" data-sub-id="${Utils.escapeHtml(row.submission.id)}" data-stu-name="${Utils.escapeHtml(row.studentName)}" title="إعادة إتاحة الاختبار للطالب">
-                                    إعادة
-                                  </button>
-                                ` : ''}
-                              </div>
-                            ` : '<span class="text-xs text-stone-400">—</span>'}
-                          </td>
-                        ` : ''}
                       </tr>
                     `;
                   }).join('')}
@@ -2069,19 +2033,19 @@ export const ExamPortalView = {
             </div>
           </div>
 
-          <!-- Rankings Mobile Cards -->
+          <!-- Rankings Mobile Cards (tap to open details) -->
           <div class="md:hidden space-y-3">
             ${displayRows.map(row => {
-              const st = statusLabelMap[row.gradingStatus] || statusLabelMap.auto_graded;
+              const st = statusLabelMap[row.gradingStatus] || statusLabelMap.graded;
               return `
-                <div class="bg-white rounded-2xl border border-stone-200/90 p-4 space-y-3 shadow-2xs">
-                  <div class="flex items-start justify-between gap-2">
-                    <div class="min-w-0">
-                      <div class="flex items-center gap-2">
-                        <span class="font-black text-sm ${row.rank && row.rank <= 3 ? 'text-amber-700' : 'text-blue-950'} tabular-nums">${row.rank ? `#${row.rank}` : '—'}</span>
-                        <span class="font-black text-sm text-slate-900 truncate">${Utils.escapeHtml(row.studentName)}</span>
+                <button type="button" class="exam-rank-row w-full text-right bg-white rounded-2xl border border-stone-200/90 p-4 space-y-2.5 shadow-2xs active:bg-stone-50 cursor-pointer" data-student-id="${Utils.escapeHtml(row.studentId)}">
+                  <div class="flex items-start justify-between gap-3">
+                    <div class="min-w-0 flex-1">
+                      <div class="flex items-start gap-2">
+                        <span class="font-black text-sm ${row.rank && row.rank <= 3 ? 'text-amber-700' : 'text-blue-950'} tabular-nums shrink-0">${row.rank ? `#${row.rank}` : '—'}</span>
+                        <span class="font-black text-sm text-slate-900 leading-snug exam-text">${Utils.escapeHtml(row.studentName)}</span>
                       </div>
-                      <div class="text-xs text-stone-500 mt-0.5">${Utils.escapeHtml(row.mahadName || '—')} · <span class="${st.cls}">${st.text}</span></div>
+                      <div class="text-xs text-stone-500 mt-1">${Utils.escapeHtml(row.mahadName || '—')} · <span class="${st.cls}">${st.text}</span></div>
                     </div>
                     <div class="text-left shrink-0 tabular-nums">
                       ${row.submitted ? `
@@ -2090,19 +2054,8 @@ export const ExamPortalView = {
                       ` : '<span class="text-xs text-stone-400">لم يختبر</span>'}
                     </div>
                   </div>
-                  ${!isReadOnly && row.submitted ? `
-                    <div class="flex items-center gap-2 pt-2 border-t border-stone-100">
-                      <button type="button" class="btn-grade-student flex-1 min-h-[40px] px-3 py-2 rounded-xl ${row.gradingStatus === 'pending_review' ? 'bg-amber-500 text-white' : 'bg-blue-900 text-white'} text-xs font-bold cursor-pointer" data-student-id="${Utils.escapeHtml(row.studentId)}" data-sub-id="${Utils.escapeHtml(row.submission?.id || '')}">
-                        ${row.gradingStatus === 'pending_review' ? 'تصحيح ومراجعة الإجابات' : 'مراجعة وتعديل الدرجات'}
-                      </button>
-                      ${selectedExam && row.submission ? `
-                        <button type="button" class="btn-reset-attempt min-h-[40px] px-3 py-2 rounded-xl bg-rose-50 text-rose-700 border border-rose-200 text-xs font-bold cursor-pointer" data-sub-id="${Utils.escapeHtml(row.submission.id)}" data-stu-name="${Utils.escapeHtml(row.studentName)}">
-                          إعادة
-                        </button>
-                      ` : ''}
-                    </div>
-                  ` : ''}
-                </div>
+                  ${rankedExams.length > 0 ? `<div class="flex flex-wrap gap-1">${examChipsHtml(row)}</div>` : ''}
+                </button>
               `;
             }).join('')}
           </div>
@@ -2110,10 +2063,6 @@ export const ExamPortalView = {
       </div>
     `;
 
-    bodyEl.querySelector('#ranking-exam-select')?.addEventListener('change', (e) => {
-      this.selectedRankingExamId = e.target.value;
-      this.renderSupervisorPortal(rootContainer, currentUser);
-    });
     bodyEl.querySelector('#ranking-mahad-select')?.addEventListener('change', (e) => {
       this.rankingMahadFilter = e.target.value;
       this.renderRankingsAndGrading(bodyEl, rootContainer, currentUser, { isReadOnly });
@@ -2140,7 +2089,7 @@ export const ExamPortalView = {
       }
       this.openExamGradesPdfModal({
         displayRows,
-        selectedExam,
+        selectedExam: null,
         mahaden,
         mahadFilter: this.rankingMahadFilter,
         statusFilter: this.rankingStatusFilter,
@@ -2153,48 +2102,30 @@ export const ExamPortalView = {
       });
     });
 
-    bodyEl.querySelectorAll('.btn-grade-student').forEach(btn => {
-      btn.addEventListener('click', () => {
-        const subId = btn.dataset.subId;
-        const studentId = btn.dataset.studentId;
-        if (subId) {
-          const sub = submissions.find(s => s.id === subId);
-          const exam = exams.find(e => e.id === sub?.examId);
-          if (sub && exam) {
-            this.openGradingModal(sub, exam, rootContainer, currentUser);
-          }
-        } else if (studentId) {
-          const row = submittedRows.find(r => r.studentId === studentId);
-          if (row?.submissions?.length === 1) {
-            const sub = row.submissions[0];
-            const exam = exams.find(e => e.id === sub.examId);
-            if (exam) this.openGradingModal(sub, exam, rootContainer, currentUser);
-          } else if (row?.submissions?.length > 1) {
-            this.openPickSubmissionToGradeModal(row, exams, rootContainer, currentUser);
-          }
-        }
-      });
+    const allRows = [...submittedRows, ...notSubmittedRows];
+    const openDetails = (el) => {
+      const row = allRows.find(r => r.studentId === el.dataset.studentId);
+      if (row) this.openStudentExamsModal(row, rankedExams, rootContainer, currentUser, { isReadOnly });
+    };
+    bodyEl.querySelectorAll('.exam-rank-row').forEach(el => {
+      el.addEventListener('click', () => openDetails(el));
+      if (el.tagName === 'TR') {
+        el.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openDetails(el); }
+        });
+      }
     });
+  },
 
-    bodyEl.querySelectorAll('.btn-reset-attempt').forEach(btn => {
-      btn.addEventListener('click', async () => {
-        const subId = btn.dataset.subId;
-        const stuName = btn.dataset.stuName || 'الطالب';
-        const ok = await Utils.confirm(
-          `سيتم حذف إجابة الطالب «${stuName}» لهذا الاختبار ليتمكن من أداء الاختبار مجدداً. هل تريد المتابعة؟`,
-          'إعادة إتاحة الاختبار',
-          { confirmText: 'نعم، إعادة الإتاحة', variant: 'danger' }
-        );
-        if (!ok) return;
-        try {
-          await ExamService.deleteSubmission(subId);
-          Utils.showToast('تمت إعادة إتاحة الاختبار للطالب ✓', 'success');
-          await this.renderSupervisorPortal(rootContainer, currentUser);
-        } catch (err) {
-          Utils.showToast(err.message || 'تعذر حذف المحاولة', 'error');
-        }
-      });
-    });
+  /**
+   * Exams counted in the overall ranking, oldest first
+   */
+  _getRankedExams(exams = [], submissions = []) {
+    const withSubs = new Set(submissions.map(s => s.examId));
+    return exams
+      .filter(e => e.isPublished || withSubs.has(e.id))
+      .slice()
+      .sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
   },
 
   /**
@@ -2422,13 +2353,13 @@ export const ExamPortalView = {
   },
 
   /**
-   * When viewing overall rankings ("ALL"), allow supervisor to pick which exam submission of a student to review
+   * Student details: score in every exam, total, and access to each submission's answers
    */
-  openPickSubmissionToGradeModal(studentRow, exams, rootContainer, currentUser) {
-    let modal = document.getElementById('exam-pick-sub-modal');
+  openStudentExamsModal(studentRow, rankedExams, rootContainer, currentUser, { isReadOnly = false } = {}) {
+    let modal = document.getElementById('exam-student-details-modal');
     if (!modal) {
       modal = document.createElement('div');
-      modal.id = 'exam-pick-sub-modal';
+      modal.id = 'exam-student-details-modal';
       modal.className = 'modal-overlay hidden';
       modal.style.display = 'none';
       modal.setAttribute('role', 'dialog');
@@ -2436,26 +2367,56 @@ export const ExamPortalView = {
       document.body.appendChild(modal);
     }
 
+    const subs = studentRow.submissions || (studentRow.submission ? [studentRow.submission] : []);
+    const subByExam = new Map(subs.map(s => [s.examId, s]));
+    const overallMax = rankedExams.reduce((sum, e) => sum + (Number(e.totalPoints) || 0), 0);
+    const totalScore = Math.round(subs.reduce((sum, s) => sum + (Number(s.totalScore) || 0), 0) * 100) / 100;
+
     modal.innerHTML = `
-      <div class="modal-dialog p-5 sm:p-6 max-w-md w-[calc(100%-2rem)] bg-white rounded-3xl border border-stone-200 shadow-2xl space-y-4">
-        <div class="flex items-center justify-between pb-3 border-b border-stone-200">
-          <div>
-            <h3 class="text-base font-black text-slate-900">اختبارات الطالب: ${Utils.escapeHtml(studentRow.studentName)}</h3>
-            <p class="text-xs text-stone-500">اختر الاختبار لمراجعة الإجابات وتعديل الدرجات</p>
+      <div class="modal-dialog p-4 sm:p-6 max-w-lg w-[calc(100%-1.5rem)] max-h-[90vh] flex flex-col bg-white rounded-3xl border border-stone-200 shadow-2xl">
+        <div class="flex items-start justify-between gap-3 pb-3 border-b border-stone-200">
+          <div class="min-w-0">
+            <h3 class="text-base font-black text-slate-900 leading-snug exam-text">${Utils.escapeHtml(studentRow.studentName)}</h3>
+            <p class="text-xs text-stone-500 mt-0.5">${Utils.escapeHtml(studentRow.mahadName || '—')}${studentRow.rank ? ` · الترتيب <strong class="text-slate-800 tabular-nums">#${studentRow.rank}</strong>` : ''}</p>
           </div>
-          <button type="button" id="pick-sub-close" class="w-8 h-8 rounded-xl bg-stone-100 text-stone-600 font-bold cursor-pointer">&times;</button>
+          <button type="button" id="stu-details-close" class="w-10 h-10 shrink-0 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-600 text-xl font-bold cursor-pointer" aria-label="إغلاق">&times;</button>
         </div>
-        <div class="space-y-2.5 max-h-[60vh] overflow-y-auto">
-          ${(studentRow.submissions || []).map(sub => {
-            const ex = exams.find(e => e.id === sub.examId);
+
+        <div class="flex items-center justify-between gap-3 py-3">
+          <div class="text-xs font-bold text-stone-600">المجموع الكلي <span class="font-semibold text-stone-500">(${subs.length} من ${rankedExams.length} اختبارات)</span></div>
+          <div class="text-xl font-black text-blue-950 tabular-nums">${totalScore} <span class="text-sm font-semibold text-stone-500">/ ${overallMax}</span></div>
+        </div>
+
+        <div class="space-y-2.5 overflow-y-auto -mx-1 px-1 pb-1">
+          ${rankedExams.length === 0 ? '<div class="text-xs text-stone-500 text-center py-6">لا توجد اختبارات منشورة.</div>' : ''}
+          ${rankedExams.map((ex, i) => {
+            const sub = subByExam.get(ex.id);
+            const status = !sub ? '<span class="text-stone-400">لم يختبر بعد</span>'
+              : sub.gradingStatus === 'pending_review' ? '<span class="text-amber-700 font-bold">يحتاج تصحيح مقالي</span>'
+              : '<span class="text-emerald-700">تم التصحيح</span>';
             return `
-              <button type="button" class="btn-pick-sub-item w-full text-right p-3.5 rounded-2xl border border-stone-200 hover:border-blue-500 hover:bg-blue-50/40 flex items-center justify-between gap-2 cursor-pointer" data-sub-id="${Utils.escapeHtml(sub.id)}">
-                <div>
-                  <div class="text-sm font-bold text-slate-900">${Utils.escapeHtml(ex?.title || sub.examTitle || 'اختبار')}</div>
-                  <div class="text-xs text-stone-500">${sub.gradingStatus === 'pending_review' ? 'يحتاج تصحيح مقالي' : 'تم التصحيح'}</div>
+              <div class="p-3.5 rounded-2xl border ${sub ? 'border-stone-200 bg-white' : 'border-dashed border-stone-200 bg-stone-50/60'} space-y-2.5">
+                <div class="flex items-start justify-between gap-3">
+                  <div class="min-w-0">
+                    <div class="text-[11px] font-bold text-stone-500">الاختبار ${i + 1}</div>
+                    <div class="text-sm font-bold text-slate-900 leading-snug exam-text">${Utils.escapeHtml(ex.title || 'اختبار')}</div>
+                    <div class="text-xs mt-0.5">${status}</div>
+                  </div>
+                  <div class="shrink-0 text-left tabular-nums font-black ${sub ? 'text-blue-950' : 'text-stone-400'}">
+                    ${sub ? sub.totalScore : '—'} <span class="text-xs font-semibold text-stone-500">/ ${sub ? sub.maxScore : ex.totalPoints}</span>
+                  </div>
                 </div>
-                <span class="font-black text-blue-950 tabular-nums">${sub.totalScore} / ${sub.maxScore}</span>
-              </button>
+                ${sub && !isReadOnly ? `
+                  <div class="flex items-center gap-2">
+                    <button type="button" class="btn-details-open-sub flex-1 min-h-[40px] px-3 py-2 rounded-xl ${sub.gradingStatus === 'pending_review' ? 'bg-amber-500 hover:bg-amber-600' : 'bg-blue-900 hover:bg-blue-950'} text-white text-xs font-bold cursor-pointer" data-sub-id="${Utils.escapeHtml(sub.id)}">
+                      ${sub.gradingStatus === 'pending_review' ? 'تصحيح الإجابات' : 'عرض الإجابات وتعديل الدرجات'}
+                    </button>
+                    <button type="button" class="btn-details-reset min-h-[40px] px-3 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-bold cursor-pointer" data-sub-id="${Utils.escapeHtml(sub.id)}">
+                      إعادة الإتاحة
+                    </button>
+                  </div>
+                ` : ''}
+              </div>
             `;
           }).join('')}
         </div>
@@ -2466,13 +2427,36 @@ export const ExamPortalView = {
       modal.classList.add('hidden');
       modal.style.display = 'none';
     };
-    modal.querySelector('#pick-sub-close')?.addEventListener('click', close);
-    modal.querySelectorAll('.btn-pick-sub-item').forEach(btn => {
+    modal.querySelector('#stu-details-close')?.addEventListener('click', close);
+    modal.onclick = (e) => { if (e.target === modal) close(); };
+
+    modal.querySelectorAll('.btn-details-open-sub').forEach(btn => {
       btn.addEventListener('click', () => {
-        const sub = (studentRow.submissions || []).find(s => s.id === btn.dataset.subId);
-        const ex = exams.find(e => e.id === sub?.examId);
+        const sub = subs.find(s => s.id === btn.dataset.subId);
+        const ex = rankedExams.find(e => e.id === sub?.examId);
         close();
         if (sub && ex) this.openGradingModal(sub, ex, rootContainer, currentUser);
+      });
+    });
+
+    modal.querySelectorAll('.btn-details-reset').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const sub = subs.find(s => s.id === btn.dataset.subId);
+        const ex = rankedExams.find(e => e.id === sub?.examId);
+        const ok = await Utils.confirm(
+          `سيتم حذف إجابة «${studentRow.studentName}» في اختبار «${ex?.title || ''}» ليتمكن من أدائه مجدداً. هل تريد المتابعة؟`,
+          'إعادة إتاحة الاختبار',
+          { confirmText: 'نعم، إعادة الإتاحة', variant: 'danger' }
+        );
+        if (!ok) return;
+        try {
+          await ExamService.deleteSubmission(btn.dataset.subId);
+          close();
+          Utils.showToast('تمت إعادة إتاحة الاختبار للطالب ✓', 'success');
+          await this.renderSupervisorPortal(rootContainer, currentUser);
+        } catch (err) {
+          Utils.showToast(err.message || 'تعذر حذف المحاولة', 'error');
+        }
       });
     });
 
@@ -2534,7 +2518,7 @@ export const ExamPortalView = {
               }
               return `
                 <div class="flex items-center justify-between gap-2 px-3 py-2 rounded-xl border text-xs ${rowCls}">
-                  <span>${Utils.escapeHtml(opt)}</span>
+                  <span class="min-w-0 exam-text">${Utils.escapeHtml(opt)}</span>
                   ${tag ? `<span class="shrink-0 font-bold">${tag}</span>` : ''}
                 </div>
               `;
@@ -2563,12 +2547,12 @@ export const ExamPortalView = {
           <div class="space-y-2">
             <div class="p-3.5 rounded-xl bg-blue-50/40 border border-blue-200/80 space-y-1">
               <div class="text-[11px] font-bold text-blue-900">إجابة الطالب المقالية:</div>
-              <div class="text-xs sm:text-sm text-slate-900 whitespace-pre-line leading-relaxed">
+              <div class="text-xs sm:text-sm text-slate-900 whitespace-pre-line leading-relaxed exam-text">
                 ${ans ? Utils.escapeHtml(String(ans)) : '<span class="text-stone-400 italic">لم يكتب الطالب إجابة</span>'}
               </div>
             </div>
             ${q.modelAnswer ? `
-              <div class="p-3 rounded-xl bg-stone-50 border border-stone-200/80 text-xs text-stone-700">
+              <div class="p-3 rounded-xl bg-stone-50 border border-stone-200/80 text-xs text-stone-700 exam-text">
                 <strong class="text-slate-900">الإجابة النموذجية:</strong> ${Utils.escapeHtml(q.modelAnswer)}
               </div>
             ` : ''}
@@ -2588,7 +2572,7 @@ export const ExamPortalView = {
             <span class="text-xs font-bold text-stone-600 tabular-nums">الدرجة القصوى: ${qMax}</span>
           </div>
 
-          <div class="text-sm font-bold text-slate-900 leading-relaxed">${Utils.escapeHtml(q.text)}</div>
+          <div class="text-sm font-bold text-slate-900 leading-relaxed exam-text">${Utils.escapeHtml(q.text)}</div>
 
           ${answerCompareHtml}
 
@@ -2999,8 +2983,8 @@ export const ExamPortalView = {
       <div class="max-w-3xl mx-auto space-y-5">
         <!-- Sticky Exam Progress & Timer Header -->
         <div class="sticky top-2.5 sm:top-3 z-20 bg-white/95 backdrop-blur-md rounded-2xl border border-stone-200 p-4 shadow-sm flex flex-wrap items-center justify-between gap-3">
-          <div class="min-w-0">
-            <h1 class="text-base sm:text-lg font-black text-slate-900 truncate">${Utils.escapeHtml(exam.title)}</h1>
+          <div class="min-w-0 flex-1">
+            <h1 class="text-base sm:text-lg font-black text-slate-900 leading-snug exam-text">${Utils.escapeHtml(exam.title)}</h1>
             <div id="stu-runner-progress" class="text-xs text-stone-600 font-semibold tabular-nums">
               أجبت عن ${countAnswered()} من ${questions.length} سؤال
             </div>
@@ -3030,7 +3014,7 @@ export const ExamPortalView = {
                   ${opts.map((opt, oIdx) => `
                     <label class="stu-mcq-label flex items-center gap-3 min-h-[48px] px-4 py-3 rounded-xl border-2 cursor-pointer transition-all ${ans === oIdx ? 'bg-blue-50 border-blue-700 text-blue-950 font-bold' : 'bg-stone-50/70 border-stone-200 hover:border-blue-300 text-slate-800'}" data-q-id="${Utils.escapeHtml(q.id)}">
                       <input type="radio" name="stu_ans_${Utils.escapeHtml(q.id)}" value="${oIdx}" class="stu-mcq-radio w-4 h-4 accent-blue-900 cursor-pointer shrink-0" data-q-id="${Utils.escapeHtml(q.id)}" ${ans === oIdx ? 'checked' : ''} />
-                      <span class="text-sm leading-relaxed">${Utils.escapeHtml(opt)}</span>
+                      <span class="text-sm leading-relaxed min-w-0 exam-text">${Utils.escapeHtml(opt)}</span>
                     </label>
                   `).join('')}
                 </div>
@@ -3062,7 +3046,7 @@ export const ExamPortalView = {
                   <span class="tabular-nums text-blue-950">السؤال ${idx + 1} · ${QUESTION_TYPE_LABELS[q.type] || ''}</span>
                   <span class="tabular-nums">${q.points} درجة</span>
                 </div>
-                <h2 class="text-sm sm:text-base font-bold text-slate-900 leading-relaxed">${Utils.escapeHtml(q.text)}</h2>
+                <h2 class="text-sm sm:text-base font-bold text-slate-900 leading-relaxed exam-text">${Utils.escapeHtml(q.text)}</h2>
                 ${inputHtml}
               </section>
             `;
