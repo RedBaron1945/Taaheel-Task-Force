@@ -12,6 +12,7 @@ import {
   db,
   auth,
   doc,
+  getDocFromServer,
   setDoc,
   updateDoc,
   deleteDoc,
@@ -459,7 +460,14 @@ export const ExamService = {
     if (!exam || !exam.id) throw new Error('الاختبار غير متاح.');
     if (!student || !student.id) throw new Error('بيانات الطالب غير متوفرة.');
 
-    const uid = auth.currentUser?.uid || student.id;
+    // Cloud verification is mandatory: a submission only counts once the server has stored it.
+    const uid = auth.currentUser?.uid;
+    if (!uid) {
+      throw new Error('انتهت جلسة الدخول أو لم يتم التحقق منها. سجّل الخروج ثم ادخل بكلمة المرور الصحيحة وأعد التسليم — إجاباتك محفوظة على جهازك.');
+    }
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      throw new Error('لا يوجد اتصال بالإنترنت. اتصل بالشبكة ثم اضغط تسليم مرة أخرى — إجاباتك محفوظة على جهازك.');
+    }
     const subId = `${exam.id}__${uid}`.replace(/[^a-zA-Z0-9_\-]/g, '_').slice(0, 128);
     const nowIso = new Date().toISOString();
     const startMs = startedAt ? Date.parse(startedAt) : Date.now();
@@ -494,12 +502,37 @@ export const ExamService = {
       updatedAt: nowIso
     };
 
-    if (auth.currentUser) {
+    const subRef = doc(db, 'exam_submissions', subId);
+    const SERVER_CONFIRM_TIMEOUT_MS = 30000;
+    let timer = null;
+    try {
+      // setDoc resolves only after the server acknowledges the write.
+      await Promise.race([
+        setDoc(subRef, payload),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(Object.assign(new Error('timeout'), { code: 'confirm-timeout' })), SERVER_CONFIRM_TIMEOUT_MS);
+        })
+      ]);
+    } catch (err) {
+      // A retry after an earlier (queued) write reached the server is rejected as an update: accept the stored copy.
+      let alreadyStored = null;
       try {
-        await setDoc(doc(db, 'exam_submissions', subId), payload);
-      } catch (err) {
-        handleFirestoreError(err, OperationType.CREATE, `exam_submissions/${subId}`);
+        const snap = await getDocFromServer(subRef);
+        if (snap.exists() && snap.data().studentId === uid) alreadyStored = snap.data();
+      } catch (_) {}
+      if (!alreadyStored) {
+        console.error('Exam submission not confirmed by server:', err);
+        if (err?.code === 'confirm-timeout' || err?.code === 'unavailable') {
+          throw new Error('لم يصل تأكيد الاستلام من الخادم بسبب ضعف الاتصال. أبقِ الصفحة مفتوحة واضغط تسليم مرة أخرى — إجاباتك محفوظة على جهازك.');
+        }
+        if (err?.code === 'permission-denied') {
+          throw new Error('رفض الخادم التسليم (قد يكون الاختبار مغلقًا أو الجلسة غير صالحة). سجّل الدخول من جديد ثم أعد المحاولة — إجاباتك محفوظة على جهازك.');
+        }
+        throw new Error('تعذّر حفظ التسليم على الخادم. أعد المحاولة — إجاباتك محفوظة على جهازك.');
       }
+      Object.assign(payload, alreadyStored);
+    } finally {
+      clearTimeout(timer);
     }
 
     this.clearDraft(exam.id, uid);

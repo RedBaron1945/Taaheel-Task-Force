@@ -3157,7 +3157,7 @@ export const ExamPortalView = {
         try { window.scrollTo({ top: 0, behavior: 'smooth' }); } catch (_) { window.scrollTo(0, 0); }
         await this.renderStudentPortal(container, student);
       } catch (err) {
-        Utils.showToast(err.message || 'حدث خطأ أثناء تسليم الاختبار', 'error');
+        Utils.showToast(err.message || 'حدث خطأ أثناء تسليم الاختبار', 'error', 8000);
         if (submitBtn) {
           submitBtn.disabled = false;
           submitBtn.textContent = 'تسليم الاختبار الآن';
