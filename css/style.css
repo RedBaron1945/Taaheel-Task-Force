@@ -377,20 +377,19 @@ header.sticky {
   transform: translateY(0) scale(0.97);
 }
 
-/* شرائط التمرير الناعمة */
-::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+/* إخفاء أشرطة التمرير الداخلية مع إبقاء التمرير سلساً */
+html,
+body,
+* {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
 }
-::-webkit-scrollbar-track {
-  background: transparent;
-}
-::-webkit-scrollbar-thumb {
-  background: rgba(100, 116, 139, 0.25);
-  border-radius: 9999px;
-}
-::-webkit-scrollbar-thumb:hover {
-  background: rgba(30, 58, 138, 0.4);
+html::-webkit-scrollbar,
+body::-webkit-scrollbar,
+*::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
 }
 
 /* Typography & Numerical Consistency: Force Arabic font inheritance everywhere */
@@ -589,4 +588,128 @@ input::placeholder {
 #exam-portal-root,
 .modal-dialog {
   overflow-wrap: break-word;
+}
+
+/* ============================================
+   Reading & Listening Mobile Accordion & Cards
+   ============================================ */
+.rl-folder-card {
+  border-radius: 16px;
+  border: 1px solid #e6e9f2;
+  background-color: #ffffff;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06);
+  overflow: hidden;
+  transition: border-color 200ms ease, box-shadow 200ms ease;
+}
+
+.rl-folder-card.is-open {
+  border: 1.5px solid #1e3a8a;
+  box-shadow: 0 4px 14px rgba(30, 58, 138, 0.1);
+}
+
+.rl-folder-card .inline-folder-toggle-row {
+  background-color: #ffffff;
+  transition: background-color 200ms ease;
+}
+
+.rl-folder-card.is-open .inline-folder-toggle-row {
+  background-color: rgba(30, 58, 138, 0.045);
+}
+
+.rl-folder-chevron-circle {
+  width: 28px;
+  height: 28px;
+  border-radius: 9999px;
+  background-color: #f1f5f9;
+  color: #475569;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: background-color 200ms ease, color 200ms ease;
+}
+
+.rl-folder-card.is-open .rl-folder-chevron-circle {
+  background-color: rgba(30, 58, 138, 0.12);
+  color: #1e3a8a;
+}
+
+.rl-folder-chevron-svg {
+  transition: transform 200ms ease;
+}
+
+.rl-folder-card.is-open .rl-folder-chevron-svg {
+  transform: rotate(180deg);
+}
+
+.rl-accordion-panel {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 250ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.rl-folder-card.is-open .rl-accordion-panel {
+  grid-template-rows: 1fr;
+}
+
+.rl-accordion-panel-inner {
+  overflow: hidden;
+}
+
+@keyframes rlCheckPop {
+  0% {
+    transform: scale(0.55);
+    opacity: 0.4;
+  }
+  65% {
+    transform: scale(1.14);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+.rl-check-pop {
+  animation: rlCheckPop 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.rl-progress-fill {
+  transition: width 320ms cubic-bezier(0.22, 1, 0.36, 1), background-color 200ms ease;
+}
+
+/* Review Screen Card Entrance */
+@keyframes reviewCardEnter {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.review-card-enter {
+  opacity: 0;
+  animation: reviewCardEnter 320ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rl-folder-card,
+  .rl-folder-card .inline-folder-toggle-row,
+  .rl-folder-chevron-circle,
+  .rl-folder-chevron-svg,
+  .rl-accordion-panel,
+  .rl-progress-fill {
+    transition: none !important;
+  }
+
+  .rl-check-pop,
+  .review-card-enter {
+    opacity: 1 !important;
+    transform: none !important;
+    animation: none !important;
+  }
 }

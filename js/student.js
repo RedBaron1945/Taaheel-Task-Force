@@ -6,97 +6,120 @@
 
 import { ProgressService } from './progressService.js';
 import { AssignmentService } from './assignmentService.js';
+import { AssignmentRegistrationService } from './assignmentRegistrationService.js';
+import { StudentRegistrationWizard } from './studentRegistrationWizard.js';
 import { Utils } from './utils.js';
 import { Storage } from './storage.js';
 import { UserService } from './userService.js';
+import { AttendanceService } from './attendanceService.js';
+import { AchievementService } from './achievementService.js';
 import { NotificationService } from './notificationService.js';
 import confetti from 'canvas-confetti';
 
 /**
  * Curated motivational sayings, slogans, and poetic verses for students
- * - 'slogan': 3-line format (Dark -> Royal Blue -> Amber/Brown)
- * - 'verse': 2-line poetic couplet (صدر وعجز)
- * Normalization: Cleaned without tatweel/kashida
+ * - 'slogan': lines with lighter navy normal weight and a single bold dark-gold (#92400e) highlight line
+ * - 'verse': 2-line poetic couplet (صدر وعجز) with ornamental divider and key phrases highlighted in #92400e
  */
 const MOTIVATIONAL_QUOTES = [
   {
     type: 'slogan',
     lines: [
-      { text: 'إذا لم تكن أسدا بالعزم ..', cls: 'text-slate-800 font-bold' },
-      { text: 'غزالًا في السبق', cls: 'text-blue-950 font-extrabold my-0.5' },
-      { text: 'فلا تتثعلب', cls: 'text-amber-800 font-black' }
+      { text: 'إذا لم تكن أسداً بالعزم' },
+      { text: 'غزالاً في السبق' },
+      { text: 'فلا تتثعلب', highlight: true }
     ]
   },
   {
     type: 'slogan',
     lines: [
-      { text: 'أنا لها ..', cls: 'text-blue-950 font-extrabold' },
-      { text: 'حتى أنالها', cls: 'text-amber-800 font-black' }
+      { text: 'أنا لها' },
+      { text: 'حتى أنالها', highlight: true }
     ]
   },
   {
     type: 'slogan',
     lines: [
-      { text: 'قوي التوكّل لا يُهزم ،', cls: 'text-slate-800 font-bold' },
-      { text: 'و مُلح الدعاء', cls: 'text-blue-950 font-extrabold my-0.5' },
-      { text: 'لا يُخذل', cls: 'text-amber-800 font-black' }
+      { text: 'قوي التوكّل لا يُهزم،' },
+      { text: 'ومُلحّ الدعاء' },
+      { text: 'لا يُخذل', highlight: true }
     ]
   },
   {
     type: 'slogan',
     lines: [
-      { text: 'أما تفاهة السير ..', cls: 'text-blue-950 font-extrabold' },
-      { text: 'فليست لك', cls: 'text-amber-800 font-black' }
+      { text: 'أما تفاهة السير' },
+      { text: 'فليست لك', highlight: true }
     ]
   },
   {
     type: 'slogan',
     lines: [
-      { text: 'فليس يجني ثمار الفوز يانعة ..', cls: 'text-slate-800 font-bold' },
-      { text: 'من جنة العلم', cls: 'text-blue-950 font-extrabold my-0.5' },
-      { text: 'إلا صادق الهمم', cls: 'text-amber-800 font-black' }
+      { text: 'فليس يجني ثمار الفوز يانعة' },
+      { text: 'من جنة العلم' },
+      { text: 'إلا صادق الهمم', highlight: true }
     ]
   },
   {
     type: 'slogan',
     lines: [
-      { text: 'لن تنال الراحة', cls: 'text-blue-950 font-extrabold' },
-      { text: 'بالراحة', cls: 'text-amber-800 font-black' }
+      { text: 'لن تنال الراحة' },
+      { text: 'بالراحة', highlight: true }
     ]
   },
   {
     type: 'slogan',
     lines: [
-      { text: 'إنما النصر', cls: 'text-blue-950 font-extrabold' },
-      { text: 'صبر ساعة', cls: 'text-amber-800 font-black' }
+      { text: 'إنما النصر' },
+      { text: 'صبر ساعة', highlight: true }
     ]
   },
   {
     type: 'verse',
-    lines: [
-      { text: 'سَنَظلُّ في جبل الرماة وخلفَنا', cls: 'text-slate-900 font-bold' },
-      { text: 'صَوتُ النبيّ يهُزنا لا تبرحوا', cls: 'text-amber-800 font-black mt-1' }
+    sadr: [
+      { text: 'سَنَظلُّ في ' },
+      { text: 'جبل الرماة', highlight: true },
+      { text: ' وخلفَنا' }
+    ],
+    ajuz: [
+      { text: 'صَوتُ النبيّ يهُزنا ' },
+      { text: 'لا تبرحوا', highlight: true }
     ]
   },
   {
     type: 'verse',
-    lines: [
-      { text: 'وذا الدِّينُ أَجدِر أنْ يَقُومَ بِهِ فَتًى', cls: 'text-slate-900 font-bold' },
-      { text: 'أَمِينٌ لِأَعبَاءِ الأَمَانَةِ حَامِلُ', cls: 'text-amber-800 font-black mt-1' }
+    sadr: [
+      { text: 'وذا الدِّينُ أَجدِر أنْ يَقُومَ بِهِ فَتًى' }
+    ],
+    ajuz: [
+      { text: 'أَمِينٌ', highlight: true },
+      { text: ' لِأَعبَاءِ ' },
+      { text: 'الأَمَانَةِ', highlight: true },
+      { text: ' حَامِلُ' }
     ]
   },
   {
     type: 'verse',
-    lines: [
-      { text: 'ليست جُهودُ المرءِ تصنعُ مجدهُ', cls: 'text-slate-900 font-bold' },
-      { text: 'إن لَم يكُن توفيقُهُ مِن خالِقه', cls: 'text-amber-800 font-black mt-1' }
+    sadr: [
+      { text: 'ليست جُهودُ المرءِ تصنعُ مجدهُ' }
+    ],
+    ajuz: [
+      { text: 'إن لَم يكُن ' },
+      { text: 'توفيقُهُ مِن خالِقه', highlight: true }
     ]
   },
   {
     type: 'verse',
-    lines: [
-      { text: 'أنتَ الرّجاءُ وأنتَ ذُخرُ الأمّةِ', cls: 'text-slate-900 font-bold' },
-      { text: 'وَبِكَ الثغورُ سَتَمتَلي في رِفعَةِ', cls: 'text-amber-800 font-black mt-1' }
+    sadr: [
+      { text: 'أنتَ ' },
+      { text: 'الرّجاءُ', highlight: true },
+      { text: ' وأنتَ ' },
+      { text: 'ذُخرُ الأمّةِ', highlight: true }
+    ],
+    ajuz: [
+      { text: 'وَبِكَ ' },
+      { text: 'الثغورُ', highlight: true },
+      { text: ' سَتَمتَلي في رِفعَةِ' }
     ]
   }
 ];
@@ -107,9 +130,12 @@ export const StudentView = {
   _countdownInterval: null,
   _lastAssignmentHandler: null,
   _quoteInterval: null,
+  _quoteScrollTimeout: null,
+  _quoteScrollHandler: null,
   _reorderTimeout: null,
   _currentQuoteIndex: 0,
   _isQuotePaused: false,
+  _isQuoteScrollPaused: false,
   _isQuoteAnimating: false,
   _quoteTouchStartX: 0,
 
@@ -159,9 +185,57 @@ export const StudentView = {
   },
 
   /**
-   * Render the student view into container
+   * Extract student's first name cleanly (preserving compound Arabic first names like «عبد الله»)
    */
-  async render(container, student) {
+  getFirstName(fullName) {
+    const cleaned = String(fullName || '').trim().replace(/\s+/g, ' ');
+    if (!cleaned) return '';
+    const parts = cleaned.split(' ');
+    if (parts.length >= 2 && /^(عبد|أبو|ابو|أبي|ابي|أم|ام)$/.test(parts[0])) {
+      return `${parts[0]} ${parts[1]}`;
+    }
+    return parts[0];
+  },
+
+  /**
+   * Update the hero conditional message, progress track visibility, and percentage
+   * Modes:
+   * - 'unavailable': No assignments available -> «سنُعلمك عند فتح التسجيل» & hide progress bar
+   * - 'ready': Registration open / enrolled but 0% -> «استعن بالله وابدأ بأول تكليف» & show bar at 0%
+   * - 'started': Progress > 0 -> «N من M تكاليف · X%» & show bar at X%
+   */
+  updateHeroProgress({ mode = 'ready', completedCount = 0, totalCount = 0, percentage = 0 } = {}) {
+    const pct = Math.max(0, Math.min(100, Math.round(Number(percentage) || 0)));
+    const safeCompleted = Math.max(0, Number(completedCount) || 0);
+    const safeTotal = Math.max(0, Number(totalCount) || 0);
+
+    const trackEl = document.getElementById('student-hero-bar-track');
+    const barEl = document.getElementById('student-hero-bar');
+    const textEl = document.getElementById('student-hero-progress-text');
+
+    if (mode === 'unavailable') {
+      if (textEl) textEl.textContent = 'سنُعلمك عند فتح التسجيل';
+      if (trackEl) trackEl.classList.add('hidden');
+      if (barEl) barEl.style.width = '0%';
+      return;
+    }
+
+    if (trackEl) trackEl.classList.remove('hidden');
+    if (barEl) barEl.style.width = `${pct}%`;
+
+    if (textEl) {
+      if (mode === 'started' && (pct > 0 || safeCompleted > 0)) {
+        textEl.textContent = `${safeCompleted} من ${safeTotal} تكاليف · ${pct}%`;
+      } else {
+        textEl.textContent = 'استعن بالله وابدأ بأول تكليف';
+      }
+    }
+  },
+
+  /**
+   * Render the Student Portal into container
+   */
+  async render(container, student, { forceRefresh = false } = {}) {
     if (!container || !student) return;
 
     if (this._countdownInterval) {
@@ -172,174 +246,796 @@ export const StudentView = {
       clearInterval(this._quoteInterval);
       this._quoteInterval = null;
     }
+    if (this._quoteScrollTimeout) {
+      clearTimeout(this._quoteScrollTimeout);
+      this._quoteScrollTimeout = null;
+    }
+    if (this._quoteScrollHandler) {
+      window.removeEventListener('scroll', this._quoteScrollHandler);
+      this._quoteScrollHandler = null;
+    }
     if (this._reorderTimeout) {
       clearTimeout(this._reorderTimeout);
       this._reorderTimeout = null;
     }
 
+    const firstName = this.getFirstName(student.name);
+
     container.innerHTML = `
-      <div class="space-y-5">
-        <!-- Student Hero Banner with Islamic Geometric Trim & Royal Blue -->
-        <section class="card bg-gradient-to-l from-slate-950 via-blue-950 to-blue-900 text-white p-6 sm:p-7 rounded-3xl shadow-xl shadow-blue-950/20 border border-amber-400/35 relative overflow-hidden transition-all">
+      <div class="space-y-3">
+        <!-- Student Hero Banner with Islamic Geometric Trim & Royal Blue + Gold -->
+        <section class="card bg-gradient-to-l from-slate-950 via-blue-950 to-blue-900 text-white p-5 sm:p-6 rounded-3xl shadow-xl shadow-blue-950/20 border border-amber-400/35 relative overflow-hidden transition-all">
           <!-- Subtle Islamic Geometric Pattern Backdrop -->
           <div class="absolute inset-0 bg-[radial-gradient(#f59e0b_1px,transparent_1px)] opacity-[0.07] [background-size:20px_20px] pointer-events-none"></div>
-          <div class="absolute top-0 right-0 -mr-16 -mt-16 w-64 h-64 bg-amber-500/10 rounded-full blur-3xl pointer-events-none"></div>
-          <div class="absolute bottom-0 left-0 -ml-16 -mb-16 w-64 h-64 bg-blue-500/10 rounded-full blur-3xl pointer-events-none"></div>
+          <div class="absolute top-0 right-0 -mr-16 -mt-16 w-56 h-56 bg-amber-500/10 rounded-full blur-3xl pointer-events-none"></div>
+          <div class="absolute bottom-0 left-0 -ml-16 -mb-16 w-56 h-56 bg-blue-500/10 rounded-full blur-3xl pointer-events-none"></div>
 
-          <div class="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-5">
-            <div class="space-y-2 flex-1 min-w-0">
+          <div class="relative z-10 space-y-3.5">
+            <div class="space-y-2 min-w-0">
               <div id="student-hero-badges" class="flex items-center gap-2 flex-wrap">
                 ${student.mahadName ? `
-                  <span class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-black text-amber-300 bg-amber-500/20 border border-amber-400/50 backdrop-blur-md shadow-xs">
-                    <span class="text-amber-200 font-bold">محضن:</span>
-                    <span class="text-white font-extrabold tracking-wide">${Utils.escapeHtml(student.mahadName)}</span>
+                  <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl text-[11px] font-bold text-amber-300 bg-amber-500/15 border border-amber-400/40 backdrop-blur-md">
+                    <span class="text-amber-200/90 font-semibold">المحضن:</span>
+                    <span class="text-white font-extrabold">${Utils.escapeHtml(student.mahadName)}</span>
                   </span>
                 ` : ''}
               </div>
 
-              <h2 class="text-2xl sm:text-3xl lg:text-4xl font-black tracking-tight text-white flex items-center gap-2.5">
-                <span>مرحبًا، ${Utils.escapeHtml(student.name)}</span>
-                <span class="text-amber-400 text-2xl animate-bounce">👋</span>
-              </h2>
+              <h2 class="text-xl sm:text-2xl lg:text-3xl font-black tracking-tight text-white whitespace-nowrap truncate leading-snug">حيّاك الله، ${Utils.escapeHtml(firstName)} <span class="inline-block align-middle" aria-hidden="true">👋</span></h2>
             </div>
 
-            <!-- Subtle Vertical Line Linking Narrative & Overall Status -->
-            <div class="hidden md:block w-px self-stretch bg-gradient-to-b from-transparent via-amber-400/30 to-transparent mx-1"></div>
-            
-            <!-- Overall Progress Summary with Dynamic Circular Progress Ring -->
-            <div id="student-hero-score" class="flex items-center gap-4 bg-white/10 hover:bg-white/[0.14] transition-all backdrop-blur-md p-4 sm:p-5 rounded-2xl border border-amber-400/40 self-start md:self-auto shrink-0 shadow-lg shadow-black/10">
-              <div class="relative w-14 h-14 shrink-0 flex items-center justify-center">
-                <svg class="w-14 h-14 -rotate-90" viewBox="0 0 56 56">
-                  <circle cx="28" cy="28" r="22" class="text-blue-900/90 stroke-current" stroke-width="4.5" fill="transparent" />
-                  <circle id="student-hero-ring" cx="28" cy="28" r="22" class="text-amber-400 stroke-current transition-all duration-700 ease-out" stroke-width="4.5" stroke-linecap="round" fill="transparent" stroke-dasharray="138.2" stroke-dashoffset="138.2" />
-                </svg>
-                <div class="absolute inset-0 flex items-center justify-center text-amber-300">
-                  <svg class="w-5 h-5 text-amber-300" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M13 10V3L4 14h7v7l9-11h-7z" />
-                  </svg>
-                </div>
+            <!-- Conditional Hero Status & Horizontal Progress Bar -->
+            <div id="student-hero-score" class="pt-0.5 space-y-2">
+              <div class="flex items-center justify-between gap-3">
+                <span id="student-hero-progress-text" class="text-xs sm:text-sm font-bold text-amber-100/95 truncate tabular-nums">سنُعلمك عند فتح التسجيل</span>
               </div>
-
-              <div class="text-right">
-                <div class="text-xs text-amber-200/90 font-medium">نسبة الإنجاز العامة</div>
-                <div class="text-2xl sm:text-3xl font-extrabold text-amber-300 tabular-nums tracking-tight" id="student-hero-pct">—%</div>
+              <div id="student-hero-bar-track" class="hidden w-full h-2 rounded-full bg-white/15 overflow-hidden">
+                <div id="student-hero-bar" class="h-full rounded-full bg-gradient-to-l from-amber-300 to-amber-500 transition-all duration-700 ease-out" style="width: 0%"></div>
               </div>
             </div>
           </div>
         </section>
 
+        <!-- Cumulative Attendance Strip («محصلة حضورك») -->
+        <section id="student-attendance-counter" aria-label="محصلة حضورك" class="rounded-2xl bg-white border border-stone-200 shadow-2xs overflow-hidden">
+          <div class="px-4 py-2.5 border-b border-stone-100 flex items-center justify-between gap-2">
+            <h3 class="text-xs sm:text-sm font-extrabold text-slate-900">محصلة حضورك</h3>
+            <span id="student-att-month-total" class="text-[11px] font-bold text-stone-400 tabular-nums whitespace-nowrap">من 0 لقاء</span>
+          </div>
+          <div class="grid grid-cols-3 divide-x divide-x-reverse divide-stone-100">
+            <button type="button" data-att-detail="present" class="student-att-counter-btn group flex flex-col items-center justify-center gap-0.5 py-3 px-2 hover:bg-stone-50/80 transition-colors cursor-pointer active:bg-stone-100/70" title="انقر لعرض تفاصيل أيام الحضور">
+              <div id="student-att-present-count" class="text-lg sm:text-xl font-black text-stone-400 tabular-nums leading-tight">0</div>
+              <div class="text-[11px] sm:text-xs font-semibold text-stone-500">الحضور</div>
+            </button>
+            <button type="button" data-att-detail="absent" class="student-att-counter-btn group flex flex-col items-center justify-center gap-0.5 py-3 px-2 hover:bg-stone-50/80 transition-colors cursor-pointer active:bg-stone-100/70" title="انقر لعرض تفاصيل أيام الغياب">
+              <div id="student-att-absent-count" class="text-lg sm:text-xl font-black text-stone-400 tabular-nums leading-tight">0</div>
+              <div class="text-[11px] sm:text-xs font-semibold text-stone-500">غياب</div>
+            </button>
+            <button type="button" data-att-detail="excused" class="student-att-counter-btn group flex flex-col items-center justify-center gap-0.5 py-3 px-2 hover:bg-stone-50/80 transition-colors cursor-pointer active:bg-stone-100/70" title="انقر لعرض تفاصيل أيام الاعتذار">
+              <div id="student-att-excused-count" class="text-lg sm:text-xl font-black text-stone-400 tabular-nums leading-tight">0</div>
+              <div class="text-[11px] sm:text-xs font-semibold text-stone-500">اعتذار</div>
+            </button>
+          </div>
+        </section>
+
+        <!-- Lighter Secondary Single-Line Row («سجل إنجازي») — Unified RTL-Start Icon -->
+        <button
+          type="button"
+          id="student-achievement-record-btn"
+          class="w-full flex items-center justify-between gap-3 px-4 py-2.5 rounded-2xl bg-white/80 hover:bg-stone-50/90 border border-stone-200/75 transition-colors cursor-pointer active:scale-[0.99] text-right group"
+        >
+          <div class="flex items-center gap-3 min-w-0 whitespace-nowrap overflow-hidden">
+            <div class="w-8 h-8 rounded-full bg-stone-100/90 text-blue-950/75 flex items-center justify-center shrink-0">
+              <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/>
+              </svg>
+            </div>
+            <div class="flex items-center gap-1.5 min-w-0 overflow-hidden">
+              <span class="text-xs sm:text-sm font-bold text-slate-800 shrink-0">سجل إنجازي</span>
+              <span class="text-stone-300 shrink-0" aria-hidden="true">·</span>
+              <span class="text-xs font-medium text-stone-500 truncate">تكاليفك السابقة</span>
+            </div>
+          </div>
+          <svg class="w-4 h-4 text-stone-400 group-hover:text-blue-950 transition-colors shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"/>
+          </svg>
+        </button>
+
+        <!-- Primary Registration Status Card («حالة التسجيل») -->
+        <section id="student-registration-status-card" aria-label="حالة التسجيل"></section>
+
         <!-- Prominent Centered Remaining Days Countdown Widget -->
-        <div id="student-deadline-pill" class="w-full flex justify-center items-center my-2 sm:my-3"></div>
+        <div id="student-deadline-pill" class="w-full flex justify-center items-center empty:hidden"></div>
 
         <!-- Section Header -->
-        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-b border-stone-200 pb-3">
+        <div id="student-section-header-row" class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1 border-b border-stone-200 pb-3">
           <div class="flex items-center gap-2.5 flex-wrap">
-            <h3 id="student-section-heading" class="text-lg font-bold text-slate-900">خطة التكاليف المقررة</h3>
+            <h3 id="student-section-heading" class="text-base sm:text-lg font-bold text-slate-900">خطة التكاليف المقررة</h3>
             <span class="text-xs font-semibold text-stone-500 tabular-nums" id="student-assignments-count">—</span>
           </div>
         </div>
 
         <!-- Course-Registration Table Slot (shown before enrollment or when new types are published) -->
-        <div id="student-registration-slot" class="space-y-4 hidden"></div>
+        <div id="student-registration-slot" class="space-y-3 hidden"></div>
 
         <!-- Assignments Container -->
-        <div id="student-assignments-list" class="space-y-4">
+        <div id="student-assignments-list" class="space-y-3">
           <div class="text-center py-12 text-slate-400">جارٍ تحميل التكاليف...</div>
         </div>
 
-        <!-- Poetic Wisdom & Motivational Quotes Carousel at the Bottom of the Page -->
-        <section id="student-quote-card" class="relative mt-8 mb-4 overflow-hidden rounded-2xl bg-gradient-to-r from-amber-50/70 via-stone-50 to-amber-50/70 border border-amber-300/40 p-5 sm:p-6 shadow-xs text-center select-none group" role="region" aria-label="مقولة تحفيزية">
-          <div class="absolute inset-0 bg-[radial-gradient(#c4973b_1px,transparent_1px)] opacity-10 [background-size:16px_16px] pointer-events-none"></div>
-          
-          <div class="relative z-10 max-w-xl mx-auto flex items-center justify-between gap-2 sm:gap-4">
-            <!-- Previous Quote Button -->
-            <button type="button" id="quote-prev-btn" class="w-8 h-8 sm:w-9 sm:h-9 rounded-full flex items-center justify-center text-stone-400 hover:text-amber-800 hover:bg-amber-100/70 active:scale-90 transition-all opacity-40 group-hover:opacity-100 focus:opacity-100 focus:outline-hidden focus:ring-2 focus:ring-amber-500/40 cursor-pointer shrink-0" aria-label="العبارة السابقة" title="العبارة السابقة">
-              <svg class="w-4 h-4 rotate-180" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <!-- Poetic Wisdom & Motivational Quotes Card (Fixed 24px Top Spacing) -->
+        <section
+          id="student-quote-card"
+          class="relative !mt-6 mb-10 sm:mb-12 overflow-hidden rounded-[21px] bg-gradient-to-br from-[#fdfaf1] via-[#faf5e7] to-[#f4e8ce] border border-[#c4973b]/55 py-4 px-4 sm:py-5 sm:px-5 min-h-[11.5rem] sm:min-h-[12rem] flex flex-col justify-between shadow-[0_8px_24px_rgba(180,130,20,0.12)] text-center select-none group"
+          role="region"
+          aria-roledescription="carousel"
+          aria-label="وقفة تحفيزية"
+        >
+          <!-- Crisp Quarter 8-Point Islamic Star — Top Right (7.5% opacity) -->
+          <svg class="absolute top-0 right-0 w-24 h-24 sm:w-28 sm:h-28 text-[#92691f] opacity-[0.075] pointer-events-none" viewBox="0 0 100 100" fill="none" aria-hidden="true">
+            <path d="M100 76 L82.4 42.5 L46.3 53.7 L57.5 17.6 L24 0 L100 0 Z" fill="currentColor" fill-opacity="0.18" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />
+            <path d="M100 48 L88.9 26.8 L66.1 33.9 L73.2 11.1 L52 0" stroke="currentColor" stroke-width="1.15" stroke-linejoin="round" />
+            <line x1="100" y1="0" x2="46.3" y2="53.7" stroke="currentColor" stroke-width="0.9" />
+            <circle cx="100" cy="0" r="14" stroke="currentColor" stroke-width="1.1" />
+          </svg>
+
+          <!-- Crisp Quarter 8-Point Islamic Star — Bottom Left (7.5% opacity) -->
+          <svg class="absolute bottom-0 left-0 w-24 h-24 sm:w-28 sm:h-28 text-[#92691f] opacity-[0.075] rotate-180 pointer-events-none" viewBox="0 0 100 100" fill="none" aria-hidden="true">
+            <path d="M100 76 L82.4 42.5 L46.3 53.7 L57.5 17.6 L24 0 L100 0 Z" fill="currentColor" fill-opacity="0.18" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />
+            <path d="M100 48 L88.9 26.8 L66.1 33.9 L73.2 11.1 L52 0" stroke="currentColor" stroke-width="1.15" stroke-linejoin="round" />
+            <line x1="100" y1="0" x2="46.3" y2="53.7" stroke="currentColor" stroke-width="0.9" />
+            <circle cx="100" cy="0" r="14" stroke="currentColor" stroke-width="1.1" />
+          </svg>
+
+          <!-- Top Small Gold Label & Single ۞ Ornamental Divider -->
+          <div class="relative z-10 flex flex-col items-center gap-1 mb-2">
+            <span class="text-[11px] font-extrabold tracking-wide text-[#92691f]">وقفة</span>
+            <div class="flex items-center justify-center gap-2.5">
+              <span class="w-10 h-px bg-gradient-to-l from-[#b48214]/40 to-transparent"></span>
+              <span class="text-[#92691f]/80 text-sm leading-none" style="font-family: var(--font-calligraphy), serif;" aria-hidden="true">۞</span>
+              <span class="w-10 h-px bg-gradient-to-r from-[#b48214]/40 to-transparent"></span>
+            </div>
+          </div>
+
+          <div class="relative z-10 max-w-xl w-full mx-auto flex items-center justify-between gap-2 sm:gap-4 flex-1">
+            <!-- Right Arrow: Previous Quote (32px gold-bordered circle, brown chevron) -->
+            <button
+              type="button"
+              id="quote-prev-btn"
+              class="inline-flex w-8 h-8 rounded-full items-center justify-center border border-[#c4973b]/45 bg-[#fffdf7]/80 text-[#78350f] hover:bg-amber-50 hover:border-[#b48214]/70 active:scale-90 transition-all focus:outline-hidden focus:ring-2 focus:ring-amber-500/40 cursor-pointer shrink-0 shadow-2xs"
+              aria-label="العبارة السابقة"
+              title="العبارة السابقة"
+            >
+              <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M9 5l7 7-7 7" />
               </svg>
             </button>
 
-            <!-- Dynamic Quote Container with Smooth Fade Transition -->
-            <div id="quote-content-wrapper" class="flex-1 min-w-0 transition-opacity duration-350 ease-in-out">
-              <div class="flex items-center justify-center gap-2 mb-2 opacity-75">
-                <span class="w-8 h-px bg-gradient-to-l from-amber-500 to-transparent"></span>
-                <span class="text-amber-700 text-xs">✦</span>
-                <span class="w-8 h-px bg-gradient-to-r from-amber-500 to-transparent"></span>
-              </div>
-
-              <blockquote id="quote-text-container" class="font-serif min-h-[4.75rem] flex flex-col items-center justify-center" style="font-family: var(--font-calligraphy), serif;">
+            <!-- Dynamic Quote Container with 400ms Fade + TranslateY(8px) Transition & Stable Min-Height -->
+            <div id="quote-content-wrapper" class="flex-1 min-w-0 transition-[opacity,transform] duration-[400ms] ease-out flex flex-col items-center justify-center">
+              <blockquote id="quote-text-container" class="font-serif min-h-[5.75rem] sm:min-h-[6rem] flex flex-col items-center justify-center" style="font-family: var(--font-calligraphy), serif;">
                 <!-- Populated dynamically -->
               </blockquote>
-
-              <div class="flex items-center justify-center gap-2 mt-2 opacity-75">
-                <span class="w-8 h-px bg-gradient-to-l from-amber-500 to-transparent"></span>
-                <span class="text-amber-700 text-xs">✦</span>
-                <span class="w-8 h-px bg-gradient-to-r from-amber-500 to-transparent"></span>
-              </div>
+              <p id="quote-author-container" class="text-[11px] font-semibold text-[#92691f]/80 mt-1 hidden"></p>
             </div>
 
-            <!-- Next Quote Button -->
-            <button type="button" id="quote-next-btn" class="w-8 h-8 sm:w-9 sm:h-9 rounded-full flex items-center justify-center text-stone-400 hover:text-amber-800 hover:bg-amber-100/70 active:scale-90 transition-all opacity-40 group-hover:opacity-100 focus:opacity-100 focus:outline-hidden focus:ring-2 focus:ring-amber-500/40 cursor-pointer shrink-0" aria-label="العبارة التالية" title="العبارة التالية">
-              <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M9 5l7 7-7 7" />
+            <!-- Left Arrow: Next Quote (32px gold-bordered circle, brown chevron) -->
+            <button
+              type="button"
+              id="quote-next-btn"
+              class="inline-flex w-8 h-8 rounded-full items-center justify-center border border-[#c4973b]/45 bg-[#fffdf7]/80 text-[#78350f] hover:bg-amber-50 hover:border-[#b48214]/70 active:scale-90 transition-all focus:outline-hidden focus:ring-2 focus:ring-amber-500/40 cursor-pointer shrink-0 shadow-2xs"
+              aria-label="العبارة التالية"
+              title="العبارة التالية"
+            >
+              <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M15 19l-7-7 7-7" />
               </svg>
             </button>
           </div>
 
-          <!-- Pagination Indicator Dots -->
-          <div id="quote-dots-container" class="relative z-10 flex items-center justify-center gap-1.5 mt-3 pt-1" role="tablist" aria-label="مؤشرات العبارات">
-            <!-- Populated dynamically -->
+          <!-- Compact Counter (N / 11) -->
+          <div class="relative z-10 flex items-center justify-center mt-2">
+            <span id="quote-counter" dir="ltr" class="text-[11px] font-bold text-[#92691f]/75 tabular-nums">1 / ${MOTIVATIONAL_QUOTES.length}</span>
           </div>
         </section>
       </div>
     `;
 
-    await this.refresh(student);
+    container.querySelectorAll('.student-att-counter-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const statusKey = btn.dataset.attDetail || 'present';
+        this.openAttendanceDetailsModal(statusKey);
+      });
+    });
+
+    container.querySelector('#student-achievement-record-btn')?.addEventListener('click', () => {
+      this.openAchievementRecordModal();
+    });
+
+    await this.refresh(student, { forceRefresh });
     this.initQuoteCarousel();
   },
 
   /**
-   * Refresh stats, registration table (if needed), and enrolled assignment cards
+   * Inline registration no longer uses blocking overlay modals on tab switch
    */
-  async refresh(student) {
+  async checkBlockingRegistrationGate() {
+    return false;
+  },
 
-    // Hydrate enrolledAssignmentIds from local cache if undefined on student object
-    if (!Array.isArray(student.enrolledAssignmentIds)) {
-      try {
-        const storedUser = UserService.getAllLocalUsers().find(u => u.id === student.id);
-        if (storedUser && Array.isArray(storedUser.enrolledAssignmentIds)) {
-          student.enrolledAssignmentIds = [...storedUser.enrolledAssignmentIds];
-        } else {
-          const backupRaw = localStorage.getItem('taheel_student_enroll_' + student.id);
-          if (backupRaw) {
-            const parsed = JSON.parse(backupRaw);
-            if (Array.isArray(parsed)) student.enrolledAssignmentIds = parsed;
-          }
-        }
-      } catch (_) {}
+  /**
+   * Format YYYY-MM-DD into natural Arabic day + date with Latin digits:
+   * e.g. "الأحد، 15 نوفمبر 2026"
+   */
+  _formatAttendanceDayAndDate(dateStr) {
+    if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(String(dateStr))) {
+      return { weekday: '', formattedDate: String(dateStr || '—') };
+    }
+    const [y, m, d] = String(dateStr).split('-').map(Number);
+    const dt = new Date(y, m - 1, d);
+    const weekdays = ['الأحد', 'الإثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
+    const months = [
+      'يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو',
+      'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'
+    ];
+    return {
+      weekday: weekdays[dt.getDay()] || '',
+      formattedDate: `${d} ${months[m - 1] || ''} ${y}`
+    };
+  },
+
+  /**
+   * Update the cumulative attendance strip values in-place (from first record to latest; gray when 0)
+   */
+  renderAttendanceCounter(summary) {
+    if (!summary) return;
+    this._latestAttendanceSummary = summary;
+    const presentEl = document.getElementById('student-att-present-count');
+    const absentEl = document.getElementById('student-att-absent-count');
+    const excusedEl = document.getElementById('student-att-excused-count');
+    const monthTotalEl = document.getElementById('student-att-month-total');
+
+    const presentVal = Number(summary.presentCount ?? 0);
+    const absentVal = Number(summary.absentCount ?? 0);
+    const excusedVal = Number(summary.excusedCount ?? 0);
+    const totalVal = Number(summary.totalRecorded ?? (presentVal + absentVal + excusedVal));
+
+    const applyCountStyle = (el, val, positiveColorCls) => {
+      if (!el) return;
+      el.textContent = String(val);
+      el.className = `text-lg sm:text-xl font-black tabular-nums leading-tight ${val > 0 ? positiveColorCls : 'text-stone-400'}`;
+    };
+
+    applyCountStyle(presentEl, presentVal, 'text-emerald-700');
+    applyCountStyle(absentEl, absentVal, 'text-rose-600');
+    applyCountStyle(excusedEl, excusedVal, 'text-amber-700');
+
+    if (monthTotalEl) {
+      if (totalVal > 0) {
+        const attendanceRate = Math.round((presentVal / totalVal) * 100);
+        monthTotalEl.textContent = `من ${totalVal} لقاء · ${attendanceRate}%`;
+      } else {
+        monthTotalEl.textContent = 'من 0 لقاء';
+      }
     }
 
-    const allAssignments = await AssignmentService.getAllAssignments();
-    const reg = AssignmentService.getStudentRegistrationStatus(allAssignments, student);
+    // If the attendance details modal is open, keep its content synced live
+    const openModal = document.getElementById('student-attendance-detail-modal');
+    if (openModal && openModal.dataset.activeStatus) {
+      this._renderAttendanceModalContent(openModal, openModal.dataset.activeStatus);
+    }
+  },
 
+  /**
+   * Open attendance details modal showing exact Arabic day & date for each status
+   */
+  openAttendanceDetailsModal(initialStatus = 'present') {
+    let modal = document.getElementById('student-attendance-detail-modal');
+    if (modal) modal.remove();
+
+    modal = document.createElement('div');
+    modal.id = 'student-attendance-detail-modal';
+    modal.className = 'fixed inset-0 z-[70] flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs';
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
+    modal.setAttribute('aria-label', 'تفاصيل سجل الحضور');
+
+    const closeModal = () => {
+      document.removeEventListener('keydown', onEsc);
+      modal.remove();
+    };
+    const onEsc = (e) => {
+      if (e.key === 'Escape') closeModal();
+    };
+    document.addEventListener('keydown', onEsc);
+    modal.addEventListener('click', (e) => {
+      if (e.target === modal) closeModal();
+    });
+    modal._closeHandler = closeModal;
+
+    document.body.appendChild(modal);
+    this._renderAttendanceModalContent(modal, initialStatus);
+  },
+
+  _renderAttendanceModalContent(modal, activeStatus = 'present') {
+    const summary = this._latestAttendanceSummary || {
+      presentCount: 0,
+      absentCount: 0,
+      excusedCount: 0,
+      presentDates: [],
+      absenceDates: [],
+      excusedDates: [],
+      presentRecords: [],
+      absentRecords: [],
+      excusedRecords: []
+    };
+
+    const statusMeta = {
+      present: {
+        title: 'تفاصيل الحضور',
+        tabLabel: 'الحضور',
+        verb: 'حضرت',
+        count: summary.presentCount ?? 0,
+        records: Array.isArray(summary.presentRecords) && summary.presentRecords.length > 0
+          ? summary.presentRecords
+          : (summary.presentDates || []).map(d => ({ date: d, notes: '' })),
+        dotCls: 'bg-emerald-600',
+        activeTabCls: 'bg-emerald-700 text-white border-emerald-700',
+        idleTabCls: 'bg-emerald-50/70 text-emerald-900 border-emerald-200 hover:bg-emerald-100/70',
+        rowAccentCls: 'bg-emerald-50/50 border-emerald-200/80',
+        badgeCls: 'bg-emerald-100 text-emerald-900',
+        emptyMsg: 'لا توجد سجلات حضور مسجّلة بعد.'
+      },
+      absent: {
+        title: 'تفاصيل الغياب',
+        tabLabel: 'غياب',
+        verb: 'غبت',
+        count: summary.absentCount ?? 0,
+        records: Array.isArray(summary.absentRecords) && summary.absentRecords.length > 0
+          ? summary.absentRecords
+          : (summary.absenceDates || []).map(d => ({ date: d, notes: '' })),
+        dotCls: 'bg-rose-500',
+        activeTabCls: 'bg-rose-700 text-white border-rose-700',
+        idleTabCls: 'bg-rose-50/70 text-rose-900 border-rose-200 hover:bg-rose-100/70',
+        rowAccentCls: 'bg-rose-50/50 border-rose-200/80',
+        badgeCls: 'bg-rose-100 text-rose-900',
+        emptyMsg: 'لا يوجد أي غياب مسجّل بحمد الله.'
+      },
+      excused: {
+        title: 'تفاصيل الاعتذار',
+        tabLabel: 'اعتذار',
+        verb: 'اعتذرت',
+        count: summary.excusedCount ?? 0,
+        records: Array.isArray(summary.excusedRecords) && summary.excusedRecords.length > 0
+          ? summary.excusedRecords
+          : (summary.excusedDates || []).map(d => ({ date: d, notes: '' })),
+        dotCls: 'bg-amber-500',
+        activeTabCls: 'bg-amber-600 text-white border-amber-600',
+        idleTabCls: 'bg-amber-50/80 text-amber-950 border-amber-300 hover:bg-amber-100/80',
+        rowAccentCls: 'bg-amber-50/50 border-amber-200/80',
+        badgeCls: 'bg-amber-100 text-amber-950',
+        emptyMsg: 'لا توجد اعتذارات مسجّلة.'
+      }
+    };
+
+    const currentKey = statusMeta[activeStatus] ? activeStatus : 'present';
+    const meta = statusMeta[currentKey];
+    modal.dataset.activeStatus = currentKey;
+
+    const tabsHtml = ['present', 'absent', 'excused'].map(key => {
+      const m = statusMeta[key];
+      const isActive = key === currentKey;
+      return `
+        <button
+          type="button"
+          data-att-modal-tab="${key}"
+          class="student-att-modal-tab flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl text-xs font-bold border transition-all cursor-pointer whitespace-nowrap ${isActive ? m.activeTabCls : m.idleTabCls}"
+        >
+          <span class="w-1.5 h-1.5 rounded-full ${isActive ? 'bg-white' : m.dotCls}" aria-hidden="true"></span>
+          <span>${m.tabLabel}</span>
+          <span class="px-1.5 py-0.5 rounded-md text-[11px] font-black tabular-nums ${isActive ? 'bg-white/20 text-white' : 'bg-white/80 text-slate-800'}">${m.count}</span>
+        </button>
+      `;
+    }).join('');
+
+    const rowsHtml = meta.records.length === 0
+      ? `
+        <div class="py-10 px-4 text-center rounded-2xl border border-stone-200 bg-white">
+          <p class="text-xs sm:text-sm font-bold text-stone-600">${meta.emptyMsg}</p>
+        </div>
+      `
+      : `
+        <div class="space-y-2">
+          ${meta.records.map((rec, idx) => {
+            const { weekday, formattedDate } = this._formatAttendanceDayAndDate(rec.date);
+            const sentence = weekday
+              ? `${meta.verb} يوم ${weekday} تاريخ ${formattedDate}`
+              : `${meta.verb} بتاريخ ${formattedDate}`;
+            return `
+              <div class="p-3.5 rounded-xl border ${meta.rowAccentCls} bg-white flex items-start justify-between gap-3">
+                <div class="space-y-1 min-w-0 flex-1">
+                  <div class="flex items-center gap-2 flex-wrap">
+                    <span class="w-2 h-2 rounded-full ${meta.dotCls} shrink-0" aria-hidden="true"></span>
+                    <span class="text-xs sm:text-sm font-bold text-slate-900 leading-relaxed tabular-nums">${Utils.escapeHtml(sentence)}</span>
+                  </div>
+                  ${rec.notes ? `<p class="text-[11px] text-stone-600 pr-4 leading-relaxed">ملاحظة: ${Utils.escapeHtml(rec.notes)}</p>` : ''}
+                </div>
+                <span class="text-[11px] font-black px-2 py-0.5 rounded-md tabular-nums shrink-0 ${meta.badgeCls}">${idx + 1}</span>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      `;
+
+    modal.innerHTML = `
+      <div class="bg-white rounded-3xl max-w-lg w-full max-h-[85vh] flex flex-col shadow-2xl border border-stone-200 overflow-hidden text-slate-900">
+        <!-- Header -->
+        <div class="px-5 py-4 border-b border-stone-200 flex items-center justify-between gap-3 shrink-0">
+          <div class="flex items-center gap-2">
+            <span class="w-2.5 h-2.5 rounded-full ${meta.dotCls}" aria-hidden="true"></span>
+            <h3 class="text-base sm:text-lg font-black text-slate-900">${meta.title}</h3>
+            <span class="text-xs font-black px-2 py-0.5 rounded-lg tabular-nums ${meta.badgeCls}">${meta.count}</span>
+          </div>
+          <button type="button" id="student-att-modal-close" class="w-9 h-9 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-600 font-bold text-lg flex items-center justify-center cursor-pointer shrink-0" aria-label="إغلاق">&times;</button>
+        </div>
+
+        <!-- Status Switcher Tabs -->
+        <div class="px-5 pt-3.5 pb-2 bg-stone-50/70 border-b border-stone-200/80 flex items-center gap-2 shrink-0">
+          ${tabsHtml}
+        </div>
+
+        <!-- Records List -->
+        <div class="p-4 sm:p-5 overflow-y-auto flex-1 bg-stone-50/40">
+          ${rowsHtml}
+        </div>
+
+        <!-- Footer -->
+        <div class="px-5 py-3 border-t border-stone-200 bg-white flex justify-end shrink-0">
+          <button type="button" id="student-att-modal-done" class="px-4 py-2 min-h-[38px] text-xs font-bold text-slate-700 bg-stone-100 hover:bg-stone-200 rounded-xl transition-colors cursor-pointer">إغلاق</button>
+        </div>
+      </div>
+    `;
+
+    modal.querySelector('#student-att-modal-close')?.addEventListener('click', () => modal._closeHandler?.());
+    modal.querySelector('#student-att-modal-done')?.addEventListener('click', () => modal._closeHandler?.());
+    modal.querySelectorAll('.student-att-modal-tab').forEach(tabBtn => {
+      tabBtn.addEventListener('click', () => {
+        const nextKey = tabBtn.dataset.attModalTab || 'present';
+        this._renderAttendanceModalContent(modal, nextKey);
+      });
+    });
+  },
+
+  /**
+   * Sync «سجل إنجازي» state and live-update modal if open
+   */
+  renderAchievementSummary(record) {
+    this._latestAchievementRecord = record || { statuses: {} };
+
+    const openModal = document.getElementById('student-achievement-modal');
+    if (openModal) {
+      this._renderAchievementModalContent(openModal);
+    }
+  },
+
+  /**
+   * Render the prominent «حالة التسجيل» card with unified RTL-start icon
+   */
+  renderRegistrationStatusCard(student, allAssignments, evalState, latestPublishedEndDate) {
+    const slot = document.getElementById('student-registration-status-card');
+    if (!slot) return;
+
+    const uid = AssignmentRegistrationService.getEffectiveStudentUid(student);
+    const catalog = evalState?.catalog || { mandatory: [], readingListening: [], memorization: [], totalConfigured: 0 };
+
+    // State 4: No assignments available at all
+    if (catalog.totalConfigured === 0) {
+      slot.innerHTML = `
+        <div class="rounded-2xl bg-[#fbf9f4] border border-[#c4973b]/30 px-4 py-3.5 shadow-xs flex items-center justify-between gap-3">
+          <div class="flex items-center gap-3 min-w-0">
+            <div class="w-9 h-9 rounded-full bg-stone-100 text-stone-500 flex items-center justify-center shrink-0">
+              <svg class="w-4.5 h-4.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/>
+              </svg>
+            </div>
+            <div class="min-w-0">
+              <div class="text-[11px] font-bold text-[#92691f]">حالة التسجيل</div>
+              <div class="text-xs sm:text-sm font-extrabold text-slate-900 truncate">لا توجد تكاليف متاحة حالياً</div>
+            </div>
+          </div>
+        </div>
+      `;
+      return;
+    }
+
+    // State 3: Registration Complete
+    if (evalState.status === 'registered') {
+      const reg = evalState.registration || {};
+      const totalItems = Array.isArray(reg.allAssignmentIds) ? reg.allAssignmentIds.length : 0;
+      slot.innerHTML = `
+        <div class="rounded-2xl bg-emerald-50/75 border border-emerald-200/90 px-4 py-3.5 shadow-xs flex items-center justify-between gap-3">
+          <div class="flex items-center gap-3 min-w-0">
+            <div class="w-9 h-9 rounded-full bg-emerald-600 text-white flex items-center justify-center shrink-0 font-black text-sm shadow-xs" aria-hidden="true">✓</div>
+            <div class="min-w-0">
+              <div class="text-[11px] font-bold text-emerald-700/85">حالة التسجيل</div>
+              <div class="text-xs sm:text-sm font-black text-emerald-950 truncate">✓ اكتمل تسجيلك</div>
+            </div>
+          </div>
+          ${totalItems > 0 ? `<span class="text-[11px] font-bold text-emerald-800 bg-white/85 border border-emerald-200 px-2.5 py-1 rounded-lg tabular-nums shrink-0">${totalItems} تكاليف</span>` : ''}
+        </div>
+      `;
+      return;
+    }
+
+    // State 2a: Registered before, but new mandatory assignment(s) added
+    if (evalState.status === 'missing_new_mandatory') {
+      const missingHours = AssignmentService.roundHours(
+        (evalState.missingMandatory || []).reduce((sum, item) => sum + AssignmentService.toHourUnits(item.hours), 0) / 100
+      );
+      const missingLabel = `إجباري جديد (${AssignmentService.formatHoursLabel(missingHours)})`;
+
+      slot.innerHTML = `
+        <div class="rounded-2xl bg-amber-50/85 border border-amber-300/80 px-4 py-3.5 shadow-xs flex items-center justify-between gap-3">
+          <div class="flex items-center gap-3 min-w-0">
+            <div class="w-9 h-9 rounded-full bg-amber-100 text-amber-800 flex items-center justify-center shrink-0">
+              <svg class="w-4.5 h-4.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/>
+              </svg>
+            </div>
+            <div class="min-w-0 space-y-0.5">
+              <div class="text-[11px] font-bold text-amber-800/85">حالة التسجيل</div>
+              <div class="text-xs sm:text-sm font-extrabold text-amber-950 leading-snug">ينقصك: ${Utils.escapeHtml(missingLabel)}</div>
+            </div>
+          </div>
+          <button type="button" id="student-reg-card-action-btn" class="px-4 py-2 min-h-[38px] rounded-xl text-xs font-extrabold text-white bg-blue-950 hover:bg-blue-900 transition-colors cursor-pointer active:scale-95 shrink-0 whitespace-nowrap">إكمال</button>
+        </div>
+      `;
+
+      slot.querySelector('#student-reg-card-action-btn')?.addEventListener('click', () => {
+        document.getElementById('student-registration-slot')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+      return;
+    }
+
+    // State 2b vs State 1: Not yet confirmed — check if student started a local draft
+    const draft = AssignmentRegistrationService.getDraft(uid);
+    const hasDraftSelections = Boolean(
+      draft && (
+        (Array.isArray(draft.mandatoryIds) && draft.mandatoryIds.length > 0) ||
+        (Array.isArray(draft.readingListeningIds) && draft.readingListeningIds.length > 0) ||
+        (Array.isArray(draft.memorizationIds) && draft.memorizationIds.length > 0)
+      )
+    );
+
+    const scrollToInlineTable = () => {
+      document.getElementById('student-registration-slot')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    };
+
+    if (hasDraftSelections) {
+      const catalogMap = new Map([
+        ...catalog.mandatory,
+        ...catalog.readingListening,
+        ...catalog.memorization
+      ].map(item => [item.id, item]));
+
+      const missingParts = [];
+
+      const selMandSet = new Set(Array.isArray(draft.mandatoryIds) ? draft.mandatoryIds : []);
+      const remainingMandUnits = catalog.mandatory
+        .filter(m => !selMandSet.has(m.id))
+        .reduce((sum, m) => sum + AssignmentService.toHourUnits(m.hours), 0);
+      if (remainingMandUnits > 0) {
+        missingParts.push(`إجباري ${AssignmentService.formatHoursLabel(AssignmentService.roundHours(remainingMandUnits / 100))}`);
+      }
+
+      const selRLUnits = (Array.isArray(draft.readingListeningIds) ? draft.readingListeningIds : [])
+        .reduce((sum, id) => {
+          const it = catalogMap.get(id);
+          return sum + (it ? AssignmentService.toHourUnits(it.hours) : 0);
+        }, 0);
+      const reqRLUnits = AssignmentService.toHourUnits(evalState.requiredReadingListeningHours || 12);
+      const diffRLUnits = Math.max(0, reqRLUnits - selRLUnits);
+      if (diffRLUnits > 0) {
+        missingParts.push(`مقروء ومسموع ${AssignmentService.formatHoursLabel(AssignmentService.roundHours(diffRLUnits / 100))}`);
+      }
+
+      const missingSummary = missingParts.length > 0 ? missingParts.join(' · ') : 'مراجعة وتأكيد التسجيل';
+
+      slot.innerHTML = `
+        <div class="rounded-2xl bg-amber-50/85 border border-amber-300/80 px-4 py-3.5 shadow-xs flex items-center justify-between gap-3">
+          <div class="flex items-center gap-3 min-w-0">
+            <div class="w-9 h-9 rounded-full bg-amber-100 text-amber-800 flex items-center justify-center shrink-0">
+              <svg class="w-4.5 h-4.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/>
+              </svg>
+            </div>
+            <div class="min-w-0 space-y-0.5">
+              <div class="text-[11px] font-bold text-amber-800/85">حالة التسجيل</div>
+              <div class="text-xs sm:text-sm font-extrabold text-amber-950 leading-snug">ينقصك: ${Utils.escapeHtml(missingSummary)}</div>
+            </div>
+          </div>
+          <button type="button" id="student-reg-card-action-btn" class="px-4 py-2 min-h-[38px] rounded-xl text-xs font-extrabold text-white bg-blue-950 hover:bg-blue-900 transition-colors cursor-pointer active:scale-95 shrink-0 whitespace-nowrap">إكمال</button>
+        </div>
+      `;
+      slot.querySelector('#student-reg-card-action-btn')?.addEventListener('click', scrollToInlineTable);
+      return;
+    }
+
+    // State 1: Not registered yet
+    const unifiedSchedule = Storage.getUnifiedSchedule?.() || null;
+    const deadlineDateStr = unifiedSchedule?.endDate || latestPublishedEndDate || null;
+    const deadlineInfo = deadlineDateStr ? this.getRemainingDeadlineInfo(deadlineDateStr) : null;
+
+    let statusText = 'سجّل تكاليفك';
+    if (deadlineInfo) {
+      if (deadlineInfo.isExpired) {
+        statusText = 'سجّل تكاليفك · انتهت المهلة المحددة';
+      } else if (deadlineInfo.isUrgent) {
+        statusText = 'سجّل تكاليفك · ينتهي التسجيل اليوم';
+      } else if (Number.isFinite(deadlineInfo.days)) {
+        const d = deadlineInfo.days;
+        const daysLabel = d === 1 ? 'يوم واحد' : d === 2 ? 'يومين' : (d >= 3 && d <= 10 ? `${d} أيام` : `${d} يوماً`);
+        statusText = `سجّل تكاليفك · ينتهي التسجيل خلال ${daysLabel}`;
+      }
+    }
+
+    slot.innerHTML = `
+      <div class="rounded-2xl bg-[#fbf9f4] border border-blue-950/20 px-4 py-3.5 shadow-sm flex items-center justify-between gap-3">
+        <div class="flex items-center gap-3 min-w-0">
+          <div class="w-9 h-9 rounded-full bg-blue-950/8 text-blue-950 flex items-center justify-center shrink-0">
+            <svg class="w-4.5 h-4.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/>
+            </svg>
+          </div>
+          <div class="min-w-0 space-y-0.5">
+            <div class="text-[11px] font-bold text-[#92691f]">حالة التسجيل</div>
+            <div class="text-xs sm:text-sm font-extrabold text-slate-900 leading-snug">${Utils.escapeHtml(statusText)}</div>
+          </div>
+        </div>
+        <button type="button" id="student-reg-card-action-btn" class="px-4 py-2 min-h-[38px] rounded-xl text-xs font-extrabold text-white bg-blue-950 hover:bg-blue-900 transition-colors cursor-pointer active:scale-95 shrink-0 whitespace-nowrap">تسجيل التكاليف</button>
+      </div>
+    `;
+    slot.querySelector('#student-reg-card-action-btn')?.addEventListener('click', scrollToInlineTable);
+  },
+
+  /**
+   * Open «سجل إنجازي» modal displaying previous curriculum items and pass/fail status
+   */
+  openAchievementRecordModal() {
+    let modal = document.getElementById('student-achievement-modal');
+    if (modal) modal.remove();
+
+    modal = document.createElement('div');
+    modal.id = 'student-achievement-modal';
+    modal.className = 'fixed inset-0 z-[1100] flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs';
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
+    modal.setAttribute('aria-label', 'سجل إنجازي');
+
+    const closeModal = () => {
+      document.removeEventListener('keydown', onEsc);
+      modal.remove();
+    };
+    const onEsc = (e) => {
+      if (e.key === 'Escape') closeModal();
+    };
+    document.addEventListener('keydown', onEsc);
+    modal.addEventListener('click', (e) => {
+      if (e.target === modal) closeModal();
+    });
+    modal._closeHandler = closeModal;
+
+    document.body.appendChild(modal);
+    this._renderAchievementModalContent(modal);
+  },
+
+  _renderAchievementModalContent(modal) {
+    const summary = AchievementService.summarize(this._latestAchievementRecord);
+    const statuses = summary.statuses;
+
+    const statusBadge = (st) => {
+      if (st === 'passed') {
+        return '<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200 whitespace-nowrap"><span class="w-1.5 h-1.5 rounded-full bg-emerald-600"></span>مجتاز</span>';
+      }
+      if (st === 'failed') {
+        return '<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-rose-50 text-rose-800 border border-rose-200 whitespace-nowrap"><span class="w-1.5 h-1.5 rounded-full bg-rose-500"></span>غير مجتاز</span>';
+      }
+      return '<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-stone-100 text-stone-600 border border-stone-200 whitespace-nowrap"><span class="w-1.5 h-1.5 rounded-full bg-stone-400"></span>لم يُحدَّد</span>';
+    };
+
+    const itemsHtml = AchievementService.ITEMS.map((item, idx) => {
+      const st = statuses[item.id] || null;
+      return `
+        <div class="px-4 py-3 flex items-center justify-between gap-3 bg-white">
+          <div class="flex items-center gap-2.5 min-w-0">
+            <span class="w-6 h-6 rounded-lg bg-stone-100 text-stone-600 text-[11px] font-black flex items-center justify-center tabular-nums shrink-0">${idx + 1}</span>
+            <span class="text-xs sm:text-sm font-bold text-slate-900 truncate">${Utils.escapeHtml(item.title)}</span>
+          </div>
+          ${statusBadge(st)}
+        </div>
+      `;
+    }).join('');
+
+    modal.innerHTML = `
+      <div class="bg-white rounded-3xl max-w-lg w-full max-h-[88vh] flex flex-col shadow-2xl border border-stone-200 overflow-hidden text-slate-900">
+        <!-- Header -->
+        <div class="px-5 py-4 border-b border-stone-200 flex items-center justify-between gap-3 shrink-0">
+          <div class="space-y-0.5">
+            <h3 class="text-base sm:text-lg font-black text-slate-900">سجل إنجازي</h3>
+            <p class="text-[11px] text-stone-500 font-medium">التكاليف السابقة وحالة الاجتياز المعتمدة من المشرف العام</p>
+          </div>
+          <button type="button" id="student-ach-modal-close" class="w-9 h-9 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-600 font-bold text-lg flex items-center justify-center cursor-pointer shrink-0" aria-label="إغلاق">&times;</button>
+        </div>
+
+        <!-- Summary Strip -->
+        <div class="px-5 py-3 bg-stone-50/80 border-b border-stone-200/80 flex items-center gap-2 flex-wrap text-xs font-bold shrink-0">
+          <span class="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 tabular-nums">مجتاز: ${summary.passedCount}</span>
+          <span class="px-2.5 py-1 rounded-lg bg-rose-50 text-rose-800 border border-rose-200 tabular-nums">غير مجتاز: ${summary.failedCount}</span>
+          ${summary.pendingCount > 0 ? `<span class="px-2.5 py-1 rounded-lg bg-stone-100 text-stone-600 border border-stone-200 tabular-nums">لم يُحدَّد: ${summary.pendingCount}</span>` : ''}
+        </div>
+
+        <!-- Previous Assignments List -->
+        <div class="p-4 sm:p-5 overflow-y-auto flex-1 bg-stone-50/40">
+          <div class="rounded-2xl border border-stone-200 overflow-hidden divide-y divide-stone-100 bg-white">
+            ${itemsHtml}
+          </div>
+        </div>
+
+        <!-- Footer -->
+        <div class="px-5 py-3 border-t border-stone-200 bg-white flex justify-end shrink-0">
+          <button type="button" id="student-ach-modal-done" class="px-4 py-2 min-h-[38px] text-xs font-bold text-slate-700 bg-stone-100 hover:bg-stone-200 rounded-xl transition-colors cursor-pointer">إغلاق</button>
+        </div>
+      </div>
+    `;
+
+    modal.querySelector('#student-ach-modal-close')?.addEventListener('click', () => modal._closeHandler?.());
+    modal.querySelector('#student-ach-modal-done')?.addEventListener('click', () => modal._closeHandler?.());
+  },
+
+  /**
+   * Refresh stats, blocking registration gate (if needed), and enrolled assignment cards
+   */
+  async refresh(student, { forceRefresh = false } = {}) {
+    const uid = AssignmentRegistrationService.getEffectiveStudentUid(student);
+    // Paint cached attendance counts & achievement summary immediately so UI feels instant
+    this.renderAttendanceCounter(AttendanceService.getCachedStudentAttendanceSummary(uid));
+    this.renderAchievementSummary(AchievementService.getCachedRecord(uid));
+
+    const [allAssignments, config, studentReg, attendanceSummary, achievementRecord] = await Promise.all([
+      AssignmentService.getAllAssignments({ forceRefresh }),
+      AssignmentRegistrationService.getConfig({ forceRefresh }),
+      AssignmentRegistrationService.getStudentRegistration(uid, { forceRefresh }),
+      AttendanceService.getStudentAttendanceSummary(uid, { forceRefresh }),
+      AchievementService.getStudentRecord(uid, { forceRefresh })
+    ]);
+
+    this.renderAttendanceCounter(attendanceSummary);
+    this.renderAchievementSummary(achievementRecord);
+
+    const evalState = AssignmentRegistrationService.evaluateStudentState(allAssignments, config, studentReg);
+    const published = AssignmentService.getPublishedAssignments(allAssignments);
+
+    const sectionHeaderRow = document.getElementById('student-section-header-row');
     const headingEl = document.getElementById('student-section-heading');
-    const countEl = document.getElementById('student-assignments-count');
     const regSlot = document.getElementById('student-registration-slot');
     const listEl = document.getElementById('student-assignments-list');
-    const heroPct = document.getElementById('student-hero-pct');
-    const heroRing = document.getElementById('student-hero-ring');
 
     // Update unified deadline countdown widget whenever published assignments exist
-    const publishedEndDates = reg.published.map(a => a.endDate).filter(Boolean).sort();
+    const publishedEndDates = published.map(a => a.endDate).filter(Boolean).sort();
     const latestPublishedEndDate = publishedEndDates.length > 0 ? publishedEndDates[publishedEndDates.length - 1] : null;
     this.mountDeadlineCountdown(latestPublishedEndDate);
 
-    // 1. No published assignments available yet
-    if (reg.status === 'empty') {
-      if (headingEl) headingEl.textContent = 'جدول التكاليف الجديدة';
-      if (countEl) countEl.textContent = 'بانتظار النشر';
-      if (heroPct) heroPct.textContent = '0%';
-      if (heroRing) heroRing.style.strokeDashoffset = '138.2';
+    // Render primary «حالة التسجيل» card directly under Hero
+    this.renderRegistrationStatusCard(student, allAssignments, evalState, latestPublishedEndDate);
+
+    // 1. No configured assignments with hours available yet
+    if (evalState.catalog.totalConfigured === 0) {
+      this._hasEnrolledAssignments = false;
+      StudentRegistrationWizard.closeAll();
+      if (sectionHeaderRow) sectionHeaderRow.classList.add('hidden');
+
+      this.updateHeroProgress({ mode: 'unavailable' });
+
       if (regSlot) {
         regSlot.innerHTML = '';
         regSlot.classList.add('hidden');
@@ -348,126 +1044,149 @@ export const StudentView = {
         const notifEnv = NotificationService.getEnvironmentInfo();
         const isNotifGranted = notifEnv.permission === 'granted';
 
-        listEl.classList.remove('hidden');
-        listEl.innerHTML = `
-          <div class="empty-state text-center py-10 sm:py-12 px-5 bg-white rounded-2xl border border-stone-200 space-y-5 shadow-2xs">
-            <div class="w-12 h-12 mx-auto rounded-2xl bg-blue-50 border border-blue-100 flex items-center justify-center text-blue-900">
-              <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
-            </div>
-
-            <h4 class="text-sm sm:text-base font-extrabold text-slate-900 max-w-md mx-auto leading-relaxed">
-              نشكرك على حرصك .. لا توجد تكاليف جديدة حاليًا
-            </h4>
-
-            <div class="max-w-md mx-auto pt-4 border-t border-stone-100 flex flex-col items-center gap-3">
-              <p class="text-xs sm:text-sm font-bold text-slate-700 leading-relaxed">
-                تأكد من تفعيل الإشعارات حتى يصلك الجديد
-              </p>
+        if (isNotifGranted) {
+          listEl.innerHTML = '';
+          listEl.classList.add('hidden');
+        } else {
+          listEl.classList.remove('hidden');
+          listEl.innerHTML = `
+            <div class="rounded-2xl bg-white border border-stone-200 px-4 py-3.5 shadow-2xs flex items-center justify-between gap-3">
+              <div class="flex items-center gap-2.5 min-w-0">
+                <svg class="w-5 h-5 text-[#92691f] shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9"/>
+                </svg>
+                <p class="text-xs font-bold text-slate-700 leading-relaxed">فعّل الإشعارات ليصلك الجديد فور نشر التكاليف</p>
+              </div>
               <button
                 type="button"
                 id="btn-empty-enable-notif"
-                class="inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[42px] rounded-xl text-xs sm:text-sm font-black transition-all cursor-pointer active:scale-95 shadow-xs ${
-                  isNotifGranted
-                    ? 'bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100'
-                    : 'bg-blue-900 hover:bg-blue-950 text-white border border-blue-900'
-                }">
-                <svg class="w-5 h-5 shrink-0 ${isNotifGranted ? 'text-emerald-700' : 'text-amber-300'}" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9"/>
-                </svg>
-                <span id="btn-empty-enable-notif-label">${isNotifGranted ? 'الإشعارات مفعّلة ✓' : 'تفعيل الإشعارات'}</span>
+                class="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 min-h-[38px] rounded-xl text-xs font-extrabold transition-all cursor-pointer active:scale-95 bg-blue-950 hover:bg-blue-900 text-white shrink-0 whitespace-nowrap">
+                <span id="btn-empty-enable-notif-label">تفعيل</span>
               </button>
             </div>
-          </div>
-        `;
+          `;
 
-        const enableBtn = listEl.querySelector('#btn-empty-enable-notif');
-        enableBtn?.addEventListener('click', async () => {
-          const currentEnv = NotificationService.getEnvironmentInfo();
-          if (currentEnv.requiresIOSInstall) {
-            window.App?.openIOSInstallModal?.();
-            return;
-          }
-          if (currentEnv.permission === 'granted') {
-            try {
-              await NotificationService.syncExistingPermissionIfGranted(student);
-            } catch (_) {}
-            Utils.showToast('الإشعارات مفعّلة على جهازك بالفعل ✓', 'success');
-            return;
-          }
-          const labelEl = enableBtn.querySelector('#btn-empty-enable-notif-label');
-          enableBtn.disabled = true;
-          if (labelEl) labelEl.textContent = 'جارٍ التفعيل...';
-          try {
-            await NotificationService.enableNotificationsForUser(student);
-            Utils.showToast('تم تفعيل الإشعارات على جهازك بنجاح ✓', 'success');
-            window.App?.updateHeaderNotifBadge?.();
-            window.App?.renderNotificationActivationBanner?.();
-            enableBtn.disabled = false;
-            enableBtn.className = 'inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[42px] rounded-xl text-xs sm:text-sm font-black transition-all cursor-pointer active:scale-95 shadow-xs bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100';
-            const iconEl = enableBtn.querySelector('svg');
-            if (iconEl) iconEl.setAttribute('class', 'w-5 h-5 shrink-0 text-emerald-700');
-            if (labelEl) labelEl.textContent = 'الإشعارات مفعّلة ✓';
-          } catch (err) {
-            if (err.message === 'IOS_INSTALL_REQUIRED') {
+          const enableBtn = listEl.querySelector('#btn-empty-enable-notif');
+          enableBtn?.addEventListener('click', async () => {
+            const currentEnv = NotificationService.getEnvironmentInfo();
+            if (currentEnv.requiresIOSInstall) {
               window.App?.openIOSInstallModal?.();
-            } else {
-              Utils.showToast(err.message || 'تعذر تفعيل الإشعارات', 'error');
+              return;
             }
-            enableBtn.disabled = false;
-            if (labelEl) labelEl.textContent = 'تفعيل الإشعارات';
-          }
-        });
+            if (currentEnv.permission === 'granted') {
+              try {
+                await NotificationService.syncExistingPermissionIfGranted(student);
+              } catch (_) {}
+              Utils.showToast('الإشعارات مفعّلة على جهازك بالفعل ✓', 'success');
+              listEl.innerHTML = '';
+              listEl.classList.add('hidden');
+              return;
+            }
+            const labelEl = enableBtn.querySelector('#btn-empty-enable-notif-label');
+            enableBtn.disabled = true;
+            if (labelEl) labelEl.textContent = 'جارٍ التفعيل...';
+            try {
+              await NotificationService.enableNotificationsForUser(student);
+              Utils.showToast('تم تفعيل الإشعارات على جهازك بنجاح ✓', 'success');
+              window.App?.updateHeaderNotifBadge?.();
+              window.App?.renderNotificationActivationBanner?.();
+              listEl.innerHTML = '';
+              listEl.classList.add('hidden');
+            } catch (err) {
+              if (err.message === 'IOS_INSTALL_REQUIRED') {
+                window.App?.openIOSInstallModal?.();
+              } else {
+                Utils.showToast(err.message || 'تعذر تفعيل الإشعارات', 'error');
+              }
+              enableBtn.disabled = false;
+              if (labelEl) labelEl.textContent = 'تفعيل';
+            }
+          });
+        }
       }
       this.checkFirstTimeWelcomeModal(student);
       return;
     }
 
-    // 2. Student has NOT registered their assignments yet -> Show Course-Registration Table
-    if (reg.status === 'needs_registration') {
-      if (headingEl) headingEl.textContent = 'تسجيل التكاليف الجديدة';
-      if (countEl) countEl.textContent = `${reg.published.length} تكليفات متاحة · ${reg.availableTypes.length} أنواع`;
-      if (heroPct) heroPct.textContent = '0%';
-      if (heroRing) heroRing.style.strokeDashoffset = '138.2';
+    if (sectionHeaderRow) sectionHeaderRow.classList.remove('hidden');
+
+    // 2. Student has NOT registered (or supervisor reopened registration) -> Inline Registration Table inside dashboard
+    if (evalState.status === 'not_registered') {
+      this._hasEnrolledAssignments = false;
+      if (sectionHeaderRow) sectionHeaderRow.classList.add('hidden');
+
+      this.updateHeroProgress({ mode: 'ready', completedCount: 0, totalCount: 0, percentage: 0 });
+
       if (listEl) {
         listEl.innerHTML = '';
         listEl.classList.add('hidden');
       }
       if (regSlot) {
         regSlot.classList.remove('hidden');
-        this.renderRegistrationTable(regSlot, student, reg.published, reg.availableTypes, [], { isCompletion: false });
+        StudentRegistrationWizard.renderInlineRegistrationTable({
+          container: regSlot,
+          student,
+          allAssignments,
+          evalState,
+          onConfirmed: async () => {
+            await this.refresh(student);
+          }
+        });
       }
-      this.checkFirstTimeWelcomeModal(student);
       return;
     }
 
-    // 3. Student is registered (or needs completion for newly added types)
-    const stats = await ProgressService.getStudentOverallStats(student.id, allAssignments, student);
-
-    if (heroPct) heroPct.textContent = `${stats.overallPercentage}%`;
-    if (heroRing) {
-      const circumference = 138.2;
-      const offset = circumference - (stats.overallPercentage / 100) * circumference;
-      heroRing.style.strokeDashoffset = `${offset}`;
-    }
-
-    if (headingEl) headingEl.textContent = 'خطة التكاليف المقررة';
-
-    if (regSlot) {
-      if (reg.status === 'needs_completion') {
-        const missingAsgs = reg.published.filter(a => reg.missingTypes.includes(AssignmentService.getAssignmentType(a)));
+    // 3. Student registered previously, but supervisor added new mandatory assignment(s) -> Inline Mandatory Top-Up Table
+    if (evalState.status === 'missing_new_mandatory') {
+      if (regSlot) {
         regSlot.classList.remove('hidden');
-        this.renderRegistrationTable(regSlot, student, missingAsgs, reg.missingTypes, reg.enrolledIds, { isCompletion: true });
-      } else {
+        StudentRegistrationWizard.renderInlineMandatoryUpdate({
+          container: regSlot,
+          student,
+          existingRegistration: evalState.registration,
+          missingMandatory: evalState.missingMandatory,
+          onConfirmed: async () => {
+            await this.refresh(student);
+          }
+        });
+      }
+    } else {
+      StudentRegistrationWizard.closeAll();
+      if (regSlot) {
         regSlot.innerHTML = '';
         regSlot.classList.add('hidden');
       }
     }
 
+    // Keep student.enrolledAssignmentIds synced in-memory from confirmed registration
+    if (evalState.registration && Array.isArray(evalState.registration.allAssignmentIds)) {
+      student.enrolledAssignmentIds = [...evalState.registration.allAssignmentIds];
+    }
+
+    // 4. Student is confirmed -> compute stats using student's saved snapshot & render dashboard
+    this._hasEnrolledAssignments = true;
+    const stats = await ProgressService.getStudentOverallStats(student.id, allAssignments, student, evalState.registration);
+
+    const completedAssignments = stats.completedAssignmentsCount || 0;
+    const totalAssignments = (stats.assignmentDetails || []).length;
+    const overallPct = stats.overallPercentage || 0;
+
+    this.updateHeroProgress({
+      mode: (overallPct > 0 || completedAssignments > 0) ? 'started' : 'ready',
+      completedCount: completedAssignments,
+      totalCount: totalAssignments,
+      percentage: overallPct
+    });
+
+    if (headingEl) headingEl.textContent = 'خطة التكاليف المقررة';
+
     if (listEl) listEl.classList.remove('hidden');
     this.renderAssignments(student, stats);
 
-    // Check first-time student welcome pledge modal
-    this.checkFirstTimeWelcomeModal(student);
+    // Check first-time student welcome pledge modal only after registration is complete
+    if (evalState.status === 'registered') {
+      this.checkFirstTimeWelcomeModal(student);
+    }
   },
 
   /**
@@ -622,7 +1341,6 @@ export const StudentView = {
           <div class="sm:hidden divide-y divide-stone-200/80">
             ${catalogAssignments.map(asg => {
               const typeName = AssignmentService.getAssignmentType(asg);
-              const levelText = AssignmentService.getAssignmentLevel(asg);
               const chosenIdForType = this.draftSelectionsByType.get(typeName);
               const isSelected = chosenIdForType === asg.id;
               const typeHasOtherSelected = Boolean(chosenIdForType && !isSelected);
@@ -635,7 +1353,6 @@ export const StudentView = {
                   <div class="min-w-0 flex-1 space-y-1">
                     <div class="flex items-center gap-1.5 flex-wrap text-[11px] font-bold">
                       <span class="px-2 py-0.5 rounded-md bg-blue-50 text-blue-950 border border-blue-100">${Utils.escapeHtml(typeName)}</span>
-                      ${levelText !== '-' ? `<span class="px-2 py-0.5 rounded-md bg-stone-100 text-slate-700 border border-stone-200">المستوى: ${Utils.escapeHtml(levelText)}</span>` : ''}
                       ${subtasksCount > 0 ? `<span class="text-stone-500 tabular-nums">${subtasksCount} مهام فرعية</span>` : ''}
                     </div>
                     <div class="text-sm font-black text-slate-950 leading-snug">${Utils.escapeHtml(asg.title)}</div>
@@ -673,14 +1390,12 @@ export const StudentView = {
                 <tr class="border-b border-stone-200 bg-stone-50/50 text-[11px] sm:text-xs font-bold text-stone-600">
                   <th class="py-3 px-4 font-bold">اسم التكليف</th>
                   <th class="py-3 px-3 sm:px-4 font-bold whitespace-nowrap">النوع</th>
-                  <th class="py-3 px-3 sm:px-4 font-bold whitespace-nowrap">المستوى</th>
                   <th class="py-3 px-3 sm:px-4 font-bold text-center whitespace-nowrap w-20">إضافة</th>
                 </tr>
               </thead>
               <tbody class="divide-y divide-stone-200/80 text-xs sm:text-sm">
                 ${catalogAssignments.map(asg => {
                   const typeName = AssignmentService.getAssignmentType(asg);
-                  const levelText = AssignmentService.getAssignmentLevel(asg);
                   const chosenIdForType = this.draftSelectionsByType.get(typeName);
                   const isSelected = chosenIdForType === asg.id;
                   const typeHasOtherSelected = Boolean(chosenIdForType && !isSelected);
@@ -704,9 +1419,6 @@ export const StudentView = {
                       </td>
                       <td class="py-3.5 px-3 sm:px-4 whitespace-nowrap font-bold text-blue-950">
                         ${Utils.escapeHtml(typeName)}
-                      </td>
-                      <td class="py-3.5 px-3 sm:px-4 whitespace-nowrap font-semibold ${levelText === '-' ? 'text-stone-400' : 'text-slate-700'}">
-                        ${Utils.escapeHtml(levelText)}
                       </td>
                       <td class="py-3 px-3 sm:px-4 text-center">
                         <button
@@ -1026,7 +1738,7 @@ export const StudentView = {
                   </div>
                   <div class="flex items-center gap-2 text-xs text-stone-500 font-semibold flex-wrap">
                     <span class="text-blue-950 font-bold">${Utils.escapeHtml(AssignmentService.getAssignmentType(asg))}</span>
-                    ${AssignmentService.getAssignmentLevel(asg) !== '-' ? `<span aria-hidden="true">·</span><span>المستوى: ${Utils.escapeHtml(AssignmentService.getAssignmentLevel(asg))}</span>` : ''}
+                    ${AssignmentService.getAssignmentHours(asg) !== null ? `<span aria-hidden="true">·</span><span class="tabular-nums font-bold text-emerald-800">${AssignmentService.formatHoursLabel(asg.hours)}</span>` : ''}
                     <span aria-hidden="true">·</span>
                     <span class="tabular-nums font-bold text-slate-700">${s.totalPoints} نقطة</span>
                   </div>
@@ -1441,7 +2153,7 @@ export const StudentView = {
           }, isAllDone ? 600 : 250);
         }
 
-        // 3. Accurate in-place Overall Hero Progress Ring Update (0ms)
+        // 3. Accurate in-place Overall Hero Progress Bar & Passed Count Update (0ms)
         let totalAllPoints = 0;
         let earnedAllPoints = 0;
         const allCheckboxes = Array.from(listEl.querySelectorAll('.subtask-checkbox'));
@@ -1455,15 +2167,18 @@ export const StudentView = {
         });
 
         const overallPct = totalAllPoints > 0 ? Math.round((earnedAllPoints / totalAllPoints) * 100) : 0;
+        const renderedCards = Array.from(listEl.querySelectorAll('.assignment-card'));
+        const completedAssignmentsCount = renderedCards.filter(cardEl => {
+          const cbs = Array.from(cardEl.querySelectorAll('.subtask-checkbox'));
+          return cbs.length > 0 && cbs.every(cb => cb.checked);
+        }).length;
 
-        const heroPct = document.getElementById('student-hero-pct');
-        const heroRing = document.getElementById('student-hero-ring');
-        if (heroPct) heroPct.textContent = `${overallPct}%`;
-        if (heroRing) {
-          const circumference = 138.2;
-          const offset = circumference - (overallPct / 100) * circumference;
-          heroRing.style.strokeDashoffset = `${offset}`;
-        }
+        this.updateHeroProgress({
+          mode: (overallPct > 0 || completedAssignmentsCount > 0) ? 'started' : 'ready',
+          completedCount: completedAssignmentsCount,
+          totalCount: renderedCards.length,
+          percentage: overallPct
+        });
 
         // 4. Background Persistence with Direct Exact Subtask List (Non-blocking async)
         const currentlyCheckedIds = checkedCardCheckboxes.map(c => c.dataset.subId);
@@ -1475,62 +2190,80 @@ export const StudentView = {
   },
 
   /**
-   * Initialize motivational quotes carousel with rotation, swipe, and controls
+   * Compute a stable daily index so each day starts on a fresh wisdom quote
+   */
+  getDailyQuoteIndex(total) {
+    if (!total) return 0;
+    const now = new Date();
+    const dayNumber = Math.floor(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) / 86400000);
+    return ((dayNumber % total) + total) % total;
+  },
+
+  /**
+   * Initialize motivational quotes carousel with daily start, swipe, desktop 32px arrows, N/11 counter, and 9s auto-rotation
    */
   initQuoteCarousel() {
     const card = document.getElementById('student-quote-card');
     const prevBtn = document.getElementById('quote-prev-btn');
     const nextBtn = document.getElementById('quote-next-btn');
     const textContainer = document.getElementById('quote-text-container');
-    const dotsContainer = document.getElementById('quote-dots-container');
     if (!card || !textContainer) return;
 
-    // Pick an initial quote different from the previous visit/login
-    const total = MOTIVATIONAL_QUOTES.length;
-    const lastStored = localStorage.getItem('taheel_last_quote_index');
-    let chosenIndex = 0;
-    if (lastStored !== null) {
-      const last = parseInt(lastStored, 10);
-      let candidate = Math.floor(Math.random() * total);
-      if (candidate === last) {
-        candidate = (candidate + 1) % total;
-      }
-      chosenIndex = candidate;
-    } else {
-      chosenIndex = Math.floor(Math.random() * total);
+    // Clean up any previous timers/scroll listeners
+    if (this._quoteInterval) {
+      clearInterval(this._quoteInterval);
+      this._quoteInterval = null;
     }
-    localStorage.setItem('taheel_last_quote_index', String(chosenIndex));
+    if (this._quoteScrollTimeout) {
+      clearTimeout(this._quoteScrollTimeout);
+      this._quoteScrollTimeout = null;
+    }
+    if (this._quoteScrollHandler) {
+      window.removeEventListener('scroll', this._quoteScrollHandler);
+      this._quoteScrollHandler = null;
+    }
+
+    this._isQuotePaused = false;
+    this._isQuoteScrollPaused = false;
+
+    const total = MOTIVATIONAL_QUOTES.length;
+    const chosenIndex = this.getDailyQuoteIndex(total);
     this._currentQuoteIndex = chosenIndex;
 
-    // Render initial content and dots
+    // Render initial content and N / 11 counter
     this.renderQuoteContent(chosenIndex);
-    this.renderQuoteDots(chosenIndex);
+    this.updateQuoteCounter(chosenIndex);
 
-    // Navigation buttons
+    const prefersReducedMotion = Boolean(
+      window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    );
+
+    const restartAutoRotation = () => {
+      if (this._quoteInterval) {
+        clearInterval(this._quoteInterval);
+        this._quoteInterval = null;
+      }
+      if (prefersReducedMotion) return;
+      this._quoteInterval = setInterval(() => {
+        if (!this._isQuotePaused && !this._isQuoteScrollPaused) {
+          this.nextQuote();
+        }
+      }, 9000);
+    };
+
+    // Desktop right & left manual navigation buttons
     if (prevBtn) {
       prevBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         this.prevQuote();
+        restartAutoRotation();
       });
     }
     if (nextBtn) {
       nextBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         this.nextQuote();
-      });
-    }
-
-    // Dots delegation
-    if (dotsContainer) {
-      dotsContainer.addEventListener('click', (e) => {
-        const dot = e.target.closest('.quote-dot');
-        if (dot && dot.dataset.index !== undefined) {
-          e.stopPropagation();
-          const targetIdx = parseInt(dot.dataset.index, 10);
-          if (targetIdx !== this._currentQuoteIndex) {
-            this.goToQuote(targetIdx);
-          }
-        }
+        restartAutoRotation();
       });
     }
 
@@ -1540,7 +2273,17 @@ export const StudentView = {
     card.addEventListener('focusin', () => { this._isQuotePaused = true; });
     card.addEventListener('focusout', () => { this._isQuotePaused = false; });
 
-    // Touch swipe support on mobile devices
+    // Pause during page scroll so the card never shifts while reading/scrolling
+    this._quoteScrollHandler = () => {
+      this._isQuoteScrollPaused = true;
+      if (this._quoteScrollTimeout) clearTimeout(this._quoteScrollTimeout);
+      this._quoteScrollTimeout = setTimeout(() => {
+        this._isQuoteScrollPaused = false;
+      }, 1500);
+    };
+    window.addEventListener('scroll', this._quoteScrollHandler, { passive: true });
+
+    // Touch swipe support on mobile devices (pauses while touching & resets timer on release)
     card.addEventListener('touchstart', (e) => {
       this._isQuotePaused = true;
       if (e.touches && e.touches[0]) {
@@ -1553,108 +2296,108 @@ export const StudentView = {
       if (e.changedTouches && e.changedTouches[0]) {
         const deltaX = e.changedTouches[0].clientX - this._quoteTouchStartX;
         if (Math.abs(deltaX) > 40) {
-          // RTL layout: swipe left goes to next quote, swipe right goes to previous
           if (deltaX < 0) {
             this.nextQuote();
           } else {
             this.prevQuote();
           }
+          restartAutoRotation();
         }
       }
     }, { passive: true });
 
-    // Auto-rotation every 15 seconds if user does NOT prefer reduced motion
-    const prefersReducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    if (!prefersReducedMotion) {
-      if (this._quoteInterval) clearInterval(this._quoteInterval);
-      this._quoteInterval = setInterval(() => {
-        if (!this._isQuotePaused) {
-          this.nextQuote();
-        }
-      }, 15000);
-    }
+    card.addEventListener('touchcancel', () => {
+      this._isQuotePaused = false;
+    }, { passive: true });
+
+    // Start 9-second auto-rotation unless user prefers reduced motion
+    restartAutoRotation();
   },
 
   /**
-   * Render quote content formatted appropriately for slogans (3 lines) or verses (2 lines)
+   * Render quote content in Amiri font with lighter navy normal weight and #92400e bold key phrases
    */
   renderQuoteContent(index) {
     const textContainer = document.getElementById('quote-text-container');
+    const authorContainer = document.getElementById('quote-author-container');
     if (!textContainer) return;
     const q = MOTIVATIONAL_QUOTES[index];
     if (!q) return;
 
+    const renderSegments = (segments = []) => segments.map(seg => (
+      seg.highlight
+        ? `<span class="font-bold text-[#92400e]">${Utils.escapeHtml(seg.text)}</span>`
+        : Utils.escapeHtml(seg.text)
+    )).join('');
+
     if (q.type === 'verse') {
-      textContainer.className = 'font-serif text-sm sm:text-base md:text-lg font-bold leading-relaxed min-h-[4.75rem] flex flex-col items-center justify-center space-y-1';
-      textContainer.innerHTML = q.lines.map(line => `
-        <span class="block ${line.cls}">${Utils.escapeHtml(line.text)}</span>
-      `).join('');
+      textContainer.className = 'font-serif text-sm sm:text-base md:text-lg font-normal text-[#2b3f66] leading-[1.95] min-h-[5.75rem] sm:min-h-[6rem] flex flex-col items-center justify-center gap-0.5';
+      textContainer.innerHTML = `
+        <span class="block">${renderSegments(q.sadr)}</span>
+        <span class="block">${renderSegments(q.ajuz)}</span>
+      `;
     } else {
-      textContainer.className = 'font-serif text-base sm:text-lg md:text-xl font-bold leading-relaxed min-h-[4.75rem] flex flex-col items-center justify-center';
-      textContainer.innerHTML = q.lines.map(line => `
-        <span class="block ${line.cls}">${Utils.escapeHtml(line.text)}</span>
-      `).join('');
+      textContainer.className = 'font-serif text-base sm:text-lg md:text-xl font-normal text-[#2b3f66] leading-[1.95] min-h-[5.75rem] sm:min-h-[6rem] flex flex-col items-center justify-center';
+      textContainer.innerHTML = q.lines.map(line => (
+        line.highlight
+          ? `<span class="block font-bold text-[#92400e]">${Utils.escapeHtml(line.text)}</span>`
+          : `<span class="block font-normal text-[#2b3f66]">${Utils.escapeHtml(line.text)}</span>`
+      )).join('');
+    }
+
+    if (authorContainer) {
+      const sourceText = String(q.author || q.source || '').trim();
+      if (sourceText) {
+        authorContainer.textContent = `— ${sourceText}`;
+        authorContainer.classList.remove('hidden');
+      } else {
+        authorContainer.textContent = '';
+        authorContainer.classList.add('hidden');
+      }
     }
   },
 
   /**
-   * Render pagination dots
+   * Update the compact N / 11 counter
    */
-  renderQuoteDots(activeIndex) {
-    const dotsContainer = document.getElementById('quote-dots-container');
-    if (!dotsContainer) return;
-    dotsContainer.innerHTML = MOTIVATIONAL_QUOTES.map((_, i) => `
-      <button type="button" class="quote-dot transition-all duration-300 rounded-full h-1.5 cursor-pointer ${
-        i === activeIndex 
-          ? 'w-5 bg-amber-700 shadow-2xs' 
-          : 'w-1.5 bg-stone-300 hover:bg-amber-400'
-      }" data-index="${i}" aria-label="العبارة ${i + 1}" role="tab" aria-selected="${i === activeIndex}">
-      </button>
-    `).join('');
+  updateQuoteCounter(activeIndex) {
+    const counterEl = document.getElementById('quote-counter');
+    if (!counterEl) return;
+    counterEl.textContent = `${activeIndex + 1} / ${MOTIVATIONAL_QUOTES.length}`;
   },
 
   /**
-   * Update active status on existing dots
-   */
-  updateQuoteDots(activeIndex) {
-    const dotsContainer = document.getElementById('quote-dots-container');
-    if (!dotsContainer) return;
-    const dots = dotsContainer.querySelectorAll('.quote-dot');
-    dots.forEach((dot, i) => {
-      const isActive = i === activeIndex;
-      dot.className = `quote-dot transition-all duration-300 rounded-full h-1.5 cursor-pointer ${
-        isActive ? 'w-5 bg-amber-700 shadow-2xs' : 'w-1.5 bg-stone-300 hover:bg-amber-400'
-      }`;
-      dot.setAttribute('aria-selected', isActive ? 'true' : 'false');
-    });
-  },
-
-  /**
-   * Transition to a specific quote with smooth fade effect
+   * Transition to a specific quote with 400ms fade + translateY(8px) effect (respecting prefers-reduced-motion)
    */
   goToQuote(newIndex) {
     if (this._isQuoteAnimating) return;
     const wrapper = document.getElementById('quote-content-wrapper');
-    if (!wrapper) {
+    const prefersReducedMotion = Boolean(
+      window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    );
+
+    if (!wrapper || prefersReducedMotion) {
       this._currentQuoteIndex = newIndex;
       this.renderQuoteContent(newIndex);
-      this.updateQuoteDots(newIndex);
+      this.updateQuoteCounter(newIndex);
       return;
     }
 
     this._isQuoteAnimating = true;
     wrapper.style.opacity = '0';
+    wrapper.style.transform = 'translateY(8px)';
 
     setTimeout(() => {
       this._currentQuoteIndex = newIndex;
       this.renderQuoteContent(newIndex);
-      this.updateQuoteDots(newIndex);
-      localStorage.setItem('taheel_last_quote_index', String(newIndex));
+      this.updateQuoteCounter(newIndex);
+      void wrapper.offsetWidth;
       wrapper.style.opacity = '1';
+      wrapper.style.transform = 'translateY(0)';
       setTimeout(() => {
         this._isQuoteAnimating = false;
-      }, 350);
-    }, 220);
+      }, 400);
+    }, 200);
   },
 
   /**

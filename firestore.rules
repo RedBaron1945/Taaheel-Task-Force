@@ -92,7 +92,7 @@ service cloud.firestore {
     function isValidAssignment(data) {
       return data.keys().hasAll(['id', 'title', 'points']) &&
         data.keys().hasOnly([
-          'id', 'title', 'assignmentType', 'level', 'published', 'order',
+          'id', 'title', 'assignmentType', 'category', 'hours', 'level', 'published', 'order',
           'description', 'sourceType', 'sourceUrl',
           'startDate', 'endDate', 'points', 'active', 'subtasks', 'updatedAt'
         ]) &&
@@ -100,6 +100,8 @@ service cloud.firestore {
         data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
         data.points is number && data.points >= 0 && data.points <= 1000 &&
         (!('assignmentType' in data) || (data.assignmentType is string && data.assignmentType.size() <= 60)) &&
+        (!('category' in data) || (data.category is string && data.category.size() <= 80)) &&
+        (!('hours' in data) || (data.hours is number && data.hours > 0 && data.hours <= 500)) &&
         (!('level' in data) || (data.level is string && data.level.size() <= 60)) &&
         (!('published' in data) || data.published is bool) &&
         (!('order' in data) || (data.order is number && data.order >= 0 && data.order <= 10000)) &&
@@ -111,6 +113,296 @@ service cloud.firestore {
         (!('active' in data) || data.active is bool) &&
         (!('subtasks' in data) || (data.subtasks is list && data.subtasks.size() <= 100)) &&
         (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
+    }
+
+    function isValidStrictAssignmentTypeAndHours(data) {
+      return ('assignmentType' in data) &&
+        data.assignmentType in ['إجباري', 'مقروء', 'مسموع', 'محفوظ'] &&
+        ('hours' in data) &&
+        data.hours is number && data.hours > 0 && data.hours <= 500;
+    }
+
+    function isValidAssignmentsConfig(data) {
+      return data.keys().hasAll(['id']) &&
+        data.keys().hasOnly([
+          'id', 'requiredReadingListeningHours', 'requiredMemorizationHours',
+          'updatedAt', 'updatedBy'
+        ]) &&
+        data.id == 'assignments_config' &&
+        (!('requiredReadingListeningHours' in data) || (
+          data.requiredReadingListeningHours is number &&
+          data.requiredReadingListeningHours > 0 &&
+          data.requiredReadingListeningHours <= 500
+        )) &&
+        (!('requiredMemorizationHours' in data) || data.requiredMemorizationHours == null || (
+          data.requiredMemorizationHours is number &&
+          data.requiredMemorizationHours >= 0 &&
+          data.requiredMemorizationHours <= 500
+        )) &&
+        (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64)) &&
+        (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 128));
+    }
+
+    // --- دوال التحقق الحسابي والهيكلي لتسجيلات تكاليف الطلاب ---
+    function isValidRegItem(item, allowedTypes) {
+      return item is map &&
+        item.keys().hasAll(['id', 'title', 'type', 'hours']) &&
+        item.keys().hasOnly(['id', 'title', 'type', 'hours']) &&
+        item.id is string && item.id.size() >= 1 && item.id.size() <= 128 &&
+        item.title is string && item.title.size() >= 1 && item.title.size() <= 300 &&
+        item.type is string && item.type in allowedTypes &&
+        item.hours is number && item.hours > 0 && item.hours <= 500;
+    }
+
+    function regItemHoursAt(items, idx) {
+      return items.size() > idx ? items[idx].hours : 0;
+    }
+
+    function sumRegItemsHours(items) {
+      return regItemHoursAt(items, 0) + regItemHoursAt(items, 1) + regItemHoursAt(items, 2) +
+        regItemHoursAt(items, 3) + regItemHoursAt(items, 4) + regItemHoursAt(items, 5) +
+        regItemHoursAt(items, 6) + regItemHoursAt(items, 7) + regItemHoursAt(items, 8) +
+        regItemHoursAt(items, 9) + regItemHoursAt(items, 10) + regItemHoursAt(items, 11) +
+        regItemHoursAt(items, 12) + regItemHoursAt(items, 13) + regItemHoursAt(items, 14) +
+        regItemHoursAt(items, 15) + regItemHoursAt(items, 16) + regItemHoursAt(items, 17) +
+        regItemHoursAt(items, 18) + regItemHoursAt(items, 19) + regItemHoursAt(items, 20) +
+        regItemHoursAt(items, 21) + regItemHoursAt(items, 22) + regItemHoursAt(items, 23) +
+        regItemHoursAt(items, 24);
+    }
+
+    function allRegItemsValid(items, allowedTypes) {
+      return items is list && items.size() <= 25 &&
+        (items.size() <= 0 || isValidRegItem(items[0], allowedTypes)) &&
+        (items.size() <= 1 || isValidRegItem(items[1], allowedTypes)) &&
+        (items.size() <= 2 || isValidRegItem(items[2], allowedTypes)) &&
+        (items.size() <= 3 || isValidRegItem(items[3], allowedTypes)) &&
+        (items.size() <= 4 || isValidRegItem(items[4], allowedTypes)) &&
+        (items.size() <= 5 || isValidRegItem(items[5], allowedTypes)) &&
+        (items.size() <= 6 || isValidRegItem(items[6], allowedTypes)) &&
+        (items.size() <= 7 || isValidRegItem(items[7], allowedTypes)) &&
+        (items.size() <= 8 || isValidRegItem(items[8], allowedTypes)) &&
+        (items.size() <= 9 || isValidRegItem(items[9], allowedTypes)) &&
+        (items.size() <= 10 || isValidRegItem(items[10], allowedTypes)) &&
+        (items.size() <= 11 || isValidRegItem(items[11], allowedTypes)) &&
+        (items.size() <= 12 || isValidRegItem(items[12], allowedTypes)) &&
+        (items.size() <= 13 || isValidRegItem(items[13], allowedTypes)) &&
+        (items.size() <= 14 || isValidRegItem(items[14], allowedTypes)) &&
+        (items.size() <= 15 || isValidRegItem(items[15], allowedTypes)) &&
+        (items.size() <= 16 || isValidRegItem(items[16], allowedTypes)) &&
+        (items.size() <= 17 || isValidRegItem(items[17], allowedTypes)) &&
+        (items.size() <= 18 || isValidRegItem(items[18], allowedTypes)) &&
+        (items.size() <= 19 || isValidRegItem(items[19], allowedTypes)) &&
+        (items.size() <= 20 || isValidRegItem(items[20], allowedTypes)) &&
+        (items.size() <= 21 || isValidRegItem(items[21], allowedTypes)) &&
+        (items.size() <= 22 || isValidRegItem(items[22], allowedTypes)) &&
+        (items.size() <= 23 || isValidRegItem(items[23], allowedTypes)) &&
+        (items.size() <= 24 || isValidRegItem(items[24], allowedTypes));
+    }
+
+    function allRegItemIdsMatch(items, ids) {
+      return ids is list && items.size() == ids.size() &&
+        (items.size() <= 0 || items[0].id == ids[0]) &&
+        (items.size() <= 1 || items[1].id == ids[1]) &&
+        (items.size() <= 2 || items[2].id == ids[2]) &&
+        (items.size() <= 3 || items[3].id == ids[3]) &&
+        (items.size() <= 4 || items[4].id == ids[4]) &&
+        (items.size() <= 5 || items[5].id == ids[5]) &&
+        (items.size() <= 6 || items[6].id == ids[6]) &&
+        (items.size() <= 7 || items[7].id == ids[7]) &&
+        (items.size() <= 8 || items[8].id == ids[8]) &&
+        (items.size() <= 9 || items[9].id == ids[9]) &&
+        (items.size() <= 10 || items[10].id == ids[10]) &&
+        (items.size() <= 11 || items[11].id == ids[11]) &&
+        (items.size() <= 12 || items[12].id == ids[12]) &&
+        (items.size() <= 13 || items[13].id == ids[13]) &&
+        (items.size() <= 14 || items[14].id == ids[14]) &&
+        (items.size() <= 15 || items[15].id == ids[15]) &&
+        (items.size() <= 16 || items[16].id == ids[16]) &&
+        (items.size() <= 17 || items[17].id == ids[17]) &&
+        (items.size() <= 18 || items[18].id == ids[18]) &&
+        (items.size() <= 19 || items[19].id == ids[19]) &&
+        (items.size() <= 20 || items[20].id == ids[20]) &&
+        (items.size() <= 21 || items[21].id == ids[21]) &&
+        (items.size() <= 22 || items[22].id == ids[22]) &&
+        (items.size() <= 23 || items[23].id == ids[23]) &&
+        (items.size() <= 24 || items[24].id == ids[24]);
+    }
+
+    function getRequiredReadingListeningHours() {
+      return exists(/databases/$(database)/documents/settings/assignments_config) &&
+        'requiredReadingListeningHours' in get(/databases/$(database)/documents/settings/assignments_config).data &&
+        get(/databases/$(database)/documents/settings/assignments_config).data.requiredReadingListeningHours is number &&
+        get(/databases/$(database)/documents/settings/assignments_config).data.requiredReadingListeningHours > 0
+        ? get(/databases/$(database)/documents/settings/assignments_config).data.requiredReadingListeningHours
+        : 12;
+    }
+
+    function getPreviousIds(data) {
+      return ('previousAssignmentIds' in data && data.previousAssignmentIds is list) ? data.previousAssignmentIds : [];
+    }
+
+    function getPreviousMemIds(data) {
+      return ('previousMemorizationIds' in data && data.previousMemorizationIds is list) ? data.previousMemorizationIds : [];
+    }
+
+    function getCycleNumber(data) {
+      return ('cycleNumber' in data && data.cycleNumber is number) ? data.cycleNumber : 1;
+    }
+
+    function isValidAssignmentRegistration(data) {
+      return data.keys().hasAll([
+          'studentId', 'status', 'reopened',
+          'mandatoryIds', 'readingListeningIds', 'memorizationIds', 'allAssignmentIds',
+          'mandatoryItems', 'readingListeningItems', 'memorizationItems',
+          'mandatoryTotalHours', 'readingListeningTotalHours', 'memorizationTotalHours',
+          'registeredAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'studentId', 'studentName', 'mahadId', 'mahadName',
+          'status', 'reopened', 'isNewCycle', 'reopenedAt',
+          'cycleNumber', 'previousAssignmentIds', 'previousMemorizationIds',
+          'mandatoryIds', 'readingListeningIds', 'memorizationIds', 'allAssignmentIds',
+          'mandatoryItems', 'readingListeningItems', 'memorizationItems',
+          'mandatoryTotalHours', 'readingListeningTotalHours', 'memorizationTotalHours',
+          'requiredReadingListeningHours', 'requiredMemorizationHours', 'registeredAt', 'updatedAt'
+        ]) &&
+        data.studentId is string && data.studentId.size() >= 1 && data.studentId.size() <= 128 &&
+        (!('studentName' in data) || (data.studentName is string && data.studentName.size() <= 120)) &&
+        (!('mahadId' in data) || (data.mahadId is string && data.mahadId.size() <= 80)) &&
+        (!('mahadName' in data) || (data.mahadName is string && data.mahadName.size() <= 120)) &&
+        data.status in ['confirmed', 'reopened'] &&
+        data.reopened is bool &&
+        (!('isNewCycle' in data) || data.isNewCycle is bool) &&
+        (!('reopenedAt' in data) || (data.reopenedAt is string && data.reopenedAt.size() <= 64)) &&
+        (!('cycleNumber' in data) || (data.cycleNumber is number && data.cycleNumber >= 1 && data.cycleNumber <= 100)) &&
+        (!('previousAssignmentIds' in data) || (
+          data.previousAssignmentIds is list &&
+          data.previousAssignmentIds.size() <= 200 &&
+          (data.previousAssignmentIds.size() == 0 || data.previousAssignmentIds[0] is string)
+        )) &&
+        (!('previousMemorizationIds' in data) || (
+          data.previousMemorizationIds is list &&
+          data.previousMemorizationIds.size() <= 50 &&
+          (data.previousMemorizationIds.size() == 0 || data.previousMemorizationIds[0] is string)
+        )) &&
+        data.registeredAt is string && data.registeredAt.size() >= 1 && data.registeredAt.size() <= 64 &&
+        data.updatedAt is string && data.updatedAt.size() >= 1 && data.updatedAt.size() <= 64 &&
+        data.mandatoryIds is list && data.mandatoryIds.size() <= 25 &&
+        data.readingListeningIds is list && data.readingListeningIds.size() <= 25 &&
+        data.memorizationIds is list && data.memorizationIds.size() <= 25 &&
+        data.allAssignmentIds is list && data.allAssignmentIds.size() <= 75 &&
+        data.allAssignmentIds.size() == data.mandatoryIds.size() + data.readingListeningIds.size() + data.memorizationIds.size() &&
+        data.allAssignmentIds.toSet().size() == data.allAssignmentIds.size() &&
+        data.allAssignmentIds.hasAll(data.mandatoryIds) &&
+        data.allAssignmentIds.hasAll(data.readingListeningIds) &&
+        data.allAssignmentIds.hasAll(data.memorizationIds) &&
+        allRegItemsValid(data.mandatoryItems, ['إجباري']) &&
+        allRegItemIdsMatch(data.mandatoryItems, data.mandatoryIds) &&
+        allRegItemsValid(data.readingListeningItems, ['مقروء', 'مسموع']) &&
+        allRegItemIdsMatch(data.readingListeningItems, data.readingListeningIds) &&
+        allRegItemsValid(data.memorizationItems, ['محفوظ']) &&
+        allRegItemIdsMatch(data.memorizationItems, data.memorizationIds) &&
+        data.mandatoryTotalHours is number && data.mandatoryTotalHours >= 0 &&
+        math.abs(sumRegItemsHours(data.mandatoryItems) - data.mandatoryTotalHours) < 0.001 &&
+        data.readingListeningTotalHours is number && data.readingListeningTotalHours >= 0 &&
+        math.abs(sumRegItemsHours(data.readingListeningItems) - data.readingListeningTotalHours) < 0.001 &&
+        data.memorizationTotalHours is number && data.memorizationTotalHours >= 0 &&
+        math.abs(sumRegItemsHours(data.memorizationItems) - data.memorizationTotalHours) < 0.001 &&
+        (!('requiredReadingListeningHours' in data) || (
+          data.requiredReadingListeningHours is number &&
+          data.requiredReadingListeningHours > 0 &&
+          data.requiredReadingListeningHours <= 500
+        )) &&
+        (!('requiredMemorizationHours' in data) || data.requiredMemorizationHours == null || (
+          data.requiredMemorizationHours is number &&
+          data.requiredMemorizationHours >= 0 &&
+          data.requiredMemorizationHours <= 500
+        ));
+    }
+
+    function isValidRegistrationHistoryEntry(data) {
+      return data.keys().hasAll([
+          'id', 'studentId', 'cycleNumber',
+          'mandatoryIds', 'readingListeningIds', 'memorizationIds', 'allAssignmentIds',
+          'mandatoryItems', 'readingListeningItems', 'memorizationItems',
+          'mandatoryTotalHours', 'readingListeningTotalHours', 'memorizationTotalHours',
+          'registeredAt', 'archivedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'studentId', 'studentName', 'mahadId', 'mahadName', 'cycleNumber',
+          'mandatoryIds', 'readingListeningIds', 'memorizationIds', 'allAssignmentIds',
+          'mandatoryItems', 'readingListeningItems', 'memorizationItems',
+          'mandatoryTotalHours', 'readingListeningTotalHours', 'memorizationTotalHours',
+          'registeredAt', 'archivedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.studentId) &&
+        (!('studentName' in data) || (data.studentName is string && data.studentName.size() <= 120)) &&
+        (!('mahadId' in data) || (data.mahadId is string && data.mahadId.size() <= 80)) &&
+        (!('mahadName' in data) || (data.mahadName is string && data.mahadName.size() <= 120)) &&
+        data.cycleNumber is number && data.cycleNumber >= 1 && data.cycleNumber <= 100 &&
+        data.registeredAt is string && data.registeredAt.size() >= 1 && data.registeredAt.size() <= 64 &&
+        data.archivedAt is string && data.archivedAt.size() >= 1 && data.archivedAt.size() <= 64 &&
+        data.mandatoryIds is list && data.mandatoryIds.size() <= 25 &&
+        data.readingListeningIds is list && data.readingListeningIds.size() <= 25 &&
+        data.memorizationIds is list && data.memorizationIds.size() <= 25 &&
+        data.allAssignmentIds is list && data.allAssignmentIds.size() <= 75 &&
+        data.allAssignmentIds.size() == data.mandatoryIds.size() + data.readingListeningIds.size() + data.memorizationIds.size() &&
+        data.allAssignmentIds.toSet().size() == data.allAssignmentIds.size() &&
+        data.allAssignmentIds.hasAll(data.mandatoryIds) &&
+        data.allAssignmentIds.hasAll(data.readingListeningIds) &&
+        data.allAssignmentIds.hasAll(data.memorizationIds) &&
+        allRegItemsValid(data.mandatoryItems, ['إجباري']) &&
+        allRegItemIdsMatch(data.mandatoryItems, data.mandatoryIds) &&
+        allRegItemsValid(data.readingListeningItems, ['مقروء', 'مسموع']) &&
+        allRegItemIdsMatch(data.readingListeningItems, data.readingListeningIds) &&
+        allRegItemsValid(data.memorizationItems, ['محفوظ']) &&
+        allRegItemIdsMatch(data.memorizationItems, data.memorizationIds) &&
+        data.mandatoryTotalHours is number && data.mandatoryTotalHours >= 0 &&
+        math.abs(sumRegItemsHours(data.mandatoryItems) - data.mandatoryTotalHours) < 0.001 &&
+        data.readingListeningTotalHours is number && data.readingListeningTotalHours >= 0 &&
+        math.abs(sumRegItemsHours(data.readingListeningItems) - data.readingListeningTotalHours) < 0.001 &&
+        data.memorizationTotalHours is number && data.memorizationTotalHours >= 0 &&
+        math.abs(sumRegItemsHours(data.memorizationItems) - data.memorizationTotalHours) < 0.001;
+    }
+
+    function isValidStudentRegistrationConfirm(data) {
+      return data.status == 'confirmed' &&
+        data.reopened == false &&
+        (!('isNewCycle' in data) || data.isNewCycle == false) &&
+        math.abs(data.readingListeningTotalHours - getRequiredReadingListeningHours()) < 0.001 &&
+        (!('requiredReadingListeningHours' in data) || math.abs(data.requiredReadingListeningHours - getRequiredReadingListeningHours()) < 0.001);
+    }
+
+    function isValidReopenedStudentConfirm(oldData, newData) {
+      return oldData.reopened == true &&
+        isValidStudentRegistrationConfirm(newData) &&
+        getPreviousIds(newData) == getPreviousIds(oldData) &&
+        getPreviousMemIds(newData) == getPreviousMemIds(oldData) &&
+        getCycleNumber(newData) == getCycleNumber(oldData) &&
+        (getPreviousIds(oldData).size() == 0 || (
+          !newData.readingListeningIds.hasAny(getPreviousIds(oldData)) &&
+          !newData.memorizationIds.hasAny(getPreviousIds(oldData))
+        ));
+    }
+
+    function isValidMandatoryTopUp(oldData, newData) {
+      return oldData.status == 'confirmed' &&
+        oldData.reopened == false &&
+        newData.status == 'confirmed' &&
+        newData.reopened == false &&
+        getPreviousIds(newData) == getPreviousIds(oldData) &&
+        getPreviousMemIds(newData) == getPreviousMemIds(oldData) &&
+        getCycleNumber(newData) == getCycleNumber(oldData) &&
+        newData.readingListeningIds == oldData.readingListeningIds &&
+        newData.readingListeningItems == oldData.readingListeningItems &&
+        newData.readingListeningTotalHours == oldData.readingListeningTotalHours &&
+        newData.memorizationIds == oldData.memorizationIds &&
+        newData.memorizationItems == oldData.memorizationItems &&
+        newData.memorizationTotalHours == oldData.memorizationTotalHours &&
+        newData.registeredAt == oldData.registeredAt &&
+        newData.mandatoryIds.hasAll(oldData.mandatoryIds) &&
+        newData.mandatoryIds.size() > oldData.mandatoryIds.size();
     }
 
     function isValidMahad(data) {
@@ -245,6 +537,30 @@ service cloud.firestore {
         (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
     }
 
+    function isValidStudentAchievement(data) {
+      return data.keys().hasAll(['studentId', 'statuses', 'updatedAt']) &&
+        data.keys().hasOnly(['studentId', 'statuses', 'updatedAt', 'updatedBy']) &&
+        isValidId(data.studentId) &&
+        data.statuses is map &&
+        data.statuses.keys().size() <= 10 &&
+        data.statuses.keys().hasOnly([
+          'item_1', 'item_2', 'item_3', 'item_4', 'item_5',
+          'item_6', 'item_7', 'item_8', 'item_9', 'item_10'
+        ]) &&
+        (!('item_1' in data.statuses) || data.statuses.item_1 in ['passed', 'failed']) &&
+        (!('item_2' in data.statuses) || data.statuses.item_2 in ['passed', 'failed']) &&
+        (!('item_3' in data.statuses) || data.statuses.item_3 in ['passed', 'failed']) &&
+        (!('item_4' in data.statuses) || data.statuses.item_4 in ['passed', 'failed']) &&
+        (!('item_5' in data.statuses) || data.statuses.item_5 in ['passed', 'failed']) &&
+        (!('item_6' in data.statuses) || data.statuses.item_6 in ['passed', 'failed']) &&
+        (!('item_7' in data.statuses) || data.statuses.item_7 in ['passed', 'failed']) &&
+        (!('item_8' in data.statuses) || data.statuses.item_8 in ['passed', 'failed']) &&
+        (!('item_9' in data.statuses) || data.statuses.item_9 in ['passed', 'failed']) &&
+        (!('item_10' in data.statuses) || data.statuses.item_10 in ['passed', 'failed']) &&
+        data.updatedAt is string && data.updatedAt.size() >= 1 && data.updatedAt.size() <= 64 &&
+        (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 128));
+    }
+
 
     // ============================================
     // 1. دليل المستخدمين والطلاب (Users) - حماية PII
@@ -300,9 +616,93 @@ service cloud.firestore {
       allow get: if isAuthenticated() && isValidId(assignmentId);
       allow list: if isAuthenticated();
 
-      // الإضافة والتعديل والحذف للمشرف فقط
-      allow create, update: if isSupervisor() && isValidId(assignmentId) && isValidAssignment(request.resource.data);
+      // الإضافة للمشرف فقط مع إلزام النوع (إجباري/مقروء/مسموع/محفوظ) والوزن بالساعات (> 0)
+      allow create: if isSupervisor() && isValidId(assignmentId) &&
+        isValidAssignment(request.resource.data) &&
+        isValidStrictAssignmentTypeAndHours(request.resource.data);
+
+      // التعديل للمشرف فقط (يُلزم النوع والوزن، مع السماح بتحديث التواريخ فقط للسجلات القديمة غير المهجّرة)
+      allow update: if isSupervisor() && isValidId(assignmentId) &&
+        isValidAssignment(request.resource.data) && (
+          isValidStrictAssignmentTypeAndHours(request.resource.data) || (
+            !('hours' in resource.data) &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['startDate', 'endDate', 'updatedAt', 'published', 'active'])
+          )
+        );
+
       allow delete: if isSupervisor() && isValidId(assignmentId);
+    }
+
+
+    // ============================================
+    // 2b. تسجيلات تكاليف الطلاب (Assignment Registrations)
+    // ============================================
+    match /assignment_registrations/{studentId} {
+      allow get: if isAuthenticated() && isValidId(studentId) && (
+        request.auth.uid == studentId ||
+        isSupervisor() ||
+        isMahadSupervisor()
+      );
+      allow list: if isSupervisor() || isMahadSupervisor();
+
+      // الطالب يُنشئ وثيقة تسجيله فقط (uid == studentId) بعد استيفاء نصاب المقروء/المسموع
+      allow create: if isValidId(studentId) &&
+        isValidAssignmentRegistration(request.resource.data) &&
+        request.resource.data.studentId == studentId && (
+          isSupervisor() || (
+            isAuthenticated() &&
+            isRegisteredStudent() &&
+            request.auth.uid == studentId &&
+            isValidStudentRegistrationConfirm(request.resource.data) &&
+            getPreviousIds(request.resource.data).size() == 0 &&
+            getPreviousMemIds(request.resource.data).size() == 0 &&
+            getCycleNumber(request.resource.data) == 1
+          )
+        );
+
+      // لا يمكن للطالب تعديل تسجيله المؤكد إلا إذا فتحه المشرف (reopened == true)،
+      // مع منع حذف أو تعديل التكاليف المسجلة سابقاً أو إعادة اختيار أي تكليف سبق إنجازه،
+      // أو لإضافة تكاليف إجبارية جديدة دون المساس بالمقروء/المسموع والمحفوظ
+      allow update: if isValidId(studentId) &&
+        isValidAssignmentRegistration(request.resource.data) &&
+        request.resource.data.studentId == studentId &&
+        request.resource.data.studentId == resource.data.studentId && (
+          isSupervisor() || (
+            isAuthenticated() &&
+            isRegisteredStudent() &&
+            request.auth.uid == studentId && (
+              isValidReopenedStudentConfirm(resource.data, request.resource.data) ||
+              isValidMandatoryTopUp(resource.data, request.resource.data)
+            )
+          )
+        );
+
+      allow delete: if isSupervisor() && isValidId(studentId);
+
+      // سجل أرشيف الدورات السابقة (دائم ومؤمّن لكل دورة تسجيل)
+      match /history/{historyId} {
+        allow get: if isAuthenticated() && isValidId(studentId) && isValidId(historyId) && (
+          request.auth.uid == studentId ||
+          isSupervisor() ||
+          isMahadSupervisor()
+        );
+        allow list: if (isAuthenticated() && request.auth.uid == studentId) ||
+          isSupervisor() ||
+          isMahadSupervisor();
+        allow create, update: if isValidId(studentId) && isValidId(historyId) &&
+          isValidRegistrationHistoryEntry(request.resource.data) &&
+          request.resource.data.id == historyId &&
+          request.resource.data.studentId == studentId && (
+            isSupervisor() || (
+              isAuthenticated() &&
+              isRegisteredStudent() &&
+              request.auth.uid == studentId &&
+              exists(/databases/$(database)/documents/assignment_registrations/$(studentId)) &&
+              request.resource.data.cycleNumber == getCycleNumber(get(/databases/$(database)/documents/assignment_registrations/$(studentId)).data)
+            )
+          );
+        allow delete: if isSupervisor() && isValidId(studentId) && isValidId(historyId);
+      }
     }
 
 
@@ -326,16 +726,16 @@ service cloud.firestore {
     match /attendance/{recordId} {
       // القراءة للمشرفين ومسؤولي التحضير والمحاضن، أو للطالب لسجله الشخصي فقط
       allow get: if isAuthenticated() && isValidId(recordId) && (
+        resource.data.studentId == request.auth.uid ||
         isSupervisor() ||
         isAttendanceOfficer() ||
-        isMahadSupervisor() ||
-        resource.data.studentId == request.auth.uid
+        isMahadSupervisor()
       );
 
-      allow list: if isSupervisor() ||
+      allow list: if (isAuthenticated() && resource.data.studentId == request.auth.uid) ||
+        isSupervisor() ||
         isAttendanceOfficer() ||
-        isMahadSupervisor() ||
-        (isAuthenticated() && resource.data.studentId == request.auth.uid);
+        isMahadSupervisor();
 
       // تسجيل وتعديل وإلغاء التحضير لمسؤول التحضير والمشرف فقط
       allow create, update: if (isSupervisor() || isAttendanceOfficer()) && isValidId(recordId) && isValidAttendance(request.resource.data);
@@ -349,14 +749,14 @@ service cloud.firestore {
     match /progress/{progressId} {
       // القراءة للمشرفين ومشرفي المحاضن، أو للطالب لسجلاته الشخصية فقط
       allow get: if isAuthenticated() && isValidId(progressId) && (
+        resource.data.studentId == request.auth.uid ||
         isSupervisor() ||
-        isMahadSupervisor() ||
-        resource.data.studentId == request.auth.uid
+        isMahadSupervisor()
       );
 
-      allow list: if isSupervisor() ||
-        isMahadSupervisor() ||
-        (isAuthenticated() && resource.data.studentId == request.auth.uid);
+      allow list: if (isAuthenticated() && resource.data.studentId == request.auth.uid) ||
+        isSupervisor() ||
+        isMahadSupervisor();
 
       // المشرف ينشئ أي سجل، والطالب المعتمد يسجل إنجاز نفسه فقط
       allow create: if isValidId(progressId) && isValidProgress(request.resource.data) && (
@@ -386,10 +786,15 @@ service cloud.firestore {
     // 6. الإعدادات العامة (Settings)
     // ============================================
     match /settings/{settingId} {
-      // يمكن للمستخدمين المسجلين قراءة وثيقة إعدادات الإشعارات التلقائية العامة فقط
-      allow get: if isValidId(settingId) && (isSupervisor() || (isAuthenticated() && settingId == 'notifications'));
+      // يمكن للمستخدمين المسجلين قراءة إعدادات الإشعارات وإعدادات التكاليف (مثل الوزن المطلوب للمحفوظ)
+      allow get: if isValidId(settingId) && (
+        (isAuthenticated() && settingId in ['notifications', 'assignments_config']) ||
+        isSupervisor()
+      );
       allow list: if isSupervisor();
-      allow write: if isSupervisor() && isValidId(settingId);
+      allow write: if isSupervisor() && isValidId(settingId) && (
+        settingId != 'assignments_config' || isValidAssignmentsConfig(request.resource.data)
+      );
     }
 
 
@@ -398,19 +803,16 @@ service cloud.firestore {
     // ============================================
     match /push_subscriptions/{subId} {
       allow get: if isAuthenticated() && isValidId(subId) && (
-        isSupervisor() ||
-        resource.data.userId == request.auth.uid
+        resource.data.userId == request.auth.uid ||
+        isSupervisor()
       );
-      allow list: if isSupervisor() || (
-        isAuthenticated() && resource.data.userId == request.auth.uid
-      );
+      allow list: if (isAuthenticated() && resource.data.userId == request.auth.uid) ||
+        isSupervisor();
       allow create: if isValidId(subId) &&
         isValidPushSubscription(request.resource.data) &&
         request.resource.data.id == subId && (
-          isSupervisor() || (
-            isAuthenticated() &&
-            request.resource.data.userId == request.auth.uid
-          )
+          (isAuthenticated() && request.resource.data.userId == request.auth.uid) ||
+          isSupervisor()
         );
       allow update: if isValidId(subId) &&
         isValidPushSubscription(request.resource.data) &&
@@ -420,15 +822,16 @@ service cloud.firestore {
           ('deviceId' in request.resource.data) &&
           request.resource.data.deviceId == resource.data.deviceId
         )) && (
-          isSupervisor() || (
+          (
             isAuthenticated() &&
             resource.data.userId == request.auth.uid &&
             request.resource.data.userId == request.auth.uid
-          )
+          ) ||
+          isSupervisor()
         );
       allow delete: if isValidId(subId) && (
-        isSupervisor() ||
-        (isAuthenticated() && resource.data.userId == request.auth.uid)
+        (isAuthenticated() && resource.data.userId == request.auth.uid) ||
+        isSupervisor()
       );
     }
 
@@ -438,12 +841,11 @@ service cloud.firestore {
     // ============================================
     match /notifications/{notifId} {
       allow get: if isAuthenticated() && isValidId(notifId) && (
-        isSupervisor() ||
-        (request.auth.uid in resource.data.targetStudentIds)
+        (request.auth.uid in resource.data.targetStudentIds) ||
+        isSupervisor()
       );
-      allow list: if isSupervisor() || (
-        isAuthenticated() && (request.auth.uid in resource.data.targetStudentIds)
-      );
+      allow list: if (isAuthenticated() && (request.auth.uid in resource.data.targetStudentIds)) ||
+        isSupervisor();
       allow create: if isValidId(notifId) && isValidNotification(request.resource.data) && (
         isSupervisor() || (
           isAttendanceOfficer() &&
@@ -460,13 +862,13 @@ service cloud.firestore {
     // ============================================
     match /exams/{examId} {
       allow get: if isAuthenticated() && isValidId(examId) && (
+        resource.data.isPublished == true ||
         isSupervisor() ||
-        isMahadSupervisor() ||
-        resource.data.isPublished == true
+        isMahadSupervisor()
       );
-      allow list: if isSupervisor() || isMahadSupervisor() || (
-        isAuthenticated() && resource.data.isPublished == true
-      );
+      allow list: if (isAuthenticated() && resource.data.isPublished == true) ||
+        isSupervisor() ||
+        isMahadSupervisor();
       allow create: if isSupervisor() &&
         isValidId(examId) &&
         isValidExam(request.resource.data) &&
@@ -485,13 +887,13 @@ service cloud.firestore {
     // ============================================
     match /exam_submissions/{subId} {
       allow get: if isAuthenticated() && isValidId(subId) && (
+        resource.data.studentId == request.auth.uid ||
         isSupervisor() ||
-        isMahadSupervisor() ||
-        resource.data.studentId == request.auth.uid
+        isMahadSupervisor()
       );
-      allow list: if isSupervisor() || isMahadSupervisor() || (
-        isAuthenticated() && resource.data.studentId == request.auth.uid
-      );
+      allow list: if (isAuthenticated() && resource.data.studentId == request.auth.uid) ||
+        isSupervisor() ||
+        isMahadSupervisor();
       allow create: if isValidId(subId) &&
         isValidExamSubmission(request.resource.data) &&
         request.resource.data.id == subId &&
@@ -516,7 +918,25 @@ service cloud.firestore {
 
 
     // ============================================
-    // 11. وثيقة اختبار الاتصال (Test) - مغلقة تماماً
+    // 11. سجل إنجاز الطالب للتكاليف السابقة (Student Achievements)
+    // ============================================
+    match /student_achievements/{studentId} {
+      allow get: if isAuthenticated() && isValidId(studentId) && (
+        request.auth.uid == studentId ||
+        isSupervisor() ||
+        isMahadSupervisor()
+      );
+      allow list: if isSupervisor() || isMahadSupervisor();
+      allow create, update: if isSupervisor() &&
+        isValidId(studentId) &&
+        isValidStudentAchievement(request.resource.data) &&
+        request.resource.data.studentId == studentId;
+      allow delete: if isSupervisor() && isValidId(studentId);
+    }
+
+
+    // ============================================
+    // 12. وثيقة اختبار الاتصال (Test) - مغلقة تماماً
     // ============================================
     match /test/{docId} {
       allow read, write: if false;

@@ -8,13 +8,14 @@ import { Storage } from './storage.js';
 import { Auth } from './auth.js';
 import { UserService } from './userService.js';
 import { AssignmentService } from './assignmentService.js';
+import { AssignmentRegistrationService } from './assignmentRegistrationService.js';
+import { StudentRegistrationWizard } from './studentRegistrationWizard.js';
 import { ProgressService } from './progressService.js';
 import { StudentView } from './student.js';
 import { SupervisorView } from './supervisor.js';
 import { AttendanceView } from './attendance.js';
 import { AttendanceService } from './attendanceService.js';
 import { NotificationService } from './notificationService.js';
-import { ExamService } from './examService.js';
 import { ExamPortalView } from './examPortal.js';
 import { Utils } from './utils.js';
 
@@ -57,12 +58,16 @@ export const App = {
         // Re-check modal status right before remount
         const modalCheck = document.querySelector('[id$="-modal"]:not(.hidden), [id$="-modal"][style*="display: flex"], [id$="-modal"][style*="display: block"]');
         if (!modalCheck) {
-          this.mountCurrentSection();
+          if (this.currentUser?.role === 'supervisor' && this.activeSection === 'dashboard' && document.getElementById('sup-content-body')) {
+            SupervisorView.refreshLiveDataSilently();
+          } else {
+            this.mountCurrentSection();
+          }
         }
-      }, 400);
+      }, 650);
     };
 
-    // Setup role-based realtime subscriptions manager
+    // Setup role-based realtime subscriptions manager (Read-economy architecture)
     this.realtimeUnsubs = [];
     const setupSubscriptionsForUser = (user) => {
       // Clean up any existing listeners
@@ -91,13 +96,14 @@ export const App = {
             window.AttendanceView.refreshDataSilently();
           }
         });
-        const u5 = ExamService.subscribeToExams({ publishedOnly: false }, () => {
-          safeMountCurrentSection(['exams', 'hub']);
+        const u7 = AssignmentRegistrationService.subscribeToConfig(() => {
+          safeMountCurrentSection(['assignments', 'hub', 'dashboard']);
         });
-        const u6 = ExamService.subscribeToSubmissions({}, () => {
-          safeMountCurrentSection(['exams', 'hub']);
+        const u8 = AssignmentRegistrationService.subscribeToAllRegistrations(() => {
+          safeMountCurrentSection(['assignments', 'hub', 'dashboard']);
         });
-        this.realtimeUnsubs.push(u1, u2, u3, u4, u5, u6);
+        // Exams & submissions are fetched on-demand with TTL cache when opening the exams section
+        this.realtimeUnsubs.push(u1, u2, u3, u4, u7, u8);
       } else if (user.role === 'mahad_supervisor') {
         const triggerLivePortalRefresh = () => {
           const portalRoot = document.getElementById('mahad-portal-root');
@@ -116,7 +122,7 @@ export const App = {
                   detail: { status: 'synced', lastSyncTime: new Date().toISOString() }
                 }));
               }
-            }, 300);
+            }, 650);
           } else {
             safeMountCurrentSection(['mahad_portal']);
           }
@@ -126,12 +132,6 @@ export const App = {
         const u2 = AssignmentService.subscribeToAssignments(triggerLivePortalRefresh);
         const u3 = ProgressService.subscribeToProgress(triggerLivePortalRefresh);
         const u4 = AttendanceService.subscribeToAttendance(triggerLivePortalRefresh);
-        const u5 = ExamService.subscribeToExams({ publishedOnly: false }, () => {
-          safeMountCurrentSection(['exams']);
-        });
-        const u6 = ExamService.subscribeToSubmissions({}, () => {
-          safeMountCurrentSection(['exams']);
-        });
         const handleCrossTabStorage = (e) => {
           if (!e.key || e.key.startsWith('taheel_')) {
             triggerLivePortalRefresh();
@@ -139,7 +139,7 @@ export const App = {
         };
         window.addEventListener('storage', handleCrossTabStorage);
         const uStorage = () => window.removeEventListener('storage', handleCrossTabStorage);
-        this.realtimeUnsubs.push(u1, u2, u3, u4, u5, u6, uStorage);
+        this.realtimeUnsubs.push(u1, u2, u3, u4, uStorage);
       } else if (user.role === 'attendance' || user.role === 'attendanceAdmin') {
         const uAtt = AttendanceService.subscribeToAttendance(() => {
           if (window.AttendanceView && typeof window.AttendanceView.refreshDataSilently === 'function') {
@@ -148,30 +148,26 @@ export const App = {
         });
         this.realtimeUnsubs.push(uAtt);
       } else if (user.role === 'student') {
-        const uAsg = AssignmentService.subscribeToAssignments(() => {
-          if (this.currentUser && this.activeSection === 'home') {
-            safeMountCurrentSection(['home']);
+        // Read-economy mode for high-concurrency students:
+        // Only keep 1-doc registration status listener (+ capped inbox listener below).
+        // Catalog, config, attendance, achievements, and exams load once on-demand with IndexedDB + TTL cache.
+        let isFirstRegSnap = true;
+        const uAsgReg = AssignmentRegistrationService.subscribeToStudentRegistration(
+          AssignmentRegistrationService.getEffectiveStudentUid(user),
+          () => {
+            if (isFirstRegSnap) {
+              isFirstRegSnap = false;
+              return;
+            }
+            if (this.currentUser && this.activeSection === 'home') {
+              safeMountCurrentSection(['home']);
+            }
           }
-        });
-        const uSelf = UserService.subscribeToCurrentUser(user.id, () => {
-          if (this.currentUser && this.activeSection === 'home') {
-            safeMountCurrentSection(['home']);
-          }
-        });
-        const uExams = ExamService.subscribeToExams({ publishedOnly: true }, () => {
-          if (this.currentUser && this.activeSection === 'exams') {
-            safeMountCurrentSection(['exams']);
-          }
-        });
-        const uExamSubs = ExamService.subscribeToSubmissions({ studentId: ExamService.getEffectiveStudentId(user) }, () => {
-          if (this.currentUser && this.activeSection === 'exams') {
-            safeMountCurrentSection(['exams']);
-          }
-        });
-        this.realtimeUnsubs.push(uAsg, uSelf, uExams, uExamSubs);
+        );
+        this.realtimeUnsubs.push(uAsgReg);
       }
 
-      // Subscribe to targeted notifications & sync existing device permission for all authenticated roles
+      // Subscribe to targeted notifications (bounded with limit) & sync existing device permission
       const uNotif = NotificationService.subscribeToUserNotifications(user, () => {
         this.updateHeaderNotifBadge();
       });
@@ -197,6 +193,7 @@ export const App = {
       ExamPortalView._recentExamSnapshotById = {};
       ExamPortalView._lastSubmittedHiddenExamTitle = '';
       ExamPortalView._setFocusedShellMode?.(false);
+      StudentRegistrationWizard.closeAll();
       if (user) {
         if (user.role === 'supervisor') {
           if (!this.activeSection || this.activeSection === 'home') this.activeSection = 'hub';
@@ -206,6 +203,9 @@ export const App = {
           if (!this.activeSection || this.activeSection === 'home') this.activeSection = 'attendance';
         } else {
           if (this.activeSection !== 'exams') this.activeSection = 'home';
+          if (this.activeSection === 'exams') {
+            StudentView.checkBlockingRegistrationGate(user);
+          }
         }
       }
       setupSubscriptionsForUser(user);
@@ -235,13 +235,13 @@ export const App = {
       }
     });
 
-    // Fast-boot watchdog: ensure "جارٍ تهيئة منصة مرحلة التأهيل..." never hangs
+    // Fast-boot watchdog: ensure "جارٍ تهيئة منصة مرحلة التأهيل..." never hangs if auth takes too long
     setTimeout(() => {
       const root = document.getElementById('app-root');
-      if (root && root.innerHTML.includes('جارٍ تهيئة منصة مرحلة التأهيل')) {
+      if (lastRenderedUserId === undefined && root && root.innerHTML.includes('جارٍ تهيئة منصة مرحلة التأهيل')) {
         this.render();
       }
-    }, 350);
+    }, 2500);
   },
 
   /**
@@ -470,10 +470,9 @@ export const App = {
                 <span class="text-base sm:text-lg md:text-xl font-black text-slate-900 tracking-tight leading-tight whitespace-nowrap">
                   مرحلة التأهيل
                 </span>
-                <div class="flex items-center gap-1.5 text-[10px] sm:text-xs text-amber-900 mt-0.5 whitespace-nowrap font-bold">
-                  <span class="w-1.5 h-1.5 rounded-full bg-amber-600 inline-block shrink-0"></span>
-                  <span>دفعة التأهيل 48</span>
-                </div>
+                <span class="text-[10px] sm:text-xs mt-0.5 whitespace-nowrap font-bold text-[#92691f]">
+                  دفعة التأهيل 48
+                </span>
               </div>
             </div>
 
@@ -482,17 +481,12 @@ export const App = {
               ${this.renderNavLinksHtml(role)}
             </div>
 
-            <!-- Zone 3: Global Sync Indicator & Overflow Menu (⋮) -->
-            <div class="flex items-center gap-2 shrink-0">
-              <!-- Global Cloud Sync Info Widget -->
-              <div id="global-sync-pill" class="flex items-center gap-1.5 sm:gap-2 px-2.5 py-1.5 rounded-xl bg-stone-100/90 hover:bg-stone-200/70 border border-stone-200/90 text-xs text-slate-700 transition-all select-none shadow-2xs" title="المزامنة السحابية نشطة">
-                <span class="relative flex h-2 w-2 sm:h-2.5 sm:w-2.5 shrink-0">
-                  <span id="global-sync-ping" class="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                  <span id="global-sync-dot" class="relative inline-flex rounded-full h-2 w-2 sm:h-2.5 sm:w-2.5 bg-emerald-600"></span>
-                </span>
-                <button id="btn-global-resync" type="button" class="p-1 -mr-1 rounded-lg text-stone-500 hover:text-blue-900 hover:bg-white active:scale-90 transition-all cursor-pointer" title="إعادة المزامنة والتحديث الآن">
-                  <svg id="global-resync-icon" class="w-3.5 h-3.5 transition-transform" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
-                </button>
+            <!-- Zone 3: Offline-Only Indicator & 3 Direct Header Action Icons -->
+            <div class="flex items-center gap-1.5 sm:gap-2 shrink-0">
+              <!-- Offline Status Pill (Hidden while online; shown ONLY on disconnect/error) -->
+              <div id="global-sync-pill" class="${typeof navigator !== 'undefined' && !navigator.onLine ? 'flex' : 'hidden'} items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-amber-50 border border-amber-300 text-[11px] font-bold text-amber-900 select-none shadow-2xs" title="لا يوجد اتصال بالإنترنت">
+                <span id="global-sync-dot" class="inline-flex rounded-full h-2 w-2 bg-amber-600 shrink-0"></span>
+                <span>غير متصل</span>
               </div>
 
               <!-- PWA Install Action Button (Auto-shows when installable on mobile) -->
@@ -501,32 +495,51 @@ export const App = {
                 <span class="text-xs font-bold text-blue-900 hidden sm:inline">تثبيت</span>
               </button>
 
-              <!-- Header Overflow Menu (⋮) containing Bell, Support, and Logout -->
-              <div class="relative" id="header-more-wrapper">
-                <button id="btn-header-more" type="button" class="relative h-10 w-10 flex items-center justify-center rounded-xl bg-stone-100/90 hover:bg-stone-200/80 active:scale-95 text-slate-700 hover:text-slate-950 border border-stone-200/90 shadow-2xs transition-all cursor-pointer focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-blue-600 shrink-0" aria-label="المزيد من الخيارات" aria-haspopup="menu" aria-expanded="false" title="المزيد">
-                  <svg class="w-5 h-5" fill="currentColor" viewBox="0 0 24 24"><circle cx="12" cy="5.5" r="1.75"/><circle cx="12" cy="12" r="1.75"/><circle cx="12" cy="18.5" r="1.75"/></svg>
-                  <span id="header-notif-ping" class="hidden pointer-events-none absolute -top-1.5 -left-1.5 h-5 w-5 rounded-full bg-rose-400 opacity-75 animate-ping"></span>
-                  <span id="header-notif-badge" class="hidden pointer-events-none absolute -top-1.5 -left-1.5 min-w-[20px] h-5 px-1 rounded-full bg-rose-600 text-white text-[11px] font-black items-center justify-center shadow-sm ring-2 ring-white tabular-nums leading-none">0</span>
+              <!-- 1. Notifications Bell Icon -->
+              <button id="btn-header-notifications" type="button" class="relative h-9 w-9 sm:h-10 sm:w-10 flex items-center justify-center rounded-xl bg-stone-100/90 hover:bg-stone-200/80 active:scale-95 text-slate-700 hover:text-slate-950 border border-stone-200/90 shadow-2xs transition-all cursor-pointer focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-blue-600 shrink-0" aria-label="صندوق الإشعارات" title="صندوق الإشعارات">
+                <svg class="w-[18px] h-[18px] sm:w-5 sm:h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9"/>
+                </svg>
+                <span id="header-notif-ping" class="hidden pointer-events-none absolute -top-1.5 -left-1.5 h-5 w-5 rounded-full bg-rose-400 opacity-75 animate-ping"></span>
+                <span id="header-notif-badge" class="hidden pointer-events-none absolute -top-1.5 -left-1.5 min-w-[20px] h-5 px-1 rounded-full bg-rose-600 text-white text-[11px] font-black items-center justify-center shadow-sm ring-2 ring-white tabular-nums leading-none">0</span>
+              </button>
+
+              <!-- 2. More Menu (⋮) containing Logout -->
+              <div class="relative shrink-0" id="header-more-wrap">
+                <button
+                  id="btn-header-more"
+                  type="button"
+                  aria-haspopup="menu"
+                  aria-expanded="false"
+                  aria-controls="header-more-menu"
+                  class="h-9 w-9 sm:h-10 sm:w-10 flex items-center justify-center rounded-xl bg-stone-100/90 hover:bg-stone-200/80 active:scale-95 text-slate-700 hover:text-slate-950 border border-stone-200/90 shadow-2xs transition-all cursor-pointer focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-blue-600"
+                  aria-label="المزيد من الخيارات"
+                  title="المزيد من الخيارات"
+                >
+                  <svg class="w-[18px] h-[18px] sm:w-5 sm:h-5" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                    <circle cx="12" cy="5.5" r="1.75"/>
+                    <circle cx="12" cy="12" r="1.75"/>
+                    <circle cx="12" cy="18.5" r="1.75"/>
+                  </svg>
                 </button>
-
-                <div id="header-more-menu" role="menu" class="hidden absolute left-0 mt-2 w-56 rounded-2xl bg-white border border-stone-200 shadow-xl py-1.5 z-50 origin-top-left">
-                  <button id="btn-header-notifications" type="button" role="menuitem" class="w-full min-h-[44px] px-3.5 py-2.5 flex items-center justify-between gap-2.5 text-right text-xs sm:text-sm font-bold text-slate-800 hover:bg-stone-50 transition-colors cursor-pointer">
-                    <span class="flex items-center gap-2.5">
-                      <svg class="w-4 h-4 text-amber-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9"/></svg>
-                      <span>صندوق الإشعارات</span>
-                    </span>
-                    <span id="header-menu-notif-count" class="hidden min-w-[22px] h-[22px] px-1.5 rounded-full bg-rose-600 text-white text-[11px] font-black items-center justify-center shadow-2xs tabular-nums leading-none">0</span>
-                  </button>
-
-                  <button id="btn-site-support" type="button" role="menuitem" class="btn-open-support w-full min-h-[44px] px-3.5 py-2.5 flex items-center gap-2.5 text-right text-xs sm:text-sm font-bold text-slate-800 hover:bg-stone-50 transition-colors cursor-pointer">
-                    <svg class="w-4 h-4 text-blue-800 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8.228 9c.549-1.165 2.03-2 3.772-2 2.21 0 4 1.343 4 3 0 1.4-1.278 2.575-3.006 2.907-.542.104-.994.54-.994 1.093m0 3h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
-                    <span>تواجه مشكلة؟ اقتراح؟</span>
-                  </button>
-
-                  <div class="my-1 border-t border-stone-100"></div>
-
-                  <button id="btn-logout" type="button" role="menuitem" class="w-full min-h-[44px] px-3.5 py-2.5 flex items-center gap-2.5 text-right text-xs sm:text-sm font-bold text-red-700 hover:bg-red-50 transition-colors cursor-pointer">
-                    <svg class="w-4 h-4 text-red-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1"/></svg>
+                <div
+                  id="header-more-menu"
+                  role="menu"
+                  class="hidden absolute left-0 top-full mt-2 w-52 rounded-2xl bg-white border border-stone-200 shadow-xl py-1.5 z-50 text-right"
+                >
+                  <div class="px-3.5 py-2 border-b border-stone-100">
+                    <div class="text-xs font-extrabold text-slate-900 truncate">${Utils.escapeHtml(this.currentUser?.name || '')}</div>
+                    <div class="text-[11px] font-medium text-stone-500 mt-0.5">${role === 'supervisor' ? 'المشرف العام' : (role === 'mahad_supervisor' ? 'مشرف المحضن' : 'طالب')}</div>
+                  </div>
+                  <button
+                    id="btn-logout"
+                    type="button"
+                    role="menuitem"
+                    class="w-full px-3.5 py-2.5 min-h-[44px] flex items-center gap-2.5 text-xs font-bold text-rose-700 hover:bg-rose-50 transition-colors cursor-pointer text-right"
+                  >
+                    <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1"/>
+                    </svg>
                     <span>تسجيل الخروج</span>
                   </button>
                 </div>
@@ -539,6 +552,12 @@ export const App = {
         <div id="offline-network-banner" class="${typeof navigator !== 'undefined' && !navigator.onLine ? 'flex' : 'hidden'} bg-amber-600 text-white text-xs font-bold px-4 py-2 justify-center items-center gap-2 shadow-inner select-none transition-all">
           <svg class="w-4 h-4 shrink-0 animate-pulse" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M18.364 5.636a9 9 0 010 12.728m0 0l-2.829-2.829m2.829 2.829L21 21M15.536 8.464a5 5 0 010 7.072m0 0l-2.829-2.829m-4.243 4.243a9 9 0 01-12.728 0m0 0l2.829-2.829m-2.829 2.829L3 21M8.464 15.536a5 5 0 010-7.072m0 0l2.829 2.829"/></svg>
           <span>وضع عدم الاتصال / شبكة ضعيفة — يتم حفظ بياناتك ومزامنتها تلقائياً فور عودة الاتصال.</span>
+        </div>
+
+        <!-- Pull-to-Refresh Visual Indicator -->
+        <div id="pull-to-refresh-indicator" class="overflow-hidden transition-all duration-200 flex items-center justify-center gap-2 text-xs font-bold text-blue-900 bg-stone-50/95 select-none" style="height: 0px; opacity: 0;" aria-live="polite">
+          <svg id="ptr-spinner" class="w-4 h-4 text-blue-900 transition-transform" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
+          <span id="ptr-label">اسحب للتحديث</span>
         </div>
 
         <!-- Android & Apple iOS Notification Activation Prompt Host -->
@@ -563,7 +582,17 @@ export const App = {
       </div>
     `;
 
-    // Header overflow menu (⋮) toggle & outside click close
+    if (this._headerMenuDocClickHandler) {
+      document.removeEventListener('click', this._headerMenuDocClickHandler);
+      this._headerMenuDocClickHandler = null;
+    }
+
+    // Header Back Arrow -> Return to Supervisor Hub
+    root.querySelector('#btn-header-back')?.addEventListener('click', () => {
+      this.switchSection('hub');
+    });
+
+    // Header More (⋮) Menu toggle & outside-click dismissal
     const moreBtn = root.querySelector('#btn-header-more');
     const moreMenu = root.querySelector('#header-more-menu');
     const closeMoreMenu = () => {
@@ -578,21 +607,12 @@ export const App = {
       moreMenu.classList.toggle('hidden', !willOpen);
       moreBtn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
     });
-    if (this._headerMenuDocClickHandler) {
-      document.removeEventListener('click', this._headerMenuDocClickHandler);
-    }
     this._headerMenuDocClickHandler = (e) => {
-      if (!e.target.closest('#header-more-wrapper')) {
+      if (!e.target.closest?.('#header-more-wrap')) {
         closeMoreMenu();
       }
     };
     document.addEventListener('click', this._headerMenuDocClickHandler);
-
-    // Header Back Arrow -> Return to Supervisor Hub
-    root.querySelector('#btn-header-back')?.addEventListener('click', () => {
-      closeMoreMenu();
-      this.switchSection('hub');
-    });
 
     // Hook Logout with confirmation
     const handleLogout = async () => {
@@ -608,15 +628,9 @@ export const App = {
       btn.addEventListener('click', handleLogout);
     });
 
-    // Close menu when support clicked
-    root.querySelector('#btn-site-support')?.addEventListener('click', () => {
-      closeMoreMenu();
-    });
-
     // Hook desktop nav clicks
     root.querySelectorAll('#desktop-nav-links .nav-link-btn').forEach(btn => {
       btn.addEventListener('click', () => {
-        closeMoreMenu();
         this.switchSection(btn.dataset.section);
       });
     });
@@ -624,7 +638,6 @@ export const App = {
     // Hook mobile bottom nav clicks
     root.querySelectorAll('#mobile-bottom-nav .mobile-tab-btn').forEach(btn => {
       btn.addEventListener('click', () => {
-        closeMoreMenu();
         if (btn.dataset.section) {
           this.switchSection(btn.dataset.section);
         }
@@ -634,9 +647,8 @@ export const App = {
     // Hook Global Cloud Sync Pill & Indicator
     this.initGlobalSync(root);
 
-    // Hook Header Notifications Bell (inside ⋮ menu) & Activation Banner
+    // Hook Header Notifications Bell & Activation Banner
     root.querySelector('#btn-header-notifications')?.addEventListener('click', () => {
-      closeMoreMenu();
       this.openNotificationsInboxModal();
     });
     this.updateHeaderNotifBadge();
@@ -646,60 +658,140 @@ export const App = {
   },
 
   /**
-   * Initialize Global Realtime Cloud Sync Bar & Re-sync across All Pages
+   * Initialize Offline-Only Indicator & Mobile Pull-to-Refresh
    */
   initGlobalSync(root) {
-    const syncDot = root.querySelector('#global-sync-dot');
-    const syncPing = root.querySelector('#global-sync-ping');
-    const resyncBtn = root.querySelector('#btn-global-resync');
-    const resyncIcon = root.querySelector('#global-resync-icon');
+    const syncPill = root.querySelector('#global-sync-pill');
 
-    const updateHeaderSync = (state = {}) => {
-      if (!syncDot) return;
+    const setOfflineVisible = (isOffline) => {
+      if (!syncPill) return;
+      syncPill.classList.toggle('hidden', !isOffline);
+      syncPill.classList.toggle('flex', Boolean(isOffline));
+    };
 
-      if (state.status === 'syncing') {
-        if (syncPing) syncPing.className = 'animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75';
-        syncDot.className = 'relative inline-flex rounded-full h-2 w-2 sm:h-2.5 sm:w-2.5 bg-amber-500';
-        if (resyncIcon) resyncIcon.classList.add('animate-spin');
-      } else if (state.status === 'error') {
-        if (syncPing) syncPing.className = 'hidden';
-        syncDot.className = 'relative inline-flex rounded-full h-2 w-2 sm:h-2.5 sm:w-2.5 bg-rose-500';
-        if (resyncIcon) resyncIcon.classList.remove('animate-spin');
-      } else {
-        if (syncPing) syncPing.className = 'animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75';
-        syncDot.className = 'relative inline-flex rounded-full h-2 w-2 sm:h-2.5 sm:w-2.5 bg-emerald-600';
-        if (resyncIcon) resyncIcon.classList.remove('animate-spin');
+    // Reflect real network connectivity only (hidden when online)
+    setOfflineVisible(typeof navigator !== 'undefined' && !navigator.onLine);
+
+    if (this._syncOnlineHandler) window.removeEventListener('online', this._syncOnlineHandler);
+    if (this._syncOfflineHandler) window.removeEventListener('offline', this._syncOfflineHandler);
+    if (this._syncStatusHandler) window.removeEventListener('app-sync-status', this._syncStatusHandler);
+
+    this._syncOnlineHandler = () => setOfflineVisible(false);
+    this._syncOfflineHandler = () => setOfflineVisible(true);
+    this._syncStatusHandler = (e) => {
+      const st = e.detail?.status;
+      if (st === 'error' && typeof navigator !== 'undefined' && !navigator.onLine) {
+        setOfflineVisible(true);
+      } else if (st === 'synced') {
+        setOfflineVisible(typeof navigator !== 'undefined' && !navigator.onLine);
       }
     };
 
-    // Set initial status
-    updateHeaderSync({ status: 'synced' });
+    window.addEventListener('online', this._syncOnlineHandler);
+    window.addEventListener('offline', this._syncOfflineHandler);
+    window.addEventListener('app-sync-status', this._syncStatusHandler);
 
-    // Listen to sync events across the entire app
-    window.addEventListener('attendance-sync-status', (e) => {
-      updateHeaderSync(e.detail);
-    });
-    window.addEventListener('app-sync-status', (e) => {
-      updateHeaderSync(e.detail);
-    });
+    // Pull-to-refresh touch gesture (mobile)
+    this.initPullToRefresh(root);
+  },
 
-    // Manual Re-sync Click (Works across all pages)
-    if (resyncBtn) {
-      resyncBtn.addEventListener('click', async () => {
-        updateHeaderSync({ status: 'syncing' });
-        try {
-          // Re-sync current view and cloud services
-          if (this.currentUser) {
-            await this.mountCurrentSection();
-          }
-          updateHeaderSync({ status: 'synced', lastSyncTime: new Date().toISOString() });
-          Utils.showToast('✓ تم تحديث ومزامنة البيانات بنجاح', 'success');
-        } catch (err) {
-          updateHeaderSync({ status: 'error', lastSyncTime: new Date().toISOString() });
-          Utils.showToast('تعذر التحديث: ' + (err.message || 'خطأ في الاتصال'), 'error');
-        }
-      });
+  initPullToRefresh(root) {
+    if (this._ptrCleanup) {
+      try { this._ptrCleanup(); } catch (_) {}
+      this._ptrCleanup = null;
     }
+
+    const indicator = root.querySelector('#pull-to-refresh-indicator');
+    const spinner = root.querySelector('#ptr-spinner');
+    const label = root.querySelector('#ptr-label');
+    if (!indicator) return;
+
+    let startY = 0;
+    let pullDist = 0;
+    let isTracking = false;
+    let isRefreshing = false;
+    const THRESHOLD = 68;
+
+    const resetIndicator = () => {
+      indicator.style.height = '0px';
+      indicator.style.opacity = '0';
+      if (spinner) {
+        spinner.classList.remove('animate-spin');
+        spinner.style.transform = '';
+      }
+      if (label) label.textContent = 'اسحب للتحديث';
+    };
+
+    const onTouchStart = (e) => {
+      if (isRefreshing || e.touches.length !== 1) return;
+      if (window.scrollY > 2) return;
+      if (ExamPortalView.activeStudentExamId || StudentRegistrationWizard.isOpen()) return;
+      const openModal = document.querySelector('[id$="-modal"]:not(.hidden), [id$="-modal"][style*="display: flex"], [id$="-modal"][style*="display: block"]');
+      if (openModal) return;
+      startY = e.touches[0].clientY;
+      pullDist = 0;
+      isTracking = true;
+    };
+
+    const onTouchMove = (e) => {
+      if (!isTracking || isRefreshing) return;
+      if (window.scrollY > 2) {
+        isTracking = false;
+        resetIndicator();
+        return;
+      }
+      const dy = e.touches[0].clientY - startY;
+      if (dy <= 0) {
+        pullDist = 0;
+        resetIndicator();
+        return;
+      }
+      pullDist = Math.min(110, dy * 0.52);
+      if (pullDist > 8) {
+        indicator.style.height = `${Math.round(pullDist * 0.55)}px`;
+        indicator.style.opacity = String(Math.min(1, pullDist / THRESHOLD));
+        if (spinner) spinner.style.transform = `rotate(${Math.round(pullDist * 3)}deg)`;
+        if (label) label.textContent = pullDist >= THRESHOLD ? 'أفلت للتحديث' : 'اسحب للتحديث';
+      }
+    };
+
+    const onTouchEnd = async () => {
+      if (!isTracking || isRefreshing) return;
+      isTracking = false;
+      if (pullDist >= THRESHOLD) {
+        isRefreshing = true;
+        indicator.style.height = '40px';
+        indicator.style.opacity = '1';
+        if (spinner) spinner.classList.add('animate-spin');
+        if (label) label.textContent = 'جارٍ التحديث...';
+        try {
+          if (this.currentUser) {
+            await this.mountCurrentSection({ forceRefresh: true });
+          }
+        } catch (err) {
+          Utils.showToast('تعذّر التحديث: ' + (err?.message || 'تحقق من الاتصال'), 'error');
+        } finally {
+          setTimeout(() => {
+            isRefreshing = false;
+            resetIndicator();
+          }, 280);
+        }
+      } else {
+        resetIndicator();
+      }
+    };
+
+    document.addEventListener('touchstart', onTouchStart, { passive: true });
+    document.addEventListener('touchmove', onTouchMove, { passive: true });
+    document.addEventListener('touchend', onTouchEnd, { passive: true });
+    document.addEventListener('touchcancel', onTouchEnd, { passive: true });
+
+    this._ptrCleanup = () => {
+      document.removeEventListener('touchstart', onTouchStart);
+      document.removeEventListener('touchmove', onTouchMove);
+      document.removeEventListener('touchend', onTouchEnd);
+      document.removeEventListener('touchcancel', onTouchEnd);
+    };
   },
 
   renderNavLinksHtml(role) {
@@ -708,13 +800,13 @@ export const App = {
       const isExams = this.activeSection === 'exams';
       return `
         <div class="flex items-center gap-1.5 p-1 bg-stone-100/80 rounded-xl border border-stone-200/80">
-          <button data-section="home" class="nav-link-btn px-3.5 py-1.5 rounded-lg transition-all font-bold text-xs ${isHome ? 'text-blue-900 bg-white shadow-2xs border border-stone-200/80' : 'text-stone-600 hover:text-slate-900'} cursor-pointer flex items-center gap-1.5 whitespace-nowrap">
-            <svg class="w-3.5 h-3.5 text-blue-800 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2"/></svg>
+          <button data-section="home" class="nav-link-btn px-3.5 py-1.5 rounded-lg transition-all font-bold text-xs ${isHome ? 'text-blue-950 bg-white shadow-2xs border border-stone-200/80' : 'text-stone-600 hover:text-slate-900'} cursor-pointer flex items-center gap-1.5 whitespace-nowrap">
+            <svg class="w-3.5 h-3.5 ${isHome ? 'text-blue-900' : 'text-stone-400'} shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2"/></svg>
             <span>لوحة التكاليف</span>
           </button>
-          <button data-section="exams" class="nav-link-btn px-3.5 py-1.5 rounded-lg transition-all font-bold text-xs ${isExams ? 'text-blue-900 bg-white shadow-2xs border border-stone-200/80' : 'text-stone-600 hover:text-slate-900'} cursor-pointer flex items-center gap-1.5 whitespace-nowrap">
-            <svg class="w-3.5 h-3.5 text-emerald-700 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
-            <span>بوابة الإختبارات</span>
+          <button data-section="exams" class="nav-link-btn px-3.5 py-1.5 rounded-lg transition-all font-bold text-xs ${isExams ? 'text-blue-950 bg-white shadow-2xs border border-stone-200/80' : 'text-stone-600 hover:text-slate-900'} cursor-pointer flex items-center gap-1.5 whitespace-nowrap">
+            <svg class="w-3.5 h-3.5 ${isExams ? 'text-blue-900' : 'text-stone-400'} shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
+            <span>بوابة الاختبارات</span>
           </button>
         </div>
       `;
@@ -828,29 +920,29 @@ export const App = {
           <span class="text-[11px] mt-0.5 whitespace-nowrap ${isHome ? 'font-black text-blue-950' : 'font-medium'}">لوحة التكاليف</span>
         </button>
 
-        <button data-section="exams" class="mobile-tab-btn min-h-[48px] flex flex-col items-center justify-center py-1 ${isExams ? 'text-emerald-900 font-extrabold' : 'text-stone-500 hover:text-slate-900'} active:scale-95 transition-transform cursor-pointer">
-          <div class="p-1 rounded-xl ${isExams ? 'bg-emerald-50 text-emerald-800 shadow-2xs' : ''}">
-            <svg class="w-5 h-5 ${isExams ? 'text-emerald-800' : 'text-stone-400'}" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
+        <button data-section="exams" class="mobile-tab-btn min-h-[48px] flex flex-col items-center justify-center py-1 ${isExams ? 'text-blue-950 font-extrabold' : 'text-stone-500 hover:text-slate-900'} active:scale-95 transition-transform cursor-pointer">
+          <div class="p-1 rounded-xl ${isExams ? 'bg-blue-50 text-blue-900 shadow-2xs' : ''}">
+            <svg class="w-5 h-5 ${isExams ? 'text-blue-900' : 'text-stone-400'}" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
           </div>
-          <span class="text-[11px] mt-0.5 whitespace-nowrap ${isExams ? 'font-black text-emerald-950' : 'font-medium'}">بوابة الإختبارات</span>
+          <span class="text-[11px] mt-0.5 whitespace-nowrap ${isExams ? 'font-black text-blue-950' : 'font-medium'}">بوابة الاختبارات</span>
         </button>
       `;
     } else if (role === 'mahad_supervisor') {
       const isPortal = this.activeSection !== 'exams';
       const isExams = this.activeSection === 'exams';
       return `
-        <button data-section="mahad_portal" class="mobile-tab-btn min-h-[48px] flex flex-col items-center justify-center py-1 ${isPortal ? 'text-blue-900 font-extrabold' : 'text-stone-500 hover:text-slate-900'} active:scale-95 transition-transform cursor-pointer">
+        <button data-section="mahad_portal" class="mobile-tab-btn min-h-[48px] flex flex-col items-center justify-center py-1 ${isPortal ? 'text-blue-950 font-extrabold' : 'text-stone-500 hover:text-slate-900'} active:scale-95 transition-transform cursor-pointer">
           <div class="p-1 rounded-xl ${isPortal ? 'bg-blue-50 text-blue-900 shadow-2xs' : ''}">
             <svg class="w-5 h-5 ${isPortal ? 'text-blue-900' : 'text-stone-400'}" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"/></svg>
           </div>
           <span class="text-[11px] mt-0.5 whitespace-nowrap ${isPortal ? 'font-black text-blue-950' : 'font-medium'}">الإحصائيات</span>
         </button>
 
-        <button data-section="exams" class="mobile-tab-btn min-h-[48px] flex flex-col items-center justify-center py-1 ${isExams ? 'text-emerald-900 font-extrabold' : 'text-stone-500 hover:text-slate-900'} active:scale-95 transition-transform cursor-pointer">
-          <div class="p-1 rounded-xl ${isExams ? 'bg-emerald-50 text-emerald-800 shadow-2xs' : ''}">
-            <svg class="w-5 h-5 ${isExams ? 'text-emerald-800' : 'text-stone-400'}" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
+        <button data-section="exams" class="mobile-tab-btn min-h-[48px] flex flex-col items-center justify-center py-1 ${isExams ? 'text-blue-950 font-extrabold' : 'text-stone-500 hover:text-slate-900'} active:scale-95 transition-transform cursor-pointer">
+          <div class="p-1 rounded-xl ${isExams ? 'bg-blue-50 text-blue-900 shadow-2xs' : ''}">
+            <svg class="w-5 h-5 ${isExams ? 'text-blue-900' : 'text-stone-400'}" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
           </div>
-          <span class="text-[11px] mt-0.5 whitespace-nowrap ${isExams ? 'font-black text-emerald-950' : 'font-medium'}">الاختبارات</span>
+          <span class="text-[11px] mt-0.5 whitespace-nowrap ${isExams ? 'font-black text-blue-950' : 'font-medium'}">الاختبارات</span>
         </button>
       `;
     }
@@ -862,6 +954,7 @@ export const App = {
       ExamPortalView.clearTimers();
       ExamPortalView._setFocusedShellMode?.(false);
     }
+    StudentRegistrationWizard.closeAll();
     this.activeSection = section;
     // Re-render desktop nav to reflect active states accurately
     const navContainer = document.getElementById('desktop-nav-links');
@@ -904,7 +997,7 @@ export const App = {
   /**
    * Mount the active view based on role and activeSection
    */
-  async mountCurrentSection() {
+  async mountCurrentSection({ forceRefresh = false } = {}) {
     const container = document.getElementById('main-view-container');
     if (!container || !this.currentUser) return;
 
@@ -934,7 +1027,7 @@ export const App = {
         await ExamPortalView.renderStudentPortal(container, this.currentUser);
       } else {
         this.activeSection = 'home';
-        await StudentView.render(container, this.currentUser);
+        await StudentView.render(container, this.currentUser, { forceRefresh });
       }
     } else if (role === 'mahad_supervisor') {
       // Dedicated Live Statistics & Exam Rankings Portal exclusively for Mahad Supervisors
@@ -942,7 +1035,7 @@ export const App = {
         await ExamPortalView.renderSupervisorPortal(container, this.currentUser);
       } else {
         this.activeSection = 'mahad_portal';
-        await SupervisorView.renderMahadSupervisorsPortal(container);
+        await SupervisorView.renderMahadSupervisorsPortal(container, { forceRefresh });
       }
     } else if (role === 'attendance' || role === 'attendanceAdmin') {
       // Security guard: Attendance officer is strictly directed to attendance only, never to hub or student data
@@ -956,7 +1049,7 @@ export const App = {
       } else if (this.activeSection === 'dashboard') {
         container.innerHTML = `<div id="sup-sub-view-mount"></div>`;
         const subContainer = document.getElementById('sup-sub-view-mount');
-        await SupervisorView.render(subContainer);
+        await SupervisorView.render(subContainer, { forceRefresh });
       } else if (this.activeSection === 'exams') {
         container.innerHTML = `<div id="sup-sub-view-mount"></div>`;
         const subContainer = document.getElementById('sup-sub-view-mount');
@@ -1425,34 +1518,32 @@ export const App = {
   },
 
   /**
-   * Update Header Notification Badge (on ⋮ button & inside menu)
+   * Update Header Notification Bell Badge
    */
   updateHeaderNotifBadge() {
-    const moreBtn = document.getElementById('btn-header-more');
+    const bellBtn = document.getElementById('btn-header-notifications');
     const badge = document.getElementById('header-notif-badge');
     const ping = document.getElementById('header-notif-ping');
-    const menuBtn = document.getElementById('btn-header-notifications');
-    const menuCount = document.getElementById('header-menu-notif-count');
     const unread = NotificationService.getUnreadCount();
     const hasUnread = unread > 0;
     const label = unread > 9 ? '9+' : String(unread);
 
-    if (moreBtn) {
-      moreBtn.classList.toggle('bg-stone-100/90', !hasUnread);
-      moreBtn.classList.toggle('hover:bg-stone-200/80', !hasUnread);
-      moreBtn.classList.toggle('text-slate-700', !hasUnread);
-      moreBtn.classList.toggle('border-stone-200/90', !hasUnread);
+    if (bellBtn) {
+      bellBtn.classList.toggle('bg-stone-100/90', !hasUnread);
+      bellBtn.classList.toggle('hover:bg-stone-200/80', !hasUnread);
+      bellBtn.classList.toggle('text-slate-700', !hasUnread);
+      bellBtn.classList.toggle('border-stone-200/90', !hasUnread);
 
-      moreBtn.classList.toggle('bg-rose-50', hasUnread);
-      moreBtn.classList.toggle('hover:bg-rose-100/90', hasUnread);
-      moreBtn.classList.toggle('text-rose-700', hasUnread);
-      moreBtn.classList.toggle('border-rose-300', hasUnread);
+      bellBtn.classList.toggle('bg-rose-50', hasUnread);
+      bellBtn.classList.toggle('hover:bg-rose-100/90', hasUnread);
+      bellBtn.classList.toggle('text-rose-700', hasUnread);
+      bellBtn.classList.toggle('border-rose-300', hasUnread);
 
       const desc = hasUnread
-        ? `المزيد — لديك ${unread} ${unread === 1 ? 'إشعار جديد' : (unread === 2 ? 'إشعاران جديدان' : 'إشعارات جديدة')}`
-        : 'المزيد من الخيارات';
-      moreBtn.setAttribute('aria-label', desc);
-      moreBtn.setAttribute('title', hasUnread ? desc : 'المزيد');
+        ? `صندوق الإشعارات — لديك ${unread} ${unread === 1 ? 'إشعار جديد' : (unread === 2 ? 'إشعاران جديدان' : 'إشعارات جديدة')}`
+        : 'صندوق الإشعارات';
+      bellBtn.setAttribute('aria-label', desc);
+      bellBtn.setAttribute('title', desc);
     }
 
     if (ping) {
@@ -1464,16 +1555,6 @@ export const App = {
       badge.textContent = label;
       badge.classList.toggle('hidden', !hasUnread);
       badge.classList.toggle('flex', hasUnread);
-    }
-
-    if (menuBtn) {
-      menuBtn.classList.toggle('bg-rose-50/60', hasUnread);
-    }
-
-    if (menuCount) {
-      menuCount.textContent = label;
-      menuCount.classList.toggle('hidden', !hasUnread);
-      menuCount.classList.toggle('inline-flex', hasUnread);
     }
   },
 

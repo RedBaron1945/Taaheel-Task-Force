@@ -30,6 +30,11 @@ import { isDeletedStudent } from './storage.js';
 const EXAMS_CACHE_KEY = 'taheel_exams_cache_v1';
 const SUBMISSIONS_CACHE_KEY = 'taheel_exam_submissions_cache_v1';
 const DRAFT_PREFIX = 'taheel_exam_draft_v1_';
+const EXAM_MEM_TTL_MS = 45000;
+const _examsMemCache = {};
+const _examsInFlight = {};
+const _subsMemCache = {};
+const _subsInFlight = {};
 
 const roundScore = (num) => {
   const n = Number(num);
@@ -147,30 +152,46 @@ export const ExamService = {
   /**
    * Fetch all exams (for supervisor/mahad_supervisor) or published exams (for student)
    */
-  async getExams({ publishedOnly = false } = {}) {
+  async getExams({ publishedOnly = false, forceRefresh = false } = {}) {
     if (!auth.currentUser) {
       const cached = this._readExamsCache();
       return publishedOnly ? cached.filter(e => e.isPublished) : cached;
     }
 
-    try {
-      const colRef = collection(db, 'exams');
-      const qRef = publishedOnly ? query(colRef, where('isPublished', '==', true)) : colRef;
-      const snap = await getDocs(qRef);
-      const list = [];
-      snap.forEach(d => {
-        list.push({ id: d.id, ...d.data() });
-      });
-      list.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
-      if (!publishedOnly) {
-        this._writeExamsCache(list);
-      }
-      return list;
-    } catch (err) {
-      console.warn('ExamService getExams fallback:', err);
-      const cached = this._readExamsCache();
-      return publishedOnly ? cached.filter(e => e.isPublished) : cached;
+    const cacheKey = publishedOnly ? 'pub' : 'all';
+    const mem = _examsMemCache[cacheKey];
+    if (!forceRefresh && mem && Date.now() - mem.ts < EXAM_MEM_TTL_MS) {
+      return mem.data;
     }
+    if (!forceRefresh && _examsInFlight[cacheKey]) {
+      return _examsInFlight[cacheKey];
+    }
+
+    const run = (async () => {
+      try {
+        const colRef = collection(db, 'exams');
+        const qRef = publishedOnly ? query(colRef, where('isPublished', '==', true)) : colRef;
+        const snap = await getDocs(qRef);
+        const list = [];
+        snap.forEach(d => {
+          list.push({ id: d.id, ...d.data() });
+        });
+        list.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+        if (!publishedOnly) {
+          this._writeExamsCache(list);
+        }
+        _examsMemCache[cacheKey] = { ts: Date.now(), data: list };
+        return list;
+      } catch (err) {
+        console.warn('ExamService getExams fallback:', err);
+        const cached = this._readExamsCache();
+        return publishedOnly ? cached.filter(e => e.isPublished) : cached;
+      } finally {
+        if (_examsInFlight[cacheKey] === run) delete _examsInFlight[cacheKey];
+      }
+    })();
+    _examsInFlight[cacheKey] = run;
+    return run;
   },
 
   /**
@@ -254,6 +275,8 @@ export const ExamService = {
     if (idx >= 0) cached[idx] = payload;
     else cached.unshift(payload);
     this._writeExamsCache(cached);
+    delete _examsMemCache.all;
+    delete _examsMemCache.pub;
 
     return payload;
   },
@@ -293,58 +316,78 @@ export const ExamService = {
 
     this._writeExamsCache(this._readExamsCache().filter(e => e.id !== examId));
     this._writeSubmissionsCache(this._readSubmissionsCache().filter(s => s.examId !== examId));
+    delete _examsMemCache.all;
+    delete _examsMemCache.pub;
+    Object.keys(_subsMemCache).forEach(k => delete _subsMemCache[k]);
   },
 
   /**
    * Fetch submissions (all for supervisor/mahad_supervisor, or strictly studentId == uid for student)
    */
-  async getSubmissions({ examId = null, studentId = null } = {}) {
+  async getSubmissions({ examId = null, studentId = null, forceRefresh = false } = {}) {
     if (!auth.currentUser) {
       const cached = this._readSubmissionsCache();
       return cached.filter(s => (!examId || s.examId === examId) && (!studentId || s.studentId === studentId));
     }
 
-    try {
-      const colRef = collection(db, 'exam_submissions');
-      let qRef = colRef;
-      if (studentId) {
-        qRef = query(colRef, where('studentId', '==', studentId));
-      } else if (examId) {
-        qRef = query(colRef, where('examId', '==', examId));
-      }
-      const snap = await getDocs(qRef);
-      const list = [];
-      snap.forEach(d => {
-        const data = { id: d.id, ...d.data() };
-        if (!isDeletedStudent(data.studentId) && (!examId || data.examId === examId)) {
-          list.push(data);
-        }
-      });
-      list.sort((a, b) => String(b.submittedAt || '').localeCompare(String(a.submittedAt || '')));
-      if (!studentId && !examId) {
-        this._writeSubmissionsCache(list);
-      }
-      return list;
-    } catch (err) {
-      if (studentId && auth.currentUser?.uid && studentId !== auth.currentUser.uid) {
-        try {
-          const retrySnap = await getDocs(query(collection(db, 'exam_submissions'), where('studentId', '==', auth.currentUser.uid)));
-          const retryList = [];
-          retrySnap.forEach(d => {
-            const data = { id: d.id, ...d.data() };
-            if (!isDeletedStudent(data.studentId) && (!examId || data.examId === examId)) {
-              retryList.push(data);
-            }
-          });
-          retryList.sort((a, b) => String(b.submittedAt || '').localeCompare(String(a.submittedAt || '')));
-          return retryList;
-        } catch (_) {}
-      }
-      console.warn('ExamService getSubmissions fallback:', err);
-      const cached = this._readSubmissionsCache();
-      const targetIds = new Set([studentId, auth.currentUser?.uid].filter(Boolean));
-      return cached.filter(s => (!examId || s.examId === examId) && (!studentId || targetIds.has(s.studentId)));
+    const cacheKey = `${studentId || 'all'}__${examId || 'all'}`;
+    const mem = _subsMemCache[cacheKey];
+    if (!forceRefresh && mem && Date.now() - mem.ts < EXAM_MEM_TTL_MS) {
+      return mem.data;
     }
+    if (!forceRefresh && _subsInFlight[cacheKey]) {
+      return _subsInFlight[cacheKey];
+    }
+
+    const run = (async () => {
+      try {
+        const colRef = collection(db, 'exam_submissions');
+        let qRef = colRef;
+        if (studentId) {
+          qRef = query(colRef, where('studentId', '==', studentId));
+        } else if (examId) {
+          qRef = query(colRef, where('examId', '==', examId));
+        }
+        const snap = await getDocs(qRef);
+        const list = [];
+        snap.forEach(d => {
+          const data = { id: d.id, ...d.data() };
+          if (!isDeletedStudent(data.studentId) && (!examId || data.examId === examId)) {
+            list.push(data);
+          }
+        });
+        list.sort((a, b) => String(b.submittedAt || '').localeCompare(String(a.submittedAt || '')));
+        if (!studentId && !examId) {
+          this._writeSubmissionsCache(list);
+        }
+        _subsMemCache[cacheKey] = { ts: Date.now(), data: list };
+        return list;
+      } catch (err) {
+        if (studentId && auth.currentUser?.uid && studentId !== auth.currentUser.uid) {
+          try {
+            const retrySnap = await getDocs(query(collection(db, 'exam_submissions'), where('studentId', '==', auth.currentUser.uid)));
+            const retryList = [];
+            retrySnap.forEach(d => {
+              const data = { id: d.id, ...d.data() };
+              if (!isDeletedStudent(data.studentId) && (!examId || data.examId === examId)) {
+                retryList.push(data);
+              }
+            });
+            retryList.sort((a, b) => String(b.submittedAt || '').localeCompare(String(a.submittedAt || '')));
+            _subsMemCache[cacheKey] = { ts: Date.now(), data: retryList };
+            return retryList;
+          } catch (_) {}
+        }
+        console.warn('ExamService getSubmissions fallback:', err);
+        const cached = this._readSubmissionsCache();
+        const targetIds = new Set([studentId, auth.currentUser?.uid].filter(Boolean));
+        return cached.filter(s => (!examId || s.examId === examId) && (!studentId || targetIds.has(s.studentId)));
+      } finally {
+        if (_subsInFlight[cacheKey] === run) delete _subsInFlight[cacheKey];
+      }
+    })();
+    _subsInFlight[cacheKey] = run;
+    return run;
   },
 
   /**
@@ -461,6 +504,9 @@ export const ExamService = {
     if (!student || !student.id) throw new Error('بيانات الطالب غير متوفرة.');
 
     // Cloud verification is mandatory: a submission only counts once the server has stored it.
+    if (!auth.currentUser && typeof auth.authStateReady === 'function') {
+      try { await auth.authStateReady(); } catch (_) {}
+    }
     const uid = auth.currentUser?.uid;
     if (!uid) {
       throw new Error('انتهت جلسة الدخول أو لم يتم التحقق منها. سجّل الخروج ثم ادخل بكلمة المرور الصحيحة وأعد التسليم — إجاباتك محفوظة على جهازك.');
@@ -539,6 +585,7 @@ export const ExamService = {
     const cached = this._readSubmissionsCache().filter(s => s.id !== subId);
     cached.unshift(payload);
     this._writeSubmissionsCache(cached);
+    Object.keys(_subsMemCache).forEach(k => delete _subsMemCache[k]);
 
     return payload;
   },
@@ -616,6 +663,7 @@ export const ExamService = {
     const updatedRecord = { ...submission, ...updatePayload };
     const cached = this._readSubmissionsCache().map(s => (s.id === submission.id ? updatedRecord : s));
     this._writeSubmissionsCache(cached);
+    Object.keys(_subsMemCache).forEach(k => delete _subsMemCache[k]);
 
     return updatedRecord;
   },
@@ -633,6 +681,7 @@ export const ExamService = {
       }
     }
     this._writeSubmissionsCache(this._readSubmissionsCache().filter(s => s.id !== submissionId));
+    Object.keys(_subsMemCache).forEach(k => delete _subsMemCache[k]);
   },
 
   /**

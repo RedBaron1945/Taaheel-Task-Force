@@ -15,6 +15,7 @@ import {
   getDocs,
   query,
   where,
+  limit,
   onSnapshot,
   writeBatch,
   getMessagingInstance,
@@ -709,7 +710,10 @@ export const NotificationService = {
   /**
    * Load automatic notification rules & push config from Firestore/local cache
    */
-  async getNotificationConfig() {
+  async getNotificationConfig({ forceRefresh = false } = {}) {
+    if (!forceRefresh && this._cachedRules && this._configFetchedAt && Date.now() - this._configFetchedAt < 300000) {
+      return { rules: this._cachedRules, pushConfig: this._pushConfig };
+    }
     let localRules = null;
     try {
       const raw = localStorage.getItem(LOCAL_KEYS.AUTO_RULES);
@@ -719,6 +723,7 @@ export const NotificationService = {
     if (auth.currentUser) {
       try {
         const snap = await getDoc(doc(db, 'settings', 'notifications'));
+        this._configFetchedAt = Date.now();
         if (snap.exists()) {
           const data = snap.data();
           const rules = this.normalizeRules(data.rules || {});
@@ -1093,7 +1098,7 @@ export const NotificationService = {
     if (!auth.currentUser) return Array.isArray(localLog) ? localLog : [];
 
     try {
-      const snap = await getDocs(collection(db, 'notifications'));
+      const snap = await getDocs(query(collection(db, 'notifications'), limit(80)));
       const remote = [];
       snap.forEach(d => remote.push({ id: d.id, ...d.data() }));
       remote.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
@@ -1191,7 +1196,8 @@ export const NotificationService = {
       try {
         const q = query(
           collection(db, 'notifications'),
-          where('targetStudentIds', 'array-contains', user.id)
+          where('targetStudentIds', 'array-contains', user.id),
+          limit(50)
         );
         let isFirstLoad = true;
         this._inboxUnsub = onSnapshot(q, (snapshot) => {
@@ -1300,7 +1306,7 @@ export const NotificationService = {
       const rule = rules.on_new_assignment;
       if (!rule || !rule.enabled) return;
 
-      const students = await UserService.getStudents(null, { remoteTimeoutMs: 10000 });
+      const students = await UserService.getStudents(null, { remoteTimeoutMs: 10000, forceRefresh: true });
       const ids = students.map(s => s?.id).filter(Boolean);
       if (ids.length === 0) return;
 
@@ -1336,7 +1342,7 @@ export const NotificationService = {
         return { sent: false, reason: 'rule_disabled' };
       }
 
-      const students = await UserService.getStudents(null, { remoteTimeoutMs: 10000 });
+      const students = await UserService.getStudents(null, { remoteTimeoutMs: 10000, forceRefresh: true });
       const ids = students.map(s => s?.id).filter(Boolean);
       if (ids.length === 0) {
         return { sent: false, reason: 'no_students' };
@@ -1391,7 +1397,7 @@ export const NotificationService = {
       const rule = rules.on_absence_recorded;
       if (!rule || !rule.enabled) return;
 
-      const allStudents = await UserService.getStudents(null, { remoteTimeoutMs: 10000 });
+      const allStudents = await UserService.getStudents(null, { remoteTimeoutMs: 10000, forceRefresh: true });
       const map = new Map(allStudents.map(s => [s.id, s]));
 
       for (const sid of studentIds) {
@@ -1430,7 +1436,7 @@ export const NotificationService = {
       const rule = rules.on_excused_recorded;
       if (!rule || !rule.enabled) return;
 
-      const allStudents = await UserService.getStudents(null, { remoteTimeoutMs: 10000 });
+      const allStudents = await UserService.getStudents(null, { remoteTimeoutMs: 10000, forceRefresh: true });
       const map = new Map(allStudents.map(s => [s.id, s]));
 
       for (const sid of studentIds) {

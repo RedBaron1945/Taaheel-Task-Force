@@ -34,6 +34,10 @@ const PHONE_MIGRATIONS = {
 
 let studentUnsubscribe = null;
 let currentUserUnsubscribe = null;
+let studentsLiveSynced = false;
+let studentsLastFetchedAt = 0;
+let studentsInFlight = null;
+const STUDENTS_CACHE_TTL_MS = 90000;
 let fallatahNameHealed = false;
 const healedPhoneUids = new Set();
 const manuallyUpdatedPhoneUids = new Set();
@@ -100,8 +104,8 @@ export const UserService = {
    * Get all students (role === 'student')
    * Synchronized directly with Firestore, always preserving all registered students
    */
-  // remoteTimeoutMs: UI callers use a short race for speed; notification senders wait for the full Firestore list
-  async getStudents(mahadId = null, { remoteTimeoutMs = 600 } = {}) {
+  // remoteTimeoutMs / forceRefresh: UI callers use a short race for speed; notification senders wait for the full Firestore list
+  async getStudents(mahadId = null, { remoteTimeoutMs = 600, forceRefresh = false } = {}) {
     const localUsers = Storage.getUsers();
     const studentsMap = new Map();
 
@@ -123,17 +127,30 @@ export const UserService = {
       });
     });
 
-    // 3. Merge remote Firestore students (Fast-Timeout Race: returns in <= 400ms to guarantee instant UI)
-    if (!auth.currentUser && typeof auth.authStateReady === 'function') {
+    const skipRemoteFetch = !forceRefresh && (
+      studentsLiveSynced ||
+      (studentsLastFetchedAt > 0 && Date.now() - studentsLastFetchedAt < STUDENTS_CACHE_TTL_MS)
+    );
+
+    // 3. Merge remote Firestore students (only when cache is stale and no live listener is synced)
+    if (!skipRemoteFetch && !auth.currentUser && typeof auth.authStateReady === 'function') {
       try { await Promise.race([auth.authStateReady(), new Promise(r => setTimeout(r, 250))]); } catch (_) {}
     }
     const remoteStudentIds = new Set();
     let remoteSnapshotCompleted = false;
-    if (auth.currentUser) {
+    if (!skipRemoteFetch && auth.currentUser) {
       try {
-        const q = query(collection(db, 'users'), where('role', '==', 'student'));
         const fetchRemote = async () => {
-          const snapshot = await getDocs(q);
+          if (!forceRefresh && studentsInFlight) {
+            return studentsInFlight;
+          }
+          const q = query(collection(db, 'users'), where('role', '==', 'student'));
+          const run = getDocs(q).finally(() => {
+            if (studentsInFlight === run) studentsInFlight = null;
+          });
+          studentsInFlight = run;
+          const snapshot = await run;
+          studentsLastFetchedAt = Date.now();
           remoteSnapshotCompleted = true;
           if (!snapshot.empty) {
             snapshot.forEach(docSnap => {
@@ -296,6 +313,8 @@ export const UserService = {
       try {
         const q = query(collection(db, 'users'), where('role', '==', 'student'));
         studentUnsubscribe = onSnapshot(q, (snapshot) => {
+          studentsLiveSynced = true;
+          studentsLastFetchedAt = Date.now();
           const students = [];
           snapshot.forEach(docSnap => {
             if (docSnap.id === OLD_BAWAZEER_UID || isDeletedStudent(docSnap.id)) return;
@@ -375,7 +394,11 @@ export const UserService = {
     window.addEventListener('students-updated', handleLocalUpdate);
 
     return () => {
-      if (studentUnsubscribe) studentUnsubscribe();
+      studentsLiveSynced = false;
+      if (studentUnsubscribe) {
+        studentUnsubscribe();
+        studentUnsubscribe = null;
+      }
       window.removeEventListener('students-updated', handleLocalUpdate);
     };
   },
@@ -779,6 +802,9 @@ export const UserService = {
    */
   async purgeDeletedStudentsFromFirestore() {
     if (!auth.currentUser) return;
+    try {
+      if (localStorage.getItem('taheel_legacy_purge_v1_done') === '1') return;
+    } catch (_) {}
     const isSup =
       auth.currentUser.uid === 'O83e55HQuyajVh3Ji4FJltobyg63' ||
       auth.currentUser.uid === 'tpNwAC13RsZs3RB7hfBRefwzedH2' ||
@@ -811,6 +837,21 @@ export const UserService = {
             try { await deleteDoc(doc(db, 'push_subscriptions', d.id)); } catch (_) {}
           }
         } catch (_) {}
+
+        try {
+          await deleteDoc(doc(db, 'assignment_registrations', delId));
+        } catch (_) {}
+
+        try {
+          await deleteDoc(doc(db, 'student_achievements', delId));
+        } catch (_) {}
+
+        try {
+          const examSubSnap = await getDocs(query(collection(db, 'exam_submissions'), where('studentId', '==', delId)));
+          for (const d of examSubSnap.docs) {
+            try { await deleteDoc(doc(db, 'exam_submissions', d.id)); } catch (_) {}
+          }
+        } catch (_) {}
       }
 
       const knownAttendanceKeys = [
@@ -830,6 +871,7 @@ export const UserService = {
           await deleteDoc(doc(db, 'attendance', attId));
         } catch (_) {}
       }
+      try { localStorage.setItem('taheel_legacy_purge_v1_done', '1'); } catch (_) {}
     } catch (e) {
       console.warn('Purge deleted students notice:', e);
     }

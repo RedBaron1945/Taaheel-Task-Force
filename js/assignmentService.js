@@ -15,20 +15,226 @@ import {
   getDoc,
   getDocs, 
   deleteDoc, 
-  onSnapshot 
+  onSnapshot,
+  writeBatch
 } from './firebase.js';
 
 let assignmentsUnsubscribe = null;
+let assignmentsLiveSynced = false;
+let assignmentsLastFetchedAt = 0;
+let assignmentsInFlight = null;
+const ASSIGNMENTS_CACHE_TTL_MS = 120000; // 2 minutes fresh window when no live listener is attached
 
 export const AssignmentService = {
-  DEFAULT_TYPES: ['مسموع', 'مقروء', 'محفوظ', 'مسموع 2', 'مقروء 2', 'محفوظ 2', 'عام'],
+  // الأنواع الأربعة المعتمدة للتكاليف
+  ASSIGNMENT_TYPES: ['إجباري', 'مقروء', 'مسموع', 'محفوظ'],
+  DEFAULT_TYPES: ['إجباري', 'مقروء', 'مسموع', 'محفوظ'],
+  READING_LISTENING_REQUIRED_HOURS: 12,
+
+  TYPE_META: {
+    'إجباري': {
+      key: 'mandatory',
+      label: 'إجباري',
+      desc: 'تكاليف إلزامية يسجّلها جميع الطلاب بلا استثناء',
+      badgeClass: 'bg-orange-50 text-orange-900 border-orange-200',
+      accentClass: 'text-orange-900',
+      dotClass: 'bg-orange-500'
+    },
+    'مقروء': {
+      key: 'reading',
+      label: 'مقروء',
+      desc: 'كتب ومقررات مقروءة تدخل في نصاب المقروء والمسموع',
+      badgeClass: 'bg-blue-50 text-blue-900 border-blue-200',
+      accentClass: 'text-blue-900',
+      dotClass: 'bg-blue-700'
+    },
+    'مسموع': {
+      key: 'listening',
+      label: 'مسموع',
+      desc: 'مواد ودروس مسموعة تدخل في نصاب المقروء والمسموع',
+      badgeClass: 'bg-indigo-50 text-indigo-900 border-indigo-200',
+      accentClass: 'text-indigo-900',
+      dotClass: 'bg-indigo-600'
+    },
+    'محفوظ': {
+      key: 'memorization',
+      label: 'محفوظ',
+      desc: 'المطلوب إتمام 3 متون، والمجال مفتوح في إنجازها وتوزيعها شهرياً حسب الرغبة قبل انتهاء مرحلة التأهيل',
+      badgeClass: 'bg-emerald-50 text-emerald-900 border-emerald-200',
+      accentClass: 'text-emerald-900',
+      dotClass: 'bg-emerald-600'
+    }
+  },
 
   /**
-   * Canonical type label for an assignment (e.g. مسموع / مقروء / محفوظ)
+   * Build dynamic section description reflecting configured reading/listening hours
+   */
+  getTypeDescription(type, readingListeningHours = 12) {
+    const rlNum = this.formatHoursNumber(this.parsePositiveHours(readingListeningHours) ?? 12);
+    if (type === 'إجباري') {
+      return 'تكاليف إلزامية يسجّلها جميع الطلاب بلا استثناء';
+    }
+    if (type === 'مقروء') {
+      return `كتب ومقررات مقروءة تدخل في نصاب ${rlNum} ساعة مع المسموع`;
+    }
+    if (type === 'مسموع') {
+      return `مواد ودروس مسموعة تدخل في نصاب ${rlNum} ساعة مع المقروء`;
+    }
+    if (type === 'محفوظ') {
+      return 'المطلوب فيه إتمام 3 متون، والمجال مفتوح في إنجازها وتوزيعها شهرياً حسب الرغبة قبل انتهاء مرحلة التأهيل';
+    }
+    return this.TYPE_META[type]?.desc || '';
+  },
+
+  /**
+   * Convert Arabic-Indic digits and decimal separators to standard numeric input
+   */
+  normalizeNumberString(raw) {
+    if (raw === null || raw === undefined) return '';
+    const map = { '٠': '0', '١': '1', '٢': '2', '٣': '3', '٤': '4', '٥': '5', '٦': '6', '٧': '7', '٨': '8', '٩': '9', '٫': '.', '،': '.' };
+    return String(raw).trim().replace(/[٠-٩٫،]/g, ch => map[ch] || ch).replace(/,/g, '.');
+  },
+
+  /**
+   * Parse and validate a strictly positive hours value (supports decimals like 1.5)
+   */
+  parsePositiveHours(raw) {
+    const normalized = this.normalizeNumberString(raw);
+    if (!normalized) return null;
+    const num = Number(normalized);
+    if (!Number.isFinite(num) || num <= 0 || num > 500) return null;
+    return this.roundHours(num);
+  },
+
+  /**
+   * Round hours cleanly to max 2 decimal places
+   */
+  roundHours(val) {
+    const n = Number(val);
+    if (!Number.isFinite(n)) return 0;
+    return Math.round(n * 100) / 100;
+  },
+
+  /**
+   * Exact integer hundredths representation (avoids JS floating point drift like 0.1 + 0.2)
+   */
+  toHourUnits(val) {
+    const n = Number(val);
+    if (!Number.isFinite(n)) return 0;
+    return Math.round(n * 100);
+  },
+
+  /**
+   * Convert integer hundredths back to exact decimal hours
+   */
+  fromHourUnits(units) {
+    const u = Number(units);
+    if (!Number.isFinite(u)) return 0;
+    return Math.round(u) / 100;
+  },
+
+  /**
+   * Format hours cleanly for display (e.g., "1.5 ساعة" or "3 ساعات")
+   */
+  formatHoursNumber(val) {
+    const rounded = this.roundHours(val);
+    return Number.isInteger(rounded) ? String(rounded) : String(rounded);
+  },
+
+  formatHoursLabel(val) {
+    const rounded = this.roundHours(val);
+    if (rounded === 1) return '1 ساعة';
+    if (rounded === 2) return 'ساعتان (2)';
+    if (Number.isInteger(rounded) && rounded >= 3 && rounded <= 10) return `${rounded} ساعات`;
+    return `${this.formatHoursNumber(rounded)} ساعة`;
+  },
+
+  /**
+   * Get validated hours weight for an assignment (null if missing or invalid)
+   */
+  getAssignmentHours(asg) {
+    if (!asg || asg.hours === undefined || asg.hours === null || asg.hours === '') return null;
+    return this.parsePositiveHours(asg.hours);
+  },
+
+  /**
+   * Canonical type label for an assignment (إجباري / مقروء / مسموع / محفوظ)
    */
   getAssignmentType(asg) {
     const raw = String(asg?.assignmentType || '').trim();
-    return raw || 'عام';
+    if (this.ASSIGNMENT_TYPES.includes(raw)) return raw;
+    if (raw.startsWith('مقروء')) return 'مقروء';
+    if (raw.startsWith('مسموع')) return 'مسموع';
+    if (raw.startsWith('محفوظ')) return 'محفوظ';
+    if (raw.startsWith('إجباري') || raw.startsWith('اجباري')) return 'إجباري';
+    return raw || 'مقروء';
+  },
+
+  /**
+   * Check whether a type is one of the 4 official assignment types
+   */
+  isValidAssignmentType(type) {
+    return this.ASSIGNMENT_TYPES.includes(String(type || '').trim());
+  },
+
+  /**
+   * Default suggested folder/category names for «مقروء» assignments
+   */
+  DEFAULT_READING_CATEGORIES: [
+    'كتب التاريخ والسير',
+    'كتب تطويرية',
+    'كتب إيمانية ورقائق',
+    'كتب فكرية وتربوية',
+    'كتب علمية وشرعية'
+  ],
+
+  /**
+   * Sanitize and return the optional folder/category for «مقروء» assignments (max 80 chars)
+   */
+  sanitizeCategory(raw, assignmentType = 'مقروء') {
+    if (String(assignmentType || '').trim() !== 'مقروء') return '';
+    return String(raw || '').trim().slice(0, 80);
+  },
+
+  /**
+   * Get normalized folder/category label for an assignment ('' when uncategorized or non-reading)
+   */
+  getAssignmentCategory(asg) {
+    if (!asg) return '';
+    if (this.getAssignmentType(asg) !== 'مقروء') return '';
+    return String(asg.category || '').trim().slice(0, 80);
+  },
+
+  /**
+   * Return distinct non-empty categories currently used by «مقروء» assignments
+   */
+  getUsedReadingCategories(assignments = []) {
+    const seen = new Set();
+    const list = [];
+    for (const asg of (Array.isArray(assignments) ? assignments : [])) {
+      const cat = this.getAssignmentCategory(asg);
+      if (cat && !seen.has(cat)) {
+        seen.add(cat);
+        list.push(cat);
+      }
+    }
+    return list;
+  },
+
+  /**
+   * Merge supervisor's existing reading categories with starter suggestions (deduplicated)
+   */
+  getReadingCategorySuggestions(assignments = []) {
+    const used = this.getUsedReadingCategories(assignments);
+    const seen = new Set(used);
+    const merged = [...used];
+    for (const def of this.DEFAULT_READING_CATEGORIES) {
+      if (!seen.has(def)) {
+        seen.add(def);
+        merged.push(def);
+      }
+    }
+    return merged;
   },
 
   /**
@@ -207,23 +413,65 @@ export const AssignmentService = {
   /**
    * Get the effective list of assignments for a student with 100 points evenly distributed
    * across their confirmed enrolled assignments and subtasks.
+   * When a registration document is provided, overlays the student's saved snapshot (title/type/hours)
+   * so later supervisor edits to the catalog do not alter the student's historical record.
    */
-  getStudentEffectiveAssignments(allAssignments = [], student = null) {
-    if (!student || !Array.isArray(student.enrolledAssignmentIds) || student.enrolledAssignmentIds.length === 0) {
+  getStudentEffectiveAssignments(allAssignments = [], student = null, registration = null) {
+    const hasConfirmedReg = Boolean(
+      registration &&
+      registration.status === 'confirmed' &&
+      registration.reopened !== true &&
+      Array.isArray(registration.allAssignmentIds) &&
+      registration.allAssignmentIds.length > 0
+    );
+
+    const targetIds = hasConfirmedReg
+      ? registration.allAssignmentIds
+      : (Array.isArray(student?.enrolledAssignmentIds) ? student.enrolledAssignmentIds : []);
+
+    if (!student || targetIds.length === 0) {
       return [];
     }
-    const published = this.getPublishedAssignments(allAssignments);
-    const availableTypes = this.getDistinctTypes(published);
-    const typeIndexMap = new Map(availableTypes.map((t, i) => [t, i]));
+
+    const typeIndexMap = new Map(this.ASSIGNMENT_TYPES.map((t, i) => [t, i]));
     const allMap = new Map((Array.isArray(allAssignments) ? allAssignments : []).map(a => [a.id, a]));
+
+    const snapshotMap = new Map();
+    if (hasConfirmedReg) {
+      [
+        ...(Array.isArray(registration.mandatoryItems) ? registration.mandatoryItems : []),
+        ...(Array.isArray(registration.readingListeningItems) ? registration.readingListeningItems : []),
+        ...(Array.isArray(registration.memorizationItems) ? registration.memorizationItems : [])
+      ].forEach(item => {
+        if (item && item.id) snapshotMap.set(item.id, item);
+      });
+    }
 
     const matched = [];
     const seen = new Set();
-    for (const id of student.enrolledAssignmentIds) {
-      const asg = allMap.get(id);
-      if (asg && !seen.has(id) && !this.isDraft(asg)) {
+    for (const id of targetIds) {
+      if (!id || seen.has(id)) continue;
+      const catalogAsg = allMap.get(id);
+      const snap = snapshotMap.get(id);
+      if (catalogAsg && !this.isDraft(catalogAsg)) {
         seen.add(id);
-        matched.push(asg);
+        matched.push(snap ? {
+          ...catalogAsg,
+          title: snap.title || catalogAsg.title,
+          assignmentType: snap.type || this.getAssignmentType(catalogAsg),
+          hours: snap.hours ?? catalogAsg.hours
+        } : catalogAsg);
+      } else if (snap) {
+        seen.add(id);
+        matched.push({
+          id: snap.id,
+          title: snap.title,
+          assignmentType: snap.type,
+          hours: snap.hours,
+          published: true,
+          active: true,
+          subtasks: [{ id: `sub_${snap.id}_1`, title: `إنجاز ${snap.title}`, points: 100 }]
+        });
       }
     }
 
@@ -258,14 +506,28 @@ export const AssignmentService = {
   },
 
   /**
-   * Get all assignments with Cloud Firestore synchronization.
-   * Employs Fast-Timeout Race for slow internet: returns local cache in <= 1200ms
+   * Get all assignments with Cloud Firestore synchronization and smart read-economy caching.
+   * - Reuses live snapshot cache (0 reads) when subscribeToAssignments is active.
+   * - Deduplicates concurrent calls and honors a 2-minute TTL unless forceRefresh: true.
    */
-  async getAllAssignments() {
+  async getAllAssignments({ forceRefresh = false } = {}) {
     const local = Storage.getAssignments() || [];
+
+    if (!forceRefresh && (assignmentsLiveSynced || (assignmentsLastFetchedAt > 0 && Date.now() - assignmentsLastFetchedAt < ASSIGNMENTS_CACHE_TTL_MS && local.length > 0))) {
+      return this.sortAssignments(local);
+    }
+
+    if (!auth.currentUser) {
+      return this.sortAssignments(local);
+    }
+
+    if (!forceRefresh && assignmentsInFlight) {
+      return assignmentsInFlight;
+    }
 
     const fetchRemote = async () => {
       const snapshot = await getDocs(collection(db, 'assignments'));
+      assignmentsLastFetchedAt = Date.now();
       if (!snapshot.empty) {
         const remoteAssignments = [];
         snapshot.forEach(docSnap => {
@@ -284,19 +546,36 @@ export const AssignmentService = {
     const timeoutMs = (local && local.length > 0) ? 800 : 2500;
     const timeout = new Promise((resolve) => setTimeout(() => resolve(this.sortAssignments(local)), timeoutMs));
 
-    try {
-      return await Promise.race([fetchRemote(), timeout]);
-    } catch (_) {
-      return this.sortAssignments(local);
-    }
+    const run = Promise.race([fetchRemote(), timeout])
+      .catch(() => this.sortAssignments(local))
+      .finally(() => {
+        if (assignmentsInFlight === run) assignmentsInFlight = null;
+      });
+    assignmentsInFlight = run;
+    return run;
   },
 
   /**
-   * Get assignment by ID
+   * Get assignment by ID — checks local cache first (0 Firestore reads),
+   * and falls back to a single-document getDoc (1 read) only on cache miss.
    */
   async getAssignmentById(id) {
-    const assignments = await this.getAllAssignments();
-    return assignments.find(a => a.id === id) || null;
+    if (!id) return null;
+    const local = Storage.getAssignments() || [];
+    const cached = local.find(a => a && a.id === id);
+    if (cached) return cached;
+
+    if (auth.currentUser) {
+      try {
+        const snap = await getDoc(doc(db, 'assignments', id));
+        if (snap.exists()) {
+          const item = { id: snap.id, ...snap.data() };
+          Storage.saveAssignments(this.sortAssignments([...local, item]));
+          return item;
+        }
+      } catch (_) {}
+    }
+    return null;
   },
 
   /**
@@ -393,6 +672,37 @@ export const AssignmentService = {
   },
 
   /**
+   * Alias for updateUnifiedDates (preserves each assignment's published/draft state)
+   */
+  async applyUnifiedDates(startDate, endDate) {
+    return this.updateUnifiedDates(startDate, endDate);
+  },
+
+  /**
+   * Hide/unpublish all catalog assignments from students (revert to drafts)
+   */
+  async unpublishCatalogFromStudents() {
+    const existing = await this.getAllAssignments();
+    if (existing.length === 0) {
+      return { assignments: [], unpublishedCount: 0 };
+    }
+
+    const updated = existing.map(asg => ({
+      ...asg,
+      published: false
+    }));
+
+    Storage.saveAssignments(updated);
+    await this.syncAssignmentsToFirestore(updated);
+
+    window.dispatchEvent(new CustomEvent('assignments-updated', { detail: updated }));
+    return {
+      assignments: updated,
+      unpublishedCount: updated.length
+    };
+  },
+
+  /**
    * Publish the supervisor's assignments table to students with the unified schedule
    * and evenly balanced type points (summing to 100 across distinct types).
    */
@@ -412,16 +722,20 @@ export const AssignmentService = {
     }
 
     const newlyPublished = existing.filter(a => this.isDraft(a));
-    const prepared = existing.map((asg, idx) => ({
-      ...asg,
-      assignmentType: this.getAssignmentType(asg),
-      level: String(asg.level || '').trim(),
-      startDate,
-      endDate,
-      published: true,
-      active: asg.published === false ? true : (asg.active !== false),
-      order: Number.isFinite(Number(asg.order)) ? Number(asg.order) : (idx + 1)
-    }));
+    const prepared = existing.map((asg, idx) => {
+      const normalizedType = this.getAssignmentType(asg);
+      return {
+        ...asg,
+        assignmentType: normalizedType,
+        category: this.sanitizeCategory(asg.category, normalizedType),
+        level: String(asg.level || '').trim(),
+        startDate,
+        endDate,
+        published: true,
+        active: asg.published === false ? true : (asg.active !== false),
+        order: Number.isFinite(Number(asg.order)) ? Number(asg.order) : (idx + 1)
+      };
+    });
 
     const balanced = this.applyTypeBalancedPoints(prepared);
     Storage.saveAssignments(balanced);
@@ -463,10 +777,13 @@ export const AssignmentService = {
    * Clean payload strictly matching firestore.rules isValidAssignment keys
    */
   buildFirestorePayload(asg) {
-    return {
+    const normalizedType = this.getAssignmentType(asg);
+    const cleanCategory = this.sanitizeCategory(asg.category, normalizedType);
+    const payload = {
       id: String(asg.id),
       title: String(asg.title || '').trim(),
-      assignmentType: this.getAssignmentType(asg),
+      assignmentType: normalizedType,
+      category: cleanCategory,
       level: String(asg.level || '').trim(),
       published: asg.published !== false,
       order: Number.isFinite(Number(asg.order)) ? Number(asg.order) : 0,
@@ -480,6 +797,11 @@ export const AssignmentService = {
       subtasks: Array.isArray(asg.subtasks) ? asg.subtasks : [],
       updatedAt: new Date().toISOString()
     };
+    const parsedHours = this.getAssignmentHours(asg);
+    if (parsedHours !== null) {
+      payload.hours = parsedHours;
+    }
+    return payload;
   },
 
   /**
@@ -498,18 +820,28 @@ export const AssignmentService = {
   },
 
   /**
-   * Create a new assignment (defaults to unpublished draft in table until supervisor clicks «نشر للطلاب»)
+   * Create a new assignment (requires title, one of the 4 official types, and positive decimal hours)
    */
-  async createAssignment(data, autoDistribute = true) {
+  async createAssignment(data) {
     const assignments = await this.getAllAssignments();
     const newId = 'asg_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6);
     const unified = await this.getUnifiedDates();
 
     const cleanTitle = String(data.title || '').trim();
     if (!cleanTitle) throw new Error('يرجى إدخال اسم التكليف.');
+
     const cleanType = String(data.assignmentType || '').trim();
-    if (!cleanType) throw new Error('يرجى إدخال نوع التكليف (مثال: مسموع، مقروء، محفوظ).');
+    if (!this.isValidAssignmentType(cleanType)) {
+      throw new Error('يرجى اختيار نوع التكليف (إجباري / مقروء / مسموع / محفوظ).');
+    }
+
+    const parsedHours = this.parsePositiveHours(data.hours);
+    if (parsedHours === null) {
+      throw new Error('يرجى إدخال الوزن بالساعات كرقم موجب أكبر من صفر (مثال: 1.5 أو 3).');
+    }
+
     const cleanLevel = String(data.level || '').trim();
+    const cleanCategory = this.sanitizeCategory(data.category, cleanType);
 
     let subtasks = (Array.isArray(data.subtasks) ? data.subtasks : [])
       .filter(st => st && String(st.title || '').trim())
@@ -534,6 +866,8 @@ export const AssignmentService = {
       id: newId,
       title: cleanTitle,
       assignmentType: cleanType,
+      category: cleanCategory,
+      hours: parsedHours,
       level: cleanLevel,
       published: isPublishedNow,
       order: Number.isFinite(Number(data.order)) ? Number(data.order) : (maxOrder + 1),
@@ -547,29 +881,18 @@ export const AssignmentService = {
       subtasks
     };
 
-    const nextList = [...assignments, newAssignment];
-    const finalList = autoDistribute ? this.applyTypeBalancedPoints(nextList) : nextList;
-    Storage.saveAssignments(finalList);
-
     if (auth.currentUser) {
-      if (autoDistribute) {
-        await this.syncAssignmentsToFirestore(finalList);
-      } else {
-        try {
-          await setDoc(doc(db, 'assignments', newId), this.buildFirestorePayload(newAssignment));
-        } catch (err) {
-          console.warn('Firestore assignment create notice:', err);
-        }
-      }
+      await setDoc(doc(db, 'assignments', newId), this.buildFirestorePayload(newAssignment));
     }
 
-    const saved = finalList.find(a => a.id === newId) || newAssignment;
+    const finalList = [...assignments, newAssignment];
+    Storage.saveAssignments(finalList);
     window.dispatchEvent(new CustomEvent('assignments-updated', { detail: finalList }));
 
-    if (saved.published !== false && saved.active !== false) {
-      NotificationService.triggerNewAssignmentNotification(saved).catch(() => {});
+    if (newAssignment.published !== false && newAssignment.active !== false) {
+      NotificationService.triggerNewAssignmentNotification(newAssignment).catch(() => {});
     }
-    return saved;
+    return newAssignment;
   },
 
   /**
@@ -582,8 +905,20 @@ export const AssignmentService = {
 
     const cleanTitle = String(data.title || '').trim();
     if (!cleanTitle) throw new Error('يرجى إدخال اسم التكليف.');
-    const cleanType = String(data.assignmentType !== undefined ? data.assignmentType : assignments[index].assignmentType || '').trim() || 'عام';
+
+    const cleanType = String(data.assignmentType !== undefined ? data.assignmentType : assignments[index].assignmentType || '').trim();
+    if (!this.isValidAssignmentType(cleanType)) {
+      throw new Error('يرجى اختيار نوع التكليف من الأنواع المعتمدة (إجباري / مقروء / مسموع / محفوظ).');
+    }
+
+    const parsedHours = this.parsePositiveHours(data.hours !== undefined ? data.hours : assignments[index].hours);
+    if (parsedHours === null) {
+      throw new Error('يرجى إدخال الوزن بالساعات كرقم موجب أكبر من صفر (مثال: 1.5 أو 3).');
+    }
+
     const cleanLevel = String(data.level !== undefined ? data.level : (assignments[index].level || '')).trim();
+    const rawCategory = data.category !== undefined ? data.category : (assignments[index].category || '');
+    const cleanCategory = this.sanitizeCategory(rawCategory, cleanType);
 
     let subtasks = (Array.isArray(data.subtasks) ? data.subtasks : (assignments[index].subtasks || []))
       .filter(st => st && String(st.title || '').trim())
@@ -597,10 +932,12 @@ export const AssignmentService = {
       subtasks = [{ id: `sub_${id}_1`, title: `إنجاز ${cleanTitle}`, points: 100 }];
     }
 
-    assignments[index] = {
+    const updatedAssignment = {
       ...assignments[index],
       title: cleanTitle,
       assignmentType: cleanType,
+      category: cleanCategory,
+      hours: parsedHours,
       level: cleanLevel,
       published: data.published !== undefined ? Boolean(data.published) : (assignments[index].published !== false),
       order: Number.isFinite(Number(data.order)) ? Number(data.order) : (Number(assignments[index].order) || (index + 1)),
@@ -614,37 +951,27 @@ export const AssignmentService = {
       subtasks
     };
 
-    const balanced = this.applyTypeBalancedPoints(assignments);
-    Storage.saveAssignments(balanced);
-    await this.syncAssignmentsToFirestore(balanced);
+    if (auth.currentUser) {
+      await setDoc(doc(db, 'assignments', id), this.buildFirestorePayload(updatedAssignment));
+    }
 
-    window.dispatchEvent(new CustomEvent('assignments-updated', { detail: balanced }));
-    return balanced[index];
+    assignments[index] = updatedAssignment;
+    Storage.saveAssignments(assignments);
+    window.dispatchEvent(new CustomEvent('assignments-updated', { detail: assignments }));
+    return updatedAssignment;
   },
 
   /**
-   * Delete assignment by ID and rebalance type points
+   * Delete assignment by ID
    */
-  async deleteAssignment(id, autoDistribute = true) {
+  async deleteAssignment(id) {
+    if (auth.currentUser) {
+      await deleteDoc(doc(db, 'assignments', id));
+    }
     let assignments = await this.getAllAssignments();
     assignments = assignments.filter(a => a.id !== id);
-    const finalList = (autoDistribute && assignments.length > 0)
-      ? this.applyTypeBalancedPoints(assignments)
-      : assignments;
-    Storage.saveAssignments(finalList);
-
-    if (auth.currentUser) {
-      try {
-        await deleteDoc(doc(db, 'assignments', id));
-      } catch (err) {
-        console.warn('Firestore assignment delete notice:', err);
-      }
-      if (autoDistribute && finalList.length > 0) {
-        await this.syncAssignmentsToFirestore(finalList);
-      }
-    }
-
-    window.dispatchEvent(new CustomEvent('assignments-updated', { detail: finalList }));
+    Storage.saveAssignments(assignments);
+    window.dispatchEvent(new CustomEvent('assignments-updated', { detail: assignments }));
     return true;
   },
 
@@ -678,17 +1005,149 @@ export const AssignmentService = {
   },
 
   /**
+   * Explicitly set published/draft state for a single assignment
+   */
+  async setPublishedState(id, shouldPublish) {
+    const assignments = await this.getAllAssignments();
+    const index = assignments.findIndex(a => a.id === id);
+    if (index === -1) throw new Error('التكليف غير موجود');
+
+    const publishFlag = Boolean(shouldPublish);
+    const updated = {
+      ...assignments[index],
+      published: publishFlag,
+      active: publishFlag ? true : (assignments[index].active !== false)
+    };
+
+    if (auth.currentUser) {
+      await setDoc(doc(db, 'assignments', id), this.buildFirestorePayload(updated));
+    }
+
+    assignments[index] = updated;
+    Storage.saveAssignments(assignments);
+    window.dispatchEvent(new CustomEvent('assignments-updated', { detail: assignments }));
+    return updated;
+  },
+
+  /**
+   * Bulk set published/draft state for multiple assignments using batched Firestore writes
+   */
+  async bulkSetPublishedState(ids = [], shouldPublish = true) {
+    const idSet = new Set((Array.isArray(ids) ? ids : []).filter(Boolean));
+    if (idSet.size === 0) return { updatedCount: 0 };
+
+    const assignments = await this.getAllAssignments();
+    const publishFlag = Boolean(shouldPublish);
+    const changed = [];
+
+    const nextList = assignments.map(asg => {
+      if (!idSet.has(asg.id)) return asg;
+      const updated = {
+        ...asg,
+        published: publishFlag,
+        active: publishFlag ? true : (asg.active !== false)
+      };
+      changed.push(updated);
+      return updated;
+    });
+
+    if (changed.length === 0) return { updatedCount: 0 };
+
+    if (auth.currentUser) {
+      for (let i = 0; i < changed.length; i += 400) {
+        const batch = writeBatch(db);
+        const slice = changed.slice(i, i + 400);
+        slice.forEach(item => {
+          batch.set(doc(db, 'assignments', item.id), this.buildFirestorePayload(item));
+        });
+        await batch.commit();
+      }
+    }
+
+    Storage.saveAssignments(nextList);
+    window.dispatchEvent(new CustomEvent('assignments-updated', { detail: nextList }));
+    return { updatedCount: changed.length };
+  },
+
+  /**
+   * Bulk update hours weight for multiple assignments using batched Firestore writes
+   */
+  async bulkUpdateHours(ids = [], rawHours) {
+    const parsedHours = this.parsePositiveHours(rawHours);
+    if (parsedHours === null) {
+      throw new Error('يرجى إدخال وزن صحيح بالساعات (رقم موجب أكبر من صفر، مثال: 1.5 أو 3).');
+    }
+
+    const idSet = new Set((Array.isArray(ids) ? ids : []).filter(Boolean));
+    if (idSet.size === 0) return { updatedCount: 0 };
+
+    const assignments = await this.getAllAssignments();
+    const changed = [];
+
+    const nextList = assignments.map(asg => {
+      if (!idSet.has(asg.id)) return asg;
+      const updated = { ...asg, hours: parsedHours };
+      changed.push(updated);
+      return updated;
+    });
+
+    if (changed.length === 0) return { updatedCount: 0 };
+
+    if (auth.currentUser) {
+      for (let i = 0; i < changed.length; i += 400) {
+        const batch = writeBatch(db);
+        const slice = changed.slice(i, i + 400);
+        slice.forEach(item => {
+          batch.set(doc(db, 'assignments', item.id), this.buildFirestorePayload(item));
+        });
+        await batch.commit();
+      }
+    }
+
+    Storage.saveAssignments(nextList);
+    window.dispatchEvent(new CustomEvent('assignments-updated', { detail: nextList }));
+    return { updatedCount: changed.length, hours: parsedHours };
+  },
+
+  /**
+   * Bulk delete multiple assignments using batched Firestore writes
+   */
+  async bulkDeleteAssignments(ids = []) {
+    const idSet = new Set((Array.isArray(ids) ? ids : []).filter(Boolean));
+    if (idSet.size === 0) return { deletedCount: 0 };
+
+    const idArr = Array.from(idSet);
+    if (auth.currentUser) {
+      for (let i = 0; i < idArr.length; i += 400) {
+        const batch = writeBatch(db);
+        const slice = idArr.slice(i, i + 400);
+        slice.forEach(id => {
+          batch.delete(doc(db, 'assignments', id));
+        });
+        await batch.commit();
+      }
+    }
+
+    const existing = await this.getAllAssignments();
+    const remaining = existing.filter(a => !idSet.has(a.id));
+    Storage.saveAssignments(remaining);
+    window.dispatchEvent(new CustomEvent('assignments-updated', { detail: remaining }));
+    return { deletedCount: idArr.length };
+  },
+
+  /**
    * Real-time subscription to assignments collection
    */
   subscribeToAssignments(callback) {
     if (assignmentsUnsubscribe) {
       assignmentsUnsubscribe();
       assignmentsUnsubscribe = null;
+      assignmentsLiveSynced = false;
     }
 
     let lastAssignmentsHash = '';
     const buildHash = (records) => JSON.stringify(records.map(r =>
-      `${r.id}:${r.title}:${r.assignmentType || ''}:${r.level || ''}:${r.published !== false}:${r.active !== false}:${r.order || 0}:${r.points}:${r.startDate}:${r.endDate}:${(r.subtasks || []).length}:${r.updatedAt || ''}`
+      `${r.id}:${r.title}:${r.assignmentType || ''}:${r.category || ''}:${r.level || ''}:${r.published !== false}:${r.active !== false}:${r.order || 0}:${r.points}:${r.startDate}:${r.endDate}:${(r.subtasks || []).length}:${r.updatedAt || ''}`
     ));
 
     try {
@@ -698,6 +1157,8 @@ export const AssignmentService = {
           records.push({ id: docSnap.id, ...docSnap.data() });
         });
         const sorted = this.sortAssignments(records);
+        assignmentsLiveSynced = true;
+        assignmentsLastFetchedAt = Date.now();
 
         const newHash = buildHash(sorted);
         if (newHash !== lastAssignmentsHash) {
@@ -723,7 +1184,11 @@ export const AssignmentService = {
     window.addEventListener('assignments-updated', handleLocalUpdate);
 
     return () => {
-      if (assignmentsUnsubscribe) assignmentsUnsubscribe();
+      assignmentsLiveSynced = false;
+      if (assignmentsUnsubscribe) {
+        assignmentsUnsubscribe();
+        assignmentsUnsubscribe = null;
+      }
       window.removeEventListener('assignments-updated', handleLocalUpdate);
     };
   },

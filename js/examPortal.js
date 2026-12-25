@@ -10,6 +10,7 @@
 
 import { ExamService } from './examService.js';
 import { UserService } from './userService.js';
+import { AchievementSyncUI } from './achievementSyncUI.js';
 import { Storage } from './storage.js';
 import { Utils } from './utils.js';
 
@@ -103,7 +104,6 @@ export const ExamPortalView = {
     const ids = [
       'app-top-header',
       'desktop-nav-links',
-      'header-more-wrapper',
       'notif-activation-banner-host',
       'app-global-footer',
       'mobile-bottom-nav'
@@ -121,9 +121,6 @@ export const ExamPortalView = {
       window.__taheelExamFocusActive = isMuted;
     }
     if (isMuted) {
-      document.getElementById('header-more-menu')?.classList.add('hidden');
-      const moreBtn = document.getElementById('btn-header-more');
-      if (moreBtn) moreBtn.setAttribute('aria-expanded', 'false');
       const inboxModal = document.getElementById('notifications-inbox-modal');
       if (inboxModal) {
         inboxModal.classList.add('hidden');
@@ -232,6 +229,14 @@ export const ExamPortalView = {
               </p>
             </div>
 
+            ${!isReadOnly ? `
+              <div class="flex items-center gap-2 shrink-0 self-start md:self-center">
+                <button type="button" id="btn-open-achievement-sync" class="min-h-[42px] px-4 py-2 rounded-2xl bg-amber-400 hover:bg-amber-300 active:scale-95 text-slate-950 font-black text-xs sm:text-sm shadow-md transition-all cursor-pointer inline-flex items-center gap-2 whitespace-nowrap">
+                  <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
+                  <span>ترحيل النتائج لسجل الإنجاز</span>
+                </button>
+              </div>
+            ` : ''}
           </div>
         </section>
 
@@ -254,6 +259,14 @@ export const ExamPortalView = {
         <div id="exam-portal-body"></div>
       </div>
     `;
+
+    container.querySelector('#btn-open-achievement-sync')?.addEventListener('click', () => {
+      AchievementSyncUI.open({
+        exams: this._cachedExams,
+        submissions: this._cachedSubmissions,
+        students: this._cachedStudents
+      });
+    });
 
     container.querySelectorAll('.exam-sup-tab').forEach(btn => {
       btn.addEventListener('click', () => {
@@ -2779,28 +2792,61 @@ export const ExamPortalView = {
     const submittedNoticeTitle = this._lastSubmittedHiddenExamTitle || '';
     this._lastSubmittedHiddenExamTitle = '';
 
+    const hasExams = exams.length > 0;
+    const availCountCls = exams.length > 0 ? 'text-white' : 'text-slate-400';
+    const subCountCls = mySubmissions.length > 0 ? 'text-amber-300' : 'text-slate-400';
+
+    const formatCloseTime = (exam, inProgress, draft) => {
+      if (exam.closesAt) {
+        const dt = new Date(exam.closesAt);
+        if (!Number.isNaN(dt.getTime())) {
+          const months = ['يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو', 'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'];
+          const hh = String(dt.getHours()).padStart(2, '0');
+          const mm = String(dt.getMinutes()).padStart(2, '0');
+          return `يُغلق: ${dt.getDate()} ${months[dt.getMonth()]} · ${hh}:${mm}`;
+        }
+      }
+      if (inProgress && exam.timerMinutes > 0 && draft?.startedAtMs) {
+        const endDt = new Date(draft.startedAtMs + Number(exam.timerMinutes) * 60000);
+        const hh = String(endDt.getHours()).padStart(2, '0');
+        const mm = String(endDt.getMinutes()).padStart(2, '0');
+        return `يُغلق: ${hh}:${mm}`;
+      }
+      return 'الإغلاق: حسب إشعار المشرف';
+    };
+
     container.innerHTML = `
-      <div class="max-w-4xl mx-auto space-y-5">
-        <section class="bg-gradient-to-l from-slate-950 via-blue-950 to-blue-900 text-white p-5 sm:p-7 rounded-3xl shadow-md border border-amber-400/35">
-          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div class="space-y-1.5">
-              <div class="text-xs font-bold text-amber-300">بوابة الإختبارات الإلكترونية</div>
-              <h1 class="text-2xl sm:text-3xl font-black tracking-tight text-white">بوابة الإختبارات</h1>
-              <p class="text-xs sm:text-sm text-blue-100/90">أدّ اختباراتك المقررة وقم بتسليمها للمشرف.</p>
-            </div>
-            <div class="flex items-center gap-3 bg-white/10 border border-white/15 rounded-2xl px-4 py-2.5 shrink-0 self-start sm:self-auto">
-              <div class="text-center">
-                <div class="text-[11px] text-blue-100/80">الاختبارات المتاحة</div>
-                <div class="text-lg font-black text-white tabular-nums">${exams.length}</div>
+      <div class="max-w-4xl mx-auto space-y-4">
+        ${hasExams ? `
+          <section class="bg-gradient-to-l from-slate-950 via-blue-950 to-blue-900 text-white p-5 sm:p-6 rounded-3xl shadow-md border border-amber-400/35">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div class="space-y-1">
+                <h1 class="text-xl sm:text-2xl font-black tracking-tight text-white">بوابة الاختبارات</h1>
+                <p class="text-xs sm:text-sm text-blue-100/85">أدّ اختباراتك المقررة وقم بتسليمها للمشرف.</p>
               </div>
-              <div class="w-px h-7 bg-white/20"></div>
-              <div class="text-center">
-                <div class="text-[11px] text-blue-100/80">المسلّمة</div>
-                <div class="text-lg font-black text-amber-300 tabular-nums">${mySubmissions.length}</div>
+              <div class="flex items-center gap-3 bg-white/10 border border-white/15 rounded-2xl px-4 py-2 shrink-0 self-start sm:self-auto">
+                <div class="text-center">
+                  <div class="text-[11px] text-blue-100/75">المتاحة</div>
+                  <div class="text-base sm:text-lg font-black tabular-nums ${availCountCls}">${exams.length}</div>
+                </div>
+                <div class="w-px h-6 bg-white/20"></div>
+                <div class="text-center">
+                  <div class="text-[11px] text-blue-100/75">المسلّمة</div>
+                  <div class="text-base sm:text-lg font-black tabular-nums ${subCountCls}">${mySubmissions.length}</div>
+                </div>
               </div>
             </div>
-          </div>
-        </section>
+          </section>
+        ` : `
+          <section class="bg-gradient-to-l from-slate-950 via-blue-950 to-blue-900 text-white px-5 py-4 rounded-2xl shadow-md border border-amber-400/35 flex items-center justify-between gap-3">
+            <h1 class="text-base sm:text-xl font-black tracking-tight text-white whitespace-nowrap">بوابة الاختبارات</h1>
+            <div class="flex items-center gap-2.5 text-xs font-bold tabular-nums whitespace-nowrap shrink-0">
+              <span class="text-blue-100/70">المتاحة <span class="${availCountCls} font-black">${exams.length}</span></span>
+              <span class="text-white/20" aria-hidden="true">·</span>
+              <span class="text-blue-100/70">المسلّمة <span class="${subCountCls} font-black">${mySubmissions.length}</span></span>
+            </div>
+          </section>
+        `}
 
         ${submittedNoticeTitle ? `
           <div class="bg-emerald-50 border border-emerald-200 rounded-2xl p-4 text-xs sm:text-sm font-bold text-emerald-900">
@@ -2809,18 +2855,24 @@ export const ExamPortalView = {
         ` : ''}
 
         ${exams.length === 0 ? `
-          <div class="bg-white rounded-3xl border border-stone-200/90 p-10 text-center space-y-2 shadow-2xs">
-            <h2 class="text-base sm:text-lg font-black text-slate-900">لا توجد اختبارات منشورة حاليًا</h2>
+          <div class="bg-white rounded-2xl border border-stone-200/90 p-8 sm:p-10 text-center space-y-2 shadow-2xs">
+            <div class="w-11 h-11 mx-auto rounded-full bg-stone-100 text-stone-500 flex items-center justify-center">
+              <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/>
+              </svg>
+            </div>
+            <h2 class="text-sm sm:text-base font-black text-slate-900 pt-1">لا توجد اختبارات منشورة حالياً</h2>
             <p class="text-xs sm:text-sm text-stone-500">سيظهر هنا أي اختبار يقوم المشرف بنشره فور إتاحته.</p>
           </div>
         ` : `
-          <div class="space-y-4">
+          <div class="space-y-3.5">
             ${exams.map(exam => {
               const sub = subByExam.get(exam.id);
               const draft = !sub ? ExamService.getDraft(exam.id, effectiveStudentId) : null;
               const inProgress = Boolean(draft && draft.unlocked && draft.startedAtMs);
               const qCount = Array.isArray(exam.questions) ? exam.questions.length : Number(exam.questionCount || 0);
-              const timerLabel = exam.timerMinutes > 0 ? `المدة: ${exam.timerMinutes} دقيقة` : 'بدون مؤقت';
+              const timerLabel = exam.timerMinutes > 0 ? `المدة: ${exam.timerMinutes} دقيقة` : 'المدة: مفتوحة';
+              const closeLabel = formatCloseTime(exam, inProgress, draft);
               const lockLabel = exam.passwordEnabled ? 'محمي بكلمة سر' : 'متاح مباشرة';
 
               let statusLine = '';
@@ -2832,7 +2884,7 @@ export const ExamPortalView = {
               } else {
                 statusLine = inProgress
                   ? `<span class="text-amber-700 font-bold">محاولة جارية غير مسلّمة</span>`
-                  : `<span class="text-blue-800 font-bold">متاح للأداء</span>`;
+                  : `<span class="text-blue-900 font-bold">متاح للأداء</span>`;
                 actionBtn = `
                   <button type="button" class="btn-stu-start-exam min-h-[44px] px-5 py-2.5 rounded-xl bg-blue-900 hover:bg-blue-950 text-white text-xs sm:text-sm font-black shadow-xs cursor-pointer" data-exam-id="${Utils.escapeHtml(exam.id)}">
                     ${inProgress ? 'متابعة الاختبار' : (exam.passwordEnabled ? 'فتح بكلمة السر وبدء الاختبار' : 'بدء الاختبار')}
@@ -2841,19 +2893,20 @@ export const ExamPortalView = {
               }
 
               return `
-                <article class="bg-white rounded-2xl border border-stone-200/90 p-5 shadow-2xs space-y-3">
+                <article class="bg-white rounded-2xl border border-stone-200/90 p-4 sm:p-5 shadow-2xs space-y-3">
                   <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
                     <div class="space-y-1.5">
-                      <div class="text-xs text-stone-600 font-medium flex flex-wrap items-center gap-x-2 gap-y-1">
+                      <h2 class="text-base sm:text-lg font-black text-slate-900">${Utils.escapeHtml(exam.title)}</h2>
+                      <div class="text-xs text-stone-600 font-medium flex flex-wrap items-center gap-x-2 gap-y-1 tabular-nums">
+                        <span class="font-bold text-slate-800">${timerLabel}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>${closeLabel}</span>
+                        <span aria-hidden="true">·</span>
                         <span>${qCount} سؤال</span>
                         <span aria-hidden="true">·</span>
-                        <span class="tabular-nums">${exam.totalPoints} درجة</span>
-                        <span aria-hidden="true">·</span>
-                        <span>${timerLabel}</span>
-                        <span aria-hidden="true">·</span>
-                        <span class="${exam.passwordEnabled ? 'text-amber-700 font-bold' : ''}">${lockLabel}</span>
+                        <span>${exam.totalPoints} درجة</span>
+                        ${exam.passwordEnabled ? `<span aria-hidden="true">·</span><span class="text-[#92691f] font-bold">${lockLabel}</span>` : ''}
                       </div>
-                      <h2 class="text-lg sm:text-xl font-black text-slate-900">${Utils.escapeHtml(exam.title)}</h2>
                       ${exam.description ? `<p class="text-xs sm:text-sm text-stone-600 leading-relaxed">${Utils.escapeHtml(exam.description)}</p>` : ''}
                     </div>
                   </div>

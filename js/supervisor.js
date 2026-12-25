@@ -13,15 +13,25 @@
 import { Storage } from './storage.js';
 import { UserService } from './userService.js';
 import { AssignmentService } from './assignmentService.js';
+import { AssignmentRegistrationService } from './assignmentRegistrationService.js';
+import { SupervisorCatalogUI } from './supervisorCatalogUI.js';
+import { SupervisorRegistrationsUI } from './supervisorRegistrationsUI.js';
 import { ProgressService } from './progressService.js';
 import { AttendanceService } from './attendanceService.js';
+import { AchievementService } from './achievementService.js';
 import { NotificationService, DEFAULT_AUTO_RULES } from './notificationService.js';
 import { Utils } from './utils.js';
 import { INITIAL_DATA } from './data.js';
 import * as XLSX from 'xlsx';
 
 export const SupervisorView = {
-  activeTab: 'leaderboard', // 'leaderboard' | 'assignments_breakdown' | 'mahaden_comparison' | 'statistics' | 'follow_up' | 'notifications' | 'manage_assignments'
+  activeTab: null, // General Supervisor: null (all analysis sheets closed by default) | 'leaderboard' | 'assignments_breakdown' | 'mahaden_comparison' | 'statistics'; Mahad Portal defaults to 'leaderboard'
+  followUpExpanded: false, // General Supervisor Follow-Up drawer: always folded by default
+  cachedSectionAvailability: null, // { leaderboard, mahaden_comparison, assignments_breakdown, statistics }
+  _sheetKeyHandler: null,
+  manageAssignmentsSubTab: 'catalog', // 'catalog' | 'registrations'
+  cachedAssignmentsConfig: null,
+  cachedRegistrationsMap: {},
   selectedMahadFilter: 'all', // 'all' or mahadId
   assignmentsBreakdownMahadFilter: 'all', // 'all' or mahadId for التكاليف في أرقام
   manageAssignmentsTypeFilter: 'all', // 'all' or assignmentType
@@ -89,195 +99,528 @@ export const SupervisorView = {
   },
 
   /**
-   * Render Supervisor interface into container
+   * Official cohort attendance thresholds (shared with official PDF attendance report)
    */
-  async render(container) {
+  ATTENDANCE_THRESHOLDS: {
+    stable: 70,
+    warning: 50
+  },
+
+  /**
+   * Format Arabic plural unit for enabled cohort assignments
+   */
+  _formatEnabledCoursesUnit(enabledCount, totalCatalogCount) {
+    if (totalCatalogCount > 0 && enabledCount < totalCatalogCount) {
+      return `من أصل <bdi dir="ltr" class="font-mono">${totalCatalogCount}</bdi> في القائمة`;
+    }
+    if (enabledCount === 1) return 'مقرّر مفعّل';
+    if (enabledCount === 2) return 'مقرّران مفعّلان';
+    if (enabledCount >= 3 && enabledCount <= 10) return 'مقرّرات مفعّلة';
+    if (enabledCount >= 11) return 'مقرّراً مفعّلاً';
+    return 'مقرّرات مفعّلة';
+  },
+
+  /**
+   * Compute week-over-week attendance delta from recorded sessions.
+   * Compares the latest 7-day window ending on the most recent recorded session date
+   * against the immediately preceding 7-day window. Returns null if prior-week data is absent.
+   */
+  _computeWeeklyAttendanceDelta(attendanceRecords = []) {
+    if (!Array.isArray(attendanceRecords) || attendanceRecords.length === 0) return null;
+
+    const parseDateUtc = (dateStr) => {
+      if (typeof dateStr !== 'string') return null;
+      const m = dateStr.trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+      if (!m) return null;
+      const ms = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+      return Number.isFinite(ms) ? ms : null;
+    };
+
+    const DAY_MS = 24 * 60 * 60 * 1000;
+    let latestMs = null;
+    const datedRecords = [];
+
+    for (const r of attendanceRecords) {
+      if (!r || (r.status !== 'present' && r.status !== 'absent')) continue;
+      const ms = parseDateUtc(r.date);
+      if (ms === null) continue;
+      datedRecords.push({ ms, status: r.status });
+      if (latestMs === null || ms > latestMs) latestMs = ms;
+    }
+
+    if (latestMs === null) return null;
+
+    const currStart = latestMs - 6 * DAY_MS;
+    const prevEnd = currStart - DAY_MS;
+    const prevStart = prevEnd - 6 * DAY_MS;
+
+    let currPresent = 0;
+    let currTotal = 0;
+    let prevPresent = 0;
+    let prevTotal = 0;
+
+    for (const item of datedRecords) {
+      if (item.ms >= currStart && item.ms <= latestMs) {
+        currTotal++;
+        if (item.status === 'present') currPresent++;
+      } else if (item.ms >= prevStart && item.ms <= prevEnd) {
+        prevTotal++;
+        if (item.status === 'present') prevPresent++;
+      }
+    }
+
+    if (currTotal === 0 || prevTotal === 0) return null;
+
+    const currRate = Math.round((currPresent / currTotal) * 100);
+    const prevRate = Math.round((prevPresent / prevTotal) * 100);
+    return currRate - prevRate;
+  },
+
+  /**
+   * Shared markup for the 3 top KPI summary cards (General Supervisor + Mahad Supervisors Portal)
+   */
+  _renderKpiGridHtml() {
+    return `
+        <!-- Top Operational KPI Statistics Grid (3 Primary Focus Areas: الحضور -> الإنجاز -> التكاليف) -->
+        <section class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4" id="sup-kpi-grid">
+
+          <!-- 1. Attendance & Commitment KPI -->
+          <div class="card p-4 sm:p-5 rounded-2xl border border-stone-200 bg-white flex flex-col justify-between gap-3.5 shadow-2xs hover:shadow-xs transition-shadow" id="kpi-card-attendance">
+            <div class="space-y-3">
+              <div class="flex items-start gap-2.5">
+                <span class="w-9 h-9 rounded-full bg-blue-950/[0.06] text-blue-900 flex items-center justify-center shrink-0" aria-hidden="true">
+                  <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/>
+                  </svg>
+                </span>
+                <div class="min-w-0 flex-1">
+                  <h3 class="text-[13px] font-extrabold text-slate-900 leading-tight truncate">نسبة الحضور والالتزام</h3>
+                  <p class="text-[11px] font-medium text-stone-500 leading-snug truncate mt-0.5">لقاءات الأحد والثلاثاء والخميس</p>
+                </div>
+              </div>
+
+              <div class="space-y-1">
+                <div class="flex items-center flex-wrap gap-2">
+                  <div class="text-2xl sm:text-3xl font-black tabular-nums text-stone-400 font-mono tracking-tight leading-none" id="kpi-attendance">—</div>
+                  <span id="kpi-attendance-sub" class="hidden"></span>
+                </div>
+                <div id="kpi-attendance-delta" class="hidden"></div>
+              </div>
+            </div>
+
+            <div class="pt-3 border-t border-stone-100">
+              <div id="kpi-attendance-bar-wrap" class="w-full bg-stone-100 rounded-full h-2 overflow-hidden">
+                <div id="kpi-attendance-bar" class="h-full rounded-full transition-all duration-700 bg-blue-900" style="width: 0%"></div>
+              </div>
+              <p id="kpi-attendance-empty" class="hidden text-xs font-medium text-stone-400 leading-none">لم يبدأ الرصد بعد</p>
+            </div>
+          </div>
+
+          <!-- 2. Average Assignments Progress KPI -->
+          <div class="card p-4 sm:p-5 rounded-2xl border border-stone-200 bg-white flex flex-col justify-between gap-3.5 shadow-2xs hover:shadow-xs transition-shadow" id="kpi-card-progress">
+            <div class="space-y-3">
+              <div class="flex items-start gap-2.5">
+                <span class="w-9 h-9 rounded-full bg-blue-950/[0.06] text-blue-900 flex items-center justify-center shrink-0" aria-hidden="true">
+                  <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/>
+                  </svg>
+                </span>
+                <div class="min-w-0 flex-1">
+                  <h3 class="text-[13px] font-extrabold text-slate-900 leading-tight truncate">متوسط إنجاز التكاليف</h3>
+                  <p class="text-[11px] font-medium text-stone-500 leading-snug truncate mt-0.5">معدل الدفعة ككل</p>
+                </div>
+              </div>
+
+              <div class="flex items-center flex-wrap gap-2">
+                <div class="text-2xl sm:text-3xl font-black tabular-nums text-stone-400 font-mono tracking-tight leading-none" id="kpi-avg-progress">—</div>
+                <span id="kpi-avg-progress-sub" class="hidden"></span>
+              </div>
+            </div>
+
+            <div class="pt-3 border-t border-stone-100">
+              <div id="kpi-avg-progress-bar-wrap" class="hidden w-full bg-stone-100 rounded-full h-2 overflow-hidden">
+                <div id="kpi-avg-progress-bar" class="h-full rounded-full transition-all duration-700 bg-blue-900" style="width: 0%"></div>
+              </div>
+              <p id="kpi-avg-progress-empty" class="text-xs font-medium text-stone-400 leading-none">لم يبدأ الرصد بعد</p>
+            </div>
+          </div>
+
+          <!-- 3. Enabled Cohort Assignments KPI -->
+          <div class="card p-4 sm:p-5 rounded-2xl border border-stone-200 bg-white flex flex-col justify-between gap-3.5 shadow-2xs hover:shadow-xs transition-shadow" id="kpi-card-active-asg">
+            <div class="space-y-3">
+              <div class="flex items-start gap-2.5">
+                <span class="w-9 h-9 rounded-full bg-blue-950/[0.06] text-blue-900 flex items-center justify-center shrink-0" aria-hidden="true">
+                  <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"/>
+                  </svg>
+                </span>
+                <div class="min-w-0 flex-1">
+                  <h3 class="text-[13px] font-extrabold text-slate-900 leading-tight truncate">التكاليف المقررة</h3>
+                  <p class="text-[11px] font-medium text-stone-500 leading-snug truncate mt-0.5">مقررات مفعّلة لهذه الدفعة</p>
+                </div>
+              </div>
+
+              <div class="flex items-baseline flex-wrap gap-2">
+                <div class="text-2xl sm:text-3xl font-black tabular-nums text-stone-400 font-mono tracking-tight leading-none" id="kpi-active-asg">—</div>
+                <span id="kpi-active-asg-unit" class="text-xs font-semibold text-stone-500">مقرّرات مفعّلة</span>
+              </div>
+            </div>
+
+            <div class="pt-3 border-t border-stone-100">
+              <p id="kpi-registered-summary" class="text-xs font-medium text-stone-500 leading-none tabular-nums">المسجّلون: <span class="font-mono font-bold text-stone-400">—</span></p>
+            </div>
+          </div>
+
+        </section>`;
+  },
+
+  /**
+   * Compact 2-column side-by-side KPI cards (Attendance + Progress) for General Supervisor Dashboard
+   */
+  _renderGeneralKpiGridHtml() {
+    return `
+        <!-- Compact Side-by-Side KPI Cards: الحضور والإنجاز -->
+        <section class="grid grid-cols-2 gap-3" id="sup-kpi-grid">
+
+          <!-- 1. Attendance KPI -->
+          <div class="card p-3.5 sm:p-4 rounded-2xl border border-stone-200 bg-white flex flex-col justify-between gap-2.5 shadow-2xs" id="kpi-card-attendance">
+            <div class="flex items-center gap-2 min-w-0">
+              <span class="w-7 h-7 rounded-full bg-blue-950/[0.06] text-blue-900 flex items-center justify-center shrink-0" aria-hidden="true">
+                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/>
+                </svg>
+              </span>
+              <h3 class="text-xs sm:text-sm font-extrabold text-slate-900 leading-tight truncate">الحضور</h3>
+            </div>
+
+            <div class="space-y-1.5">
+              <div class="flex items-center flex-wrap gap-1.5 sm:gap-2">
+                <div class="text-2xl sm:text-3xl font-black tabular-nums text-stone-400 font-mono tracking-tight leading-none" id="kpi-attendance">—</div>
+                <span id="kpi-attendance-sub" class="hidden"></span>
+              </div>
+              <div id="kpi-attendance-delta" class="hidden"></div>
+            </div>
+          </div>
+
+          <!-- 2. Progress KPI (links directly to «إنجاز التكاليف» when data exists) -->
+          <div class="card p-3.5 sm:p-4 rounded-2xl border border-stone-200 bg-white flex flex-col justify-between gap-2.5 shadow-2xs transition-colors" id="kpi-card-progress">
+            <div class="flex items-center justify-between gap-1.5 min-w-0">
+              <div class="flex items-center gap-2 min-w-0">
+                <span class="w-7 h-7 rounded-full bg-blue-950/[0.06] text-blue-900 flex items-center justify-center shrink-0" aria-hidden="true">
+                  <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/>
+                  </svg>
+                </span>
+                <h3 class="text-xs sm:text-sm font-extrabold text-slate-900 leading-tight truncate">الإنجاز</h3>
+              </div>
+              <svg id="kpi-progress-chevron" class="hidden" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"/>
+              </svg>
+            </div>
+
+            <div class="flex items-center flex-wrap gap-1.5 sm:gap-2">
+              <div class="text-2xl sm:text-3xl font-black tabular-nums text-stone-400 font-mono tracking-tight leading-none" id="kpi-avg-progress">—</div>
+              <span id="kpi-avg-progress-sub" class="hidden"></span>
+            </div>
+          </div>
+
+        </section>`;
+  },
+
+  /**
+   * Close the independent General Supervisor analysis sheet cleanly
+   */
+  closeAnalysisSheet() {
+    this.activeTab = null;
+    document.body.style.overflow = '';
+    const backdrop = document.getElementById('sup-analysis-sheet-backdrop');
+    const content = document.getElementById('sup-content-body');
+    if (backdrop) {
+      backdrop.classList.add('hidden');
+      backdrop.classList.remove('flex');
+    }
+    if (content) content.innerHTML = '';
+    this._syncAnalysisTilesState();
+  },
+
+  /**
+   * Sync the 2x2 analysis tiles & Progress KPI card interactive/empty-data states
+   */
+  _syncAnalysisTilesState() {
+    const avail = this.cachedSectionAvailability || {
+      leaderboard: false,
+      mahaden_comparison: false,
+      assignments_breakdown: false,
+      statistics: false
+    };
+
+    const tiles = document.querySelectorAll('#sup-analysis-tiles .sup-analysis-tile');
+    tiles.forEach(tile => {
+      const tabKey = tile.dataset.tab;
+      const hasData = Boolean(avail[tabKey]);
+      const isActive = hasData && this.activeTab === tabKey;
+
+      tile.disabled = !hasData;
+      if (!hasData) {
+        tile.setAttribute('aria-disabled', 'true');
+        tile.setAttribute('aria-expanded', 'false');
+        tile.className = 'sup-analysis-tile min-h-[68px] p-3.5 rounded-2xl border border-stone-200/80 bg-stone-50/90 flex items-center justify-between gap-2 text-right transition-colors cursor-not-allowed select-none';
+      } else {
+        tile.removeAttribute('aria-disabled');
+        tile.setAttribute('aria-expanded', isActive ? 'true' : 'false');
+        tile.className = isActive
+          ? 'sup-analysis-tile group min-h-[68px] p-3.5 rounded-2xl border border-blue-900 bg-blue-950/[0.03] ring-1 ring-blue-900/15 shadow-2xs flex items-center justify-between gap-2 text-right transition-all cursor-pointer'
+          : 'sup-analysis-tile group min-h-[68px] p-3.5 rounded-2xl border border-stone-200 bg-white hover:border-blue-900/35 hover:shadow-xs shadow-2xs flex items-center justify-between gap-2 text-right transition-all cursor-pointer';
+      }
+
+      const iconWrap = tile.querySelector('.tile-icon-wrap');
+      if (iconWrap) {
+        if (!hasData) {
+          iconWrap.className = 'tile-icon-wrap w-9 h-9 rounded-full bg-stone-200/70 text-stone-400 flex items-center justify-center shrink-0 transition-colors';
+        } else {
+          iconWrap.className = isActive
+            ? 'tile-icon-wrap w-9 h-9 rounded-full bg-blue-900 text-white flex items-center justify-center shrink-0 transition-colors'
+            : 'tile-icon-wrap w-9 h-9 rounded-full bg-blue-950/[0.06] text-blue-900 flex items-center justify-center shrink-0 transition-colors';
+        }
+      }
+
+      const titleEl = tile.querySelector('.tile-title');
+      if (titleEl) {
+        titleEl.className = !hasData
+          ? 'tile-title block text-xs sm:text-sm font-bold text-stone-500 leading-snug'
+          : 'tile-title block text-xs sm:text-sm font-extrabold text-slate-900 leading-snug';
+      }
+
+      const emptySub = tile.querySelector('.tile-empty-sub');
+      if (emptySub) {
+        emptySub.className = !hasData
+          ? 'tile-empty-sub block text-[11px] font-medium text-stone-400 mt-0.5 leading-none'
+          : 'tile-empty-sub hidden';
+      }
+
+      const arrow = tile.querySelector('.tile-arrow');
+      if (arrow) {
+        arrow.setAttribute(
+          'class',
+          !hasData
+            ? 'tile-arrow hidden'
+            : (isActive
+                ? 'tile-arrow w-4 h-4 text-blue-900 shrink-0 transition-colors'
+                : 'tile-arrow w-4 h-4 text-stone-400 group-hover:text-blue-900 shrink-0 transition-colors')
+        );
+      }
+    });
+
+    // Sync Progress KPI card clickability with «إنجاز التكاليف» availability
+    const kpiProgress = document.getElementById('kpi-card-progress');
+    const kpiProgressChevron = document.getElementById('kpi-progress-chevron');
+    const hasProgressData = Boolean(avail.assignments_breakdown);
+    if (kpiProgress && !this.isMahadPortalMode) {
+      if (hasProgressData) {
+        kpiProgress.classList.add('cursor-pointer', 'hover:border-blue-900/35');
+        kpiProgress.setAttribute('title', 'انقر لعرض تفاصيل إنجاز التكاليف');
+      } else {
+        kpiProgress.classList.remove('cursor-pointer', 'hover:border-blue-900/35');
+        kpiProgress.removeAttribute('title');
+      }
+    }
+    if (kpiProgressChevron) {
+      kpiProgressChevron.setAttribute(
+        'class',
+        hasProgressData ? 'w-3.5 h-3.5 text-stone-400 shrink-0' : 'hidden'
+      );
+    }
+  },
+
+  /**
+   * Render Supervisor interface into container
+   * Always opens in the default clean state: all analysis tiles closed & follow-up list folded.
+   */
+  async render(container, { forceRefresh = false } = {}) {
     if (!container) return;
     this.isMahadPortalMode = false;
+    this.activeTab = null;
+    this.followUpExpanded = false;
+    document.body.style.overflow = '';
 
+    const mahaden = await UserService.getMahaden();
+    const mahadenCount = (mahaden && mahaden.length) ? mahaden.length : 7;
 
     container.innerHTML = `
-      <div class="space-y-6">
-        <!-- Supervisor Top Header Banner -->
-        <section class="card bg-gradient-to-l from-slate-950 via-slate-900 to-blue-950 text-white p-5 sm:p-6 rounded-2xl shadow-md border border-amber-500/30 relative overflow-hidden">
-          <div class="flex flex-col md:flex-row md:items-center justify-between gap-4">
-            <div>
-              <h2 class="text-2xl sm:text-3xl font-black tracking-tight text-white flex items-center gap-2.5">
-                <span>لوحة المتابعة العامة والإحصائيات</span>
+      <div class="space-y-4 sm:space-y-5">
+        <!-- 1. Hero Banner -->
+        <section id="sup-hero-banner" class="card bg-gradient-to-l from-slate-950 via-slate-900 to-blue-950 text-white p-5 sm:p-6 rounded-2xl shadow-md border border-amber-500/30 relative overflow-hidden">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div class="space-y-1">
+              <h2 class="text-2xl sm:text-3xl font-black tracking-tight text-white leading-tight">
+                لوحة المتابعة
               </h2>
+              <p class="text-xs sm:text-sm font-semibold text-blue-100/85 tabular-nums">
+                الدفعة <bdi dir="ltr" class="font-mono font-bold text-amber-300">48</bdi> · <bdi dir="ltr" id="sup-hero-student-count" class="font-mono font-bold text-white">—</bdi> طالباً
+              </p>
             </div>
-            
-            <div class="flex items-center gap-2 shrink-0">
-              <button id="sup-btn-new-asg" type="button" class="px-4 py-2.5 text-xs sm:text-sm font-semibold text-white bg-blue-700 hover:bg-blue-600 rounded-xl transition-all shadow-sm flex items-center gap-2 border border-amber-400/40 cursor-pointer">
-                <svg class="w-4 h-4 text-amber-300" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
+
+            <div class="flex items-center shrink-0">
+              <button id="sup-btn-new-asg" type="button" class="w-full sm:w-auto min-h-[44px] px-4 py-2.5 text-xs sm:text-sm font-extrabold text-blue-950 bg-white hover:bg-blue-50 rounded-xl transition-colors shadow-xs flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap">
                 <span>+ إضافة تكليف جديد</span>
               </button>
             </div>
           </div>
         </section>
 
-        <!-- Top Operational KPI Statistics Grid (3 Primary Focus Areas: الحضور -> الإنجاز -> التكاليف) -->
-        <section class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4" id="sup-kpi-grid">
-          
-          <!-- 1. Operational Metric #1 (Rightmost): نسبة الحضور والالتزام with Visual Progress Bar -->
-          <div class="card p-4 sm:p-5 rounded-2xl border border-stone-200 bg-white flex flex-col justify-between shadow-2xs hover:shadow-xs transition-shadow" id="kpi-card-attendance">
-            <div>
-              <div class="flex items-center justify-between gap-1 mb-1.5">
-                <span class="text-xs font-bold text-stone-600 flex items-center gap-1.5">
-                  <span class="w-2 h-2 rounded-full bg-emerald-500"></span>
-                  <span>نسبة الحضور والالتزام</span>
+        <!-- 2. Prominent Follow-Up Card + Folded List Drawer -->
+        <div id="sup-followup-wrap" class="space-y-3">
+          <section id="sup-followup-card" class="rounded-2xl border border-stone-200 bg-stone-50 px-4 py-3.5 transition-colors">
+            <div class="flex items-center justify-between gap-3">
+              <div class="flex items-center gap-2.5 min-w-0">
+                <span class="w-8 h-8 rounded-full bg-stone-200/80 text-stone-500 flex items-center justify-center shrink-0" aria-hidden="true">
+                  <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
                 </span>
-                <span class="text-[10px] text-stone-400 font-medium">جلسات الأحد والثلاثاء والخميسية</span>
-              </div>
-              <div class="flex items-baseline gap-2 mt-1">
-                <div class="text-2xl sm:text-3xl font-black tabular-nums text-slate-900 font-mono tracking-tight" id="kpi-attendance">—%</div>
-                <div class="text-xs font-semibold" id="kpi-attendance-sub"><span class="text-stone-400">بانتظار الرصد</span></div>
+                <span class="text-xs sm:text-sm font-bold text-stone-500">جارٍ فحص حالات المتابعة...</span>
               </div>
             </div>
-
-            <!-- Visual Progress Bar for Attendance -->
-            <div class="mt-3.5 pt-2.5 border-t border-stone-100">
-              <div class="w-full bg-stone-100 rounded-full h-2.5 overflow-hidden p-0.5 border border-stone-200/70">
-                <div id="kpi-attendance-bar" class="h-full rounded-full transition-all duration-700 bg-stone-300" style="width: 0%"></div>
-              </div>
-              <div class="flex items-center justify-between text-[10px] text-stone-500 mt-1 font-mono">
-                <span>0%</span>
-                <span id="kpi-attendance-label" class="font-bold text-stone-700">معدل الحضور العام</span>
-                <span>100%</span>
-              </div>
-            </div>
-          </div>
-
-          <!-- 2. Operational Metric #2: متوسط الإنجاز with Visual Progress Bar -->
-          <div class="card p-4 sm:p-5 rounded-2xl border border-stone-200 bg-white flex flex-col justify-between shadow-2xs hover:shadow-xs transition-shadow" id="kpi-card-progress">
-            <div>
-              <div class="flex items-center justify-between gap-1 mb-1.5">
-                <span class="text-xs font-bold text-stone-600 flex items-center gap-1.5">
-                  <span class="w-2 h-2 rounded-full bg-blue-600"></span>
-                  <span>متوسط إنجاز التكاليف</span>
-                </span>
-                <span class="text-[10px] text-stone-400 font-medium">معدل الدفعة ككل</span>
-              </div>
-              <div class="flex items-baseline gap-2 mt-1">
-                <div class="text-2xl sm:text-3xl font-black tabular-nums text-slate-900 font-mono tracking-tight" id="kpi-avg-progress">—%</div>
-                <div class="text-xs font-semibold" id="kpi-avg-progress-sub"><span class="text-stone-400">بانتظار بدء الرصد</span></div>
-              </div>
-            </div>
-
-            <!-- Progress Bar for Avg Progress -->
-            <div class="mt-3.5 pt-2.5 border-t border-stone-100">
-              <div class="w-full bg-stone-100 rounded-full h-2.5 overflow-hidden p-0.5 border border-stone-200/70">
-                <div id="kpi-avg-progress-bar" class="h-full rounded-full transition-all duration-700 bg-stone-300" style="width: 0%"></div>
-              </div>
-              <div class="flex items-center justify-between text-[10px] text-stone-500 mt-1 font-mono">
-                <span>0%</span>
-                <span id="kpi-avg-progress-label" class="font-bold text-stone-700">معدل إنجاز المهام</span>
-                <span>100%</span>
-              </div>
-            </div>
-          </div>
-
-          <!-- 3. Operational Metric #3: التكاليف المقررة النشطة -->
-          <div class="card p-4 sm:p-5 rounded-2xl border border-stone-200 bg-white flex flex-col justify-between shadow-2xs hover:shadow-xs transition-shadow" id="kpi-card-active-asg">
-            <div>
-              <div class="flex items-center justify-between gap-1 mb-1.5">
-                <span class="text-xs font-bold text-stone-600 flex items-center gap-1.5">
-                  <span class="w-2 h-2 rounded-full bg-amber-500"></span>
-                  <span>التكاليف المقررة</span>
-                </span>
-                <span class="text-[10px] text-stone-400 font-medium">الدفعة 48</span>
-              </div>
-              <div class="flex items-baseline gap-1.5 mt-2">
-                <div class="text-2xl sm:text-3xl font-black tabular-nums text-slate-900 font-mono tracking-tight" id="kpi-active-asg">—</div>
-                <span class="text-xs font-bold text-stone-500">مقررات نشطة</span>
-              </div>
-            </div>
-          </div>
-
-        </section>
-
-        <!-- Navigation Tabs Bar for Supervisor (Grouped logically with distinct Action tab) -->
-        <div class="flex flex-col md:flex-row md:items-center justify-between gap-2.5 p-2 bg-stone-100/90 rounded-2xl border border-stone-200/80 overflow-x-auto shadow-2xs" id="sup-nav-tabs">
-          <!-- Main Display Tabs: Ranking, Mahaden Comparison, Follow-up (Merged) -->
-          <div class="flex items-center gap-1.5 shrink-0 flex-wrap">
-            <button data-tab="leaderboard" class="sup-nav-tab group px-3.5 py-2 text-xs sm:text-sm font-bold rounded-xl transition-all ${this.activeTab === 'leaderboard' ? 'active-tab bg-white text-blue-950 shadow-2xs' : 'text-stone-600 hover:text-slate-900 hover:bg-white/60'} whitespace-nowrap flex items-center gap-1.5 cursor-pointer">
-              <svg class="tab-icon w-4 h-4 ${this.activeTab === 'leaderboard' ? 'text-amber-600' : 'text-stone-400 group-hover:text-stone-600'} transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 3v4M3 5h4M6 17v4m-2-2h4m5-16l2.286 6.857L21 12l-5.714 2.143L13 21l-2.286-6.857L5 12l5.714-2.143L13 3z"/></svg>
-              <span>الترتيب العام</span>
-            </button>
-
-            <button data-tab="assignments_breakdown" class="sup-nav-tab group px-3.5 py-2 text-xs sm:text-sm font-bold rounded-xl transition-all ${this.activeTab === 'assignments_breakdown' ? 'active-tab bg-white text-blue-950 shadow-2xs' : 'text-stone-600 hover:text-slate-900 hover:bg-white/60'} whitespace-nowrap flex items-center gap-1.5 cursor-pointer">
-              <svg class="tab-icon w-4 h-4 ${this.activeTab === 'assignments_breakdown' ? 'text-amber-600' : 'text-stone-400 group-hover:text-stone-600'} transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"/></svg>
-              <span>التكاليف في أرقام</span>
-            </button>
-
-            <button data-tab="mahaden_comparison" class="sup-nav-tab group px-3.5 py-2 text-xs sm:text-sm font-bold rounded-xl transition-all ${this.activeTab === 'mahaden_comparison' ? 'active-tab bg-white text-blue-950 shadow-2xs' : 'text-stone-600 hover:text-slate-900 hover:bg-white/60'} whitespace-nowrap flex items-center gap-1.5 cursor-pointer">
-              <svg class="tab-icon w-4 h-4 ${this.activeTab === 'mahaden_comparison' ? 'text-amber-600' : 'text-stone-400 group-hover:text-stone-600'} transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"/></svg>
-              <span>مقارنة المحاضن (7)</span>
-            </button>
-
-            <button data-tab="statistics" class="sup-nav-tab group px-3.5 py-2 text-xs sm:text-sm font-bold rounded-xl transition-all ${this.activeTab === 'statistics' ? 'active-tab bg-white text-blue-950 shadow-2xs' : 'text-stone-600 hover:text-slate-900 hover:bg-white/60'} whitespace-nowrap flex items-center gap-1.5 cursor-pointer">
-              <svg class="tab-icon w-4 h-4 ${this.activeTab === 'statistics' ? 'text-amber-600' : 'text-stone-400 group-hover:text-stone-600'} transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M16 8v8m-4-5v5m-4-2v2m-2 4h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
-              <span>الإحصائيات</span>
-            </button>
-
-            <button data-tab="follow_up" class="sup-nav-tab group px-3.5 py-2 text-xs sm:text-sm font-bold rounded-xl transition-all ${this.activeTab === 'follow_up' ? 'active-tab bg-white text-amber-950 shadow-2xs' : 'text-stone-600 hover:text-slate-900 hover:bg-white/60'} whitespace-nowrap flex items-center gap-1.5 cursor-pointer">
-              <svg class="tab-icon w-4 h-4 ${this.activeTab === 'follow_up' ? 'text-amber-600' : 'text-stone-400 group-hover:text-stone-600'} transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/></svg>
-              <span>يحتاج متابعة</span>
-              <span id="sup-follow-up-badge" class="text-[11px] px-1.5 py-0.2 rounded-full bg-amber-100 text-amber-900 font-bold border border-amber-300"></span>
-            </button>
-          </div>
-
-          <!-- Dedicated Isolated Action Tab: Assignment Management (إجراء لا مجرد عرض) -->
-          <div class="flex items-center gap-2 shrink-0 pt-1 md:pt-0 border-t md:border-t-0 border-stone-200">
-            <button data-tab="manage_assignments" class="sup-nav-tab group px-4 py-2 text-xs sm:text-sm font-bold rounded-xl transition-all ${this.activeTab === 'manage_assignments' ? 'active-tab bg-blue-900 text-white shadow-xs' : 'bg-white hover:bg-blue-50 text-blue-950 border border-blue-200/90 shadow-2xs'} whitespace-nowrap flex items-center gap-2 cursor-pointer">
-              <svg class="tab-icon w-4 h-4 ${this.activeTab === 'manage_assignments' ? 'text-amber-300' : 'text-blue-700 group-hover:text-blue-900'} transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-3 7h3m-3 4h3m-6-4h.01M9 16h.01"/></svg>
-              <span>إدارة التكاليف المقررة</span>
-            </button>
-          </div>
+          </section>
+          <div id="sup-followup-drawer" class="hidden"></div>
         </div>
 
-        <!-- Dynamic Content Body -->
-        <div id="sup-content-body" class="min-h-[300px]">
-          <!-- Rendered dynamically -->
+        <!-- 3. Attendance & Progress Side-by-Side KPI Cards -->
+        ${this._renderGeneralKpiGridHtml()}
+
+        <!-- 4. Analysis Tiles (2x2 Grid — all closed by default; open independent bottom sheet) -->
+        <section class="grid grid-cols-2 gap-2.5 sm:gap-3" id="sup-analysis-tiles" aria-label="التحليلات والتقارير">
+          <button type="button" data-tab="leaderboard" class="sup-analysis-tile group min-h-[68px] p-3.5 rounded-2xl border border-stone-200 bg-white hover:border-blue-900/35 shadow-2xs flex items-center justify-between gap-2 text-right transition-all cursor-pointer">
+            <div class="flex items-center gap-2.5 min-w-0">
+              <span class="tile-icon-wrap w-9 h-9 rounded-full bg-blue-950/[0.06] text-blue-900 flex items-center justify-center shrink-0 transition-colors" aria-hidden="true">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 3v4M3 5h4M6 17v4m-2-2h4m5-16l2.286 6.857L21 12l-5.714 2.143L13 21l-2.286-6.857L5 12l5.714-2.143L13 3z"/></svg>
+              </span>
+              <div class="min-w-0">
+                <span class="tile-title block text-xs sm:text-sm font-extrabold text-slate-900 leading-snug">الترتيب العام</span>
+                <span class="tile-empty-sub hidden">لا بيانات بعد</span>
+              </div>
+            </div>
+            <svg class="tile-arrow w-4 h-4 text-stone-400 group-hover:text-blue-900 shrink-0 transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"/></svg>
+          </button>
+
+          <button type="button" data-tab="mahaden_comparison" class="sup-analysis-tile group min-h-[68px] p-3.5 rounded-2xl border border-stone-200 bg-white hover:border-blue-900/35 shadow-2xs flex items-center justify-between gap-2 text-right transition-all cursor-pointer">
+            <div class="flex items-center gap-2.5 min-w-0">
+              <span class="tile-icon-wrap w-9 h-9 rounded-full bg-blue-950/[0.06] text-blue-900 flex items-center justify-center shrink-0 transition-colors" aria-hidden="true">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4"/></svg>
+              </span>
+              <div class="min-w-0">
+                <span class="tile-title block text-xs sm:text-sm font-extrabold text-slate-900 leading-snug">مقارنة المحاضن (<bdi dir="ltr">${mahadenCount}</bdi>)</span>
+                <span class="tile-empty-sub hidden">لا بيانات بعد</span>
+              </div>
+            </div>
+            <svg class="tile-arrow w-4 h-4 text-stone-400 group-hover:text-blue-900 shrink-0 transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"/></svg>
+          </button>
+
+          <button type="button" data-tab="assignments_breakdown" class="sup-analysis-tile group min-h-[68px] p-3.5 rounded-2xl border border-stone-200 bg-white hover:border-blue-900/35 shadow-2xs flex items-center justify-between gap-2 text-right transition-all cursor-pointer">
+            <div class="flex items-center gap-2.5 min-w-0">
+              <span class="tile-icon-wrap w-9 h-9 rounded-full bg-blue-950/[0.06] text-blue-900 flex items-center justify-center shrink-0 transition-colors" aria-hidden="true">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+              </span>
+              <div class="min-w-0">
+                <span class="tile-title block text-xs sm:text-sm font-extrabold text-slate-900 leading-snug">إنجاز التكاليف</span>
+                <span class="tile-empty-sub hidden">لا بيانات بعد</span>
+              </div>
+            </div>
+            <svg class="tile-arrow w-4 h-4 text-stone-400 group-hover:text-blue-900 shrink-0 transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"/></svg>
+          </button>
+
+          <button type="button" data-tab="statistics" class="sup-analysis-tile group min-h-[68px] p-3.5 rounded-2xl border border-stone-200 bg-white hover:border-blue-900/35 shadow-2xs flex items-center justify-between gap-2 text-right transition-all cursor-pointer">
+            <div class="flex items-center gap-2.5 min-w-0">
+              <span class="tile-icon-wrap w-9 h-9 rounded-full bg-blue-950/[0.06] text-blue-900 flex items-center justify-center shrink-0 transition-colors" aria-hidden="true">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M16 8v8m-4-5v5m-4-2v2m-2 4h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
+              </span>
+              <div class="min-w-0">
+                <span class="tile-title block text-xs sm:text-sm font-extrabold text-slate-900 leading-snug">إحصائيات الحضور</span>
+                <span class="tile-empty-sub hidden">لا بيانات بعد</span>
+              </div>
+            </div>
+            <svg class="tile-arrow w-4 h-4 text-stone-400 group-hover:text-blue-900 shrink-0 transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"/></svg>
+          </button>
+        </section>
+
+        <!-- 5. Assignments Management Section (Permanent at Bottom) -->
+        <section id="sup-manage-assignments-mount">
+          <!-- Rendered dynamically by renderManageAssignments -->
+        </section>
+      </div>
+
+      <!-- Independent Bottom Sheet / Overlay for Analysis Views (Closed by default) -->
+      <div
+        id="sup-analysis-sheet-backdrop"
+        class="hidden fixed inset-0 z-[700] bg-slate-950/55 backdrop-blur-[2px] items-end sm:items-center justify-center sm:p-4"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="sup-analysis-sheet-title"
+      >
+        <div
+          id="sup-analysis-sheet"
+          class="w-full sm:max-w-5xl max-h-[92vh] sm:max-h-[88vh] bg-stone-50 rounded-t-3xl sm:rounded-2xl shadow-2xl border border-stone-200 flex flex-col overflow-hidden"
+        >
+          <div class="bg-white border-b border-stone-200 px-4 sm:px-5 pt-2.5 pb-3 sm:py-3.5 shrink-0">
+            <div class="w-10 h-1 rounded-full bg-stone-300 mx-auto mb-2.5 sm:hidden" aria-hidden="true"></div>
+            <div class="flex items-center justify-between gap-3">
+              <h3 id="sup-analysis-sheet-title" class="text-base sm:text-lg font-black text-blue-950 truncate"></h3>
+              <button
+                type="button"
+                id="sup-analysis-sheet-close"
+                class="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] rounded-xl text-xs font-extrabold text-stone-600 hover:text-slate-900 bg-stone-100 hover:bg-stone-200/80 transition-colors cursor-pointer shrink-0"
+              >
+                <span>إغلاق</span>
+                <span aria-hidden="true">✕</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="flex-1 overflow-y-auto overscroll-contain p-3.5 sm:p-5">
+            <div id="sup-content-body">
+              <!-- Active analysis section rendered dynamically inside independent sheet -->
+            </div>
+          </div>
         </div>
       </div>
     `;
 
-    // Hook tab switches with unified icon highlighting
-    const tabs = container.querySelectorAll('#sup-nav-tabs .sup-nav-tab');
-    tabs.forEach(tab => {
-      tab.addEventListener('click', () => {
-        tabs.forEach(t => {
-          t.classList.remove('active-tab', 'bg-white', 'bg-blue-900', 'text-blue-950', 'text-white', 'text-amber-950', 'shadow-2xs', 'shadow-xs');
-          if (t.dataset.tab === 'manage_assignments') {
-            t.classList.add('bg-white', 'hover:bg-blue-50', 'text-blue-950', 'border', 'border-blue-200/90', 'shadow-2xs');
-          } else {
-            t.classList.add('text-stone-600', 'hover:text-slate-900', 'hover:bg-white/60');
-          }
-          const icon = t.querySelector('.tab-icon');
-          if (icon) {
-            icon.setAttribute('class', t.dataset.tab === 'manage_assignments' ? 'tab-icon w-4 h-4 text-blue-700 group-hover:text-blue-900 transition-colors' : 'tab-icon w-4 h-4 text-stone-400 group-hover:text-stone-600 transition-colors');
-          }
-        });
-
-        if (tab.dataset.tab === 'manage_assignments') {
-          tab.classList.add('active-tab', 'bg-blue-900', 'text-white', 'shadow-xs');
-          tab.classList.remove('bg-white', 'text-blue-950');
-          const activeIcon = tab.querySelector('.tab-icon');
-          if (activeIcon) activeIcon.setAttribute('class', 'tab-icon w-4 h-4 text-amber-300 transition-colors');
-        } else {
-          tab.classList.add('active-tab', 'bg-white', tab.dataset.tab === 'follow_up' ? 'text-amber-950' : 'text-blue-950', 'shadow-2xs');
-          tab.classList.remove('text-stone-600', 'hover:bg-white/60');
-          const activeIcon = tab.querySelector('.tab-icon');
-          if (activeIcon) activeIcon.setAttribute('class', 'tab-icon w-4 h-4 text-amber-600 transition-colors');
-        }
-
-        this.activeTab = tab.dataset.tab;
-        this.renderActiveSection(true);
+    // Hook 2x2 analysis tiles to open independent bottom sheet
+    const tiles = container.querySelectorAll('#sup-analysis-tiles .sup-analysis-tile');
+    tiles.forEach(tile => {
+      tile.addEventListener('click', () => {
+        const targetTab = tile.dataset.tab;
+        if (tile.disabled || !this.cachedSectionAvailability?.[targetTab]) return;
+        this.activeTab = targetTab;
+        this.renderActiveSection(true, { sheetOnly: true });
       });
     });
 
-    // Add new assignment trigger
+    // Hook sheet close button & backdrop tap
+    const sheetBackdrop = container.querySelector('#sup-analysis-sheet-backdrop');
+    container.querySelector('#sup-analysis-sheet-close')?.addEventListener('click', () => {
+      this.closeAnalysisSheet();
+    });
+    sheetBackdrop?.addEventListener('click', (e) => {
+      if (e.target === sheetBackdrop) {
+        this.closeAnalysisSheet();
+      }
+    });
+
+    // Cleanly manage Escape key handler for independent analysis sheet
+    if (this._sheetKeyHandler) {
+      document.removeEventListener('keydown', this._sheetKeyHandler);
+    }
+    this._sheetKeyHandler = (e) => {
+      if (e.key === 'Escape' && !this.isMahadPortalMode && this.activeTab) {
+        // Don't close underlying sheet if a higher z-index modal is currently open
+        const topModal = document.querySelector('.modal-overlay:not(.hidden)');
+        if (!topModal) {
+          this.closeAnalysisSheet();
+        }
+      }
+    };
+    document.addEventListener('keydown', this._sheetKeyHandler);
+
+    // Add new assignment trigger (Hero ONLY)
     const newAsgBtn = container.querySelector('#sup-btn-new-asg');
     if (newAsgBtn) {
       newAsgBtn.addEventListener('click', () => {
@@ -285,37 +628,27 @@ export const SupervisorView = {
       });
     }
 
-    // Hook KPI Card clicks for quick navigation to Assignments In Numbers
+    // Hook Progress KPI Card click to open «إنجاز التكاليف» independent sheet when data exists
     const kpiProgress = container.querySelector('#kpi-card-progress');
     if (kpiProgress) {
-      kpiProgress.classList.add('cursor-pointer');
-      kpiProgress.setAttribute('title', 'انقر للانتقال المباشر إلى قسم التكاليف في أرقام');
       kpiProgress.addEventListener('click', () => {
+        if (!this.cachedSectionAvailability?.assignments_breakdown) return;
         this.activeTab = 'assignments_breakdown';
-        this.renderActiveSection();
+        this.renderActiveSection(true, { sheetOnly: true });
       });
     }
 
-    const kpiActiveAsg = container.querySelector('#kpi-card-active-asg');
-    if (kpiActiveAsg) {
-      kpiActiveAsg.classList.add('cursor-pointer');
-      kpiActiveAsg.setAttribute('title', 'انقر للانتقال المباشر إلى قسم التكاليف في أرقام');
-      kpiActiveAsg.addEventListener('click', () => {
-        this.activeTab = 'assignments_breakdown';
-        this.renderActiveSection();
-      });
-    }
-
-    await this.loadAll();
+    await this.loadAll({ forceRefresh });
   },
 
   /**
    * Render Separate Live Statistics Portal for Mahad Supervisors (UID: OMMQ3zkyVFMVkNxf86pdJS7SHnL2)
    * Linked directly to General Supervisor datasets and live-updated via Firestore snapshots.
    */
-  async renderMahadSupervisorsPortal(container) {
+  async renderMahadSupervisorsPortal(container, { forceRefresh = false } = {}) {
     if (!container) return;
     this.isMahadPortalMode = true;
+    document.body.style.overflow = '';
 
     const allowedTabs = ['leaderboard', 'assignments_breakdown', 'mahaden_comparison', 'statistics'];
     if (!allowedTabs.includes(this.activeTab)) {
@@ -349,76 +682,7 @@ export const SupervisorView = {
           </div>
         </section>
 
-        <!-- Top Operational KPI Statistics Grid (Live-synced with General Supervisor) -->
-        <section class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4" id="sup-kpi-grid">
-          <div class="card p-4 sm:p-5 rounded-2xl border border-stone-200 bg-white flex flex-col justify-between shadow-2xs hover:shadow-xs transition-shadow" id="kpi-card-attendance">
-            <div>
-              <div class="flex items-center justify-between gap-1 mb-1.5">
-                <span class="text-xs font-bold text-stone-600 flex items-center gap-1.5">
-                  <span class="w-2 h-2 rounded-full bg-emerald-500"></span>
-                  <span>نسبة الحضور والالتزام</span>
-                </span>
-                <span class="text-[10px] text-stone-400 font-medium">جلسات الأحد والثلاثاء والخميسية</span>
-              </div>
-              <div class="flex items-baseline gap-2 mt-1">
-                <div class="text-2xl sm:text-3xl font-black tabular-nums text-slate-900 font-mono tracking-tight" id="kpi-attendance">—%</div>
-                <div class="text-xs font-semibold" id="kpi-attendance-sub"><span class="text-stone-400">بانتظار الرصد</span></div>
-              </div>
-            </div>
-            <div class="mt-3.5 pt-2.5 border-t border-stone-100">
-              <div class="w-full bg-stone-100 rounded-full h-2.5 overflow-hidden p-0.5 border border-stone-200/70">
-                <div id="kpi-attendance-bar" class="h-full rounded-full transition-all duration-700 bg-stone-300" style="width: 0%"></div>
-              </div>
-              <div class="flex items-center justify-between text-[10px] text-stone-500 mt-1 font-mono">
-                <span>0%</span>
-                <span id="kpi-attendance-label" class="font-bold text-stone-700">معدل الحضور العام</span>
-                <span>100%</span>
-              </div>
-            </div>
-          </div>
-
-          <div class="card p-4 sm:p-5 rounded-2xl border border-stone-200 bg-white flex flex-col justify-between shadow-2xs hover:shadow-xs transition-shadow" id="kpi-card-progress">
-            <div>
-              <div class="flex items-center justify-between gap-1 mb-1.5">
-                <span class="text-xs font-bold text-stone-600 flex items-center gap-1.5">
-                  <span class="w-2 h-2 rounded-full bg-blue-600"></span>
-                  <span>متوسط إنجاز التكاليف</span>
-                </span>
-                <span class="text-[10px] text-stone-400 font-medium">معدل الدفعة ككل</span>
-              </div>
-              <div class="flex items-baseline gap-2 mt-1">
-                <div class="text-2xl sm:text-3xl font-black tabular-nums text-slate-900 font-mono tracking-tight" id="kpi-avg-progress">—%</div>
-                <div class="text-xs font-semibold" id="kpi-avg-progress-sub"><span class="text-stone-400">بانتظار بدء الرصد</span></div>
-              </div>
-            </div>
-            <div class="mt-3.5 pt-2.5 border-t border-stone-100">
-              <div class="w-full bg-stone-100 rounded-full h-2.5 overflow-hidden p-0.5 border border-stone-200/70">
-                <div id="kpi-avg-progress-bar" class="h-full rounded-full transition-all duration-700 bg-stone-300" style="width: 0%"></div>
-              </div>
-              <div class="flex items-center justify-between text-[10px] text-stone-500 mt-1 font-mono">
-                <span>0%</span>
-                <span id="kpi-avg-progress-label" class="font-bold text-stone-700">معدل إنجاز المهام</span>
-                <span>100%</span>
-              </div>
-            </div>
-          </div>
-
-          <div class="card p-4 sm:p-5 rounded-2xl border border-stone-200 bg-white flex flex-col justify-between shadow-2xs hover:shadow-xs transition-shadow" id="kpi-card-active-asg">
-            <div>
-              <div class="flex items-center justify-between gap-1 mb-1.5">
-                <span class="text-xs font-bold text-stone-600 flex items-center gap-1.5">
-                  <span class="w-2 h-2 rounded-full bg-amber-500"></span>
-                  <span>التكاليف المقررة</span>
-                </span>
-                <span class="text-[10px] text-stone-400 font-medium">الدفعة 48</span>
-              </div>
-              <div class="flex items-baseline gap-1.5 mt-2">
-                <div class="text-2xl sm:text-3xl font-black tabular-nums text-slate-900 font-mono tracking-tight" id="kpi-active-asg">—</div>
-                <span class="text-xs font-bold text-stone-500">مقررات نشطة</span>
-              </div>
-            </div>
-          </div>
-        </section>
+        ${this._renderKpiGridHtml()}
 
         <!-- Linked 4-Tab Navigation Bar -->
         <div class="flex items-center gap-1.5 p-2 bg-stone-100/90 rounded-2xl border border-stone-200/80 overflow-x-auto shadow-2xs flex-wrap" id="sup-nav-tabs">
@@ -428,8 +692,8 @@ export const SupervisorView = {
           </button>
 
           <button data-tab="assignments_breakdown" class="sup-nav-tab group px-3.5 py-2 text-xs sm:text-sm font-bold rounded-xl transition-all ${this.activeTab === 'assignments_breakdown' ? 'active-tab bg-white text-blue-950 shadow-2xs' : 'text-stone-600 hover:text-slate-900 hover:bg-white/60'} whitespace-nowrap flex items-center gap-1.5 cursor-pointer">
-            <svg class="tab-icon w-4 h-4 ${this.activeTab === 'assignments_breakdown' ? 'text-amber-600' : 'text-stone-400 group-hover:text-stone-600'} transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"/></svg>
-            <span>التكاليف في أرقام</span>
+            <svg class="tab-icon w-4 h-4 ${this.activeTab === 'assignments_breakdown' ? 'text-amber-600' : 'text-stone-400 group-hover:text-stone-600'} transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+            <span>إنجاز التكاليف</span>
           </button>
 
           <button data-tab="mahaden_comparison" class="sup-nav-tab group px-3.5 py-2 text-xs sm:text-sm font-bold rounded-xl transition-all ${this.activeTab === 'mahaden_comparison' ? 'active-tab bg-white text-blue-950 shadow-2xs' : 'text-stone-600 hover:text-slate-900 hover:bg-white/60'} whitespace-nowrap flex items-center gap-1.5 cursor-pointer">
@@ -439,7 +703,7 @@ export const SupervisorView = {
 
           <button data-tab="statistics" class="sup-nav-tab group px-3.5 py-2 text-xs sm:text-sm font-bold rounded-xl transition-all ${this.activeTab === 'statistics' ? 'active-tab bg-white text-blue-950 shadow-2xs' : 'text-stone-600 hover:text-slate-900 hover:bg-white/60'} whitespace-nowrap flex items-center gap-1.5 cursor-pointer">
             <svg class="tab-icon w-4 h-4 ${this.activeTab === 'statistics' ? 'text-amber-600' : 'text-stone-400 group-hover:text-stone-600'} transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M16 8v8m-4-5v5m-4-2v2m-2 4h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
-            <span>الإحصائيات</span>
+            <span>إحصائيات الحضور</span>
           </button>
         </div>
 
@@ -459,11 +723,11 @@ export const SupervisorView = {
       });
     });
 
-    // Hook KPI card navigation to Assignments In Numbers
+    // Hook KPI card navigation to Assignments Performance
     const kpiProgress = container.querySelector('#kpi-card-progress');
     if (kpiProgress) {
       kpiProgress.classList.add('cursor-pointer');
-      kpiProgress.setAttribute('title', 'انقر للانتقال المباشر إلى قسم التكاليف في أرقام');
+      kpiProgress.setAttribute('title', 'انقر لعرض أداء التكاليف');
       kpiProgress.addEventListener('click', () => {
         this.activeTab = 'assignments_breakdown';
         this.renderActiveSection();
@@ -473,14 +737,14 @@ export const SupervisorView = {
     const kpiActiveAsg = container.querySelector('#kpi-card-active-asg');
     if (kpiActiveAsg) {
       kpiActiveAsg.classList.add('cursor-pointer');
-      kpiActiveAsg.setAttribute('title', 'انقر للانتقال المباشر إلى قسم التكاليف في أرقام');
+      kpiActiveAsg.setAttribute('title', 'انقر لعرض أداء التكاليف');
       kpiActiveAsg.addEventListener('click', () => {
         this.activeTab = 'assignments_breakdown';
         this.renderActiveSection();
       });
     }
 
-    await this.loadAll();
+    await this.loadAll({ forceRefresh });
   },
 
   /**
@@ -493,20 +757,22 @@ export const SupervisorView = {
     }
     this._isRefreshingLive = true;
     try {
-      await this.loadAll();
+      await this.loadAll({ forceRefresh: false });
     } finally {
       this._isRefreshingLive = false;
       if (this._pendingLiveRefresh) {
         this._pendingLiveRefresh = false;
-        setTimeout(() => this.refreshLiveDataSilently(), 150);
+        setTimeout(() => this.refreshLiveDataSilently(), 250);
       }
     }
   },
 
   /**
-   * Load summary stats and render current active section (High performance SWR parallel pipeline)
+   * Load summary stats and render current active section (Read-economy SWR pipeline)
+   * When live onSnapshot listeners or fresh TTL caches are active and forceRefresh is false,
+   * all service calls resolve instantaneously from cache with 0 extra Firestore reads.
    */
-  async loadAll() {
+  async loadAll({ forceRefresh = false } = {}) {
     // Phase 1: Fast Cache First (0ms instant render for command room)
     const localUsers = Storage.getUsers() || [];
     const cachedStudents = localUsers.filter(u => u && u.role === 'student' && !UserService.isDeletedStudent?.(u));
@@ -514,20 +780,34 @@ export const SupervisorView = {
     const cachedAttendance = Storage.getAttendance() || [];
     const cachedProgress = Storage.getProgress() || {};
     const cachedMahaden = Storage.getMahaden() || INITIAL_DATA.mahaden || [];
+    this.cachedAssignmentsConfig = AssignmentRegistrationService.getCachedConfig();
+    this.cachedRegistrationsMap = AssignmentRegistrationService.getCachedAllRegistrations();
 
     if (cachedStudents.length > 0) {
       await this.processDatasets(cachedStudents, cachedAssignments, cachedAttendance, cachedProgress, cachedMahaden);
     }
 
-    // Phase 2: Concurrent background fetch & seamless revalidation
+    // Phase 2: Concurrent revalidation (0 reads if live-synced/fresh; full refresh if forceRefresh: true)
     try {
-      const [freshStudents, freshAssignments, freshAttendance, freshProgress, freshMahaden] = await Promise.all([
-        UserService.getStudents(),
-        AssignmentService.getAllAssignments(),
-        AttendanceService.getAllAttendance(),
-        ProgressService.getAllProgress(),
-        UserService.getMahaden()
+      const [
+        freshStudents,
+        freshAssignments,
+        freshAttendance,
+        freshProgress,
+        freshMahaden,
+        freshConfig,
+        freshRegistrations
+      ] = await Promise.all([
+        UserService.getStudents(null, { forceRefresh }),
+        AssignmentService.getAllAssignments({ forceRefresh }),
+        AttendanceService.getAllAttendance({ forceRefresh }),
+        ProgressService.getAllProgress({ forceRefresh }),
+        UserService.getMahaden(),
+        AssignmentRegistrationService.getConfig({ forceRefresh }).catch(() => this.cachedAssignmentsConfig),
+        AssignmentRegistrationService.getAllRegistrations({ forceRefresh }).catch(() => this.cachedRegistrationsMap)
       ]);
+      this.cachedAssignmentsConfig = freshConfig || this.cachedAssignmentsConfig;
+      this.cachedRegistrationsMap = freshRegistrations || {};
       await this.processDatasets(freshStudents, freshAssignments, freshAttendance, freshProgress, freshMahaden);
     } catch (err) {
       console.warn('Supervisor background sync notice:', err);
@@ -552,6 +832,9 @@ export const SupervisorView = {
 
     // 3. Compute overall stats for all students synchronously in-memory
     let totalProgressSum = 0;
+    let totalCompletedSubtasksCohort = 0;
+    let registeredStudentsCount = 0;
+    const config = this.cachedAssignmentsConfig || AssignmentRegistrationService.getCachedConfig();
     const studentAggregates = [];
     const mahadenMap = new Map(mahaden.map(m => [m.id, m.name]));
 
@@ -576,7 +859,12 @@ export const SupervisorView = {
       let expiredCount = 0;
       const assignmentDetails = [];
 
-      const studentAssignments = AssignmentService.getStudentEffectiveAssignments(assignments, student);
+      const studentRegDoc = (this.cachedRegistrationsMap && this.cachedRegistrationsMap[student.id]) || null;
+      const regEval = AssignmentRegistrationService.evaluateStudentState(assignments, config, studentRegDoc);
+      if (regEval && regEval.status !== 'not_registered') {
+        registeredStudentsCount++;
+      }
+      const studentAssignments = AssignmentService.getStudentEffectiveAssignments(assignments, student, studentRegDoc);
 
       for (const asg of studentAssignments) {
         if (!asg) continue;
@@ -607,6 +895,8 @@ export const SupervisorView = {
           completedSubtaskIds
         });
       }
+
+      totalCompletedSubtasksCohort += totalCompletedSubtasksAcrossAll;
 
       const overallPercentage = totalMaxPoints > 0
         ? Math.round((totalEarnedPoints / totalMaxPoints) * 100)
@@ -664,9 +954,11 @@ export const SupervisorView = {
     }
 
     const avgProgress = students.length > 0 ? Math.round(totalProgressSum / students.length) : 0;
+    const hasProgressData = totalCompletedSubtasksCohort > 0 || avgProgress > 0;
     const totalPresent = attendanceRecords.filter(r => r.status === 'present').length;
     const totalAbsent = attendanceRecords.filter(r => r.status === 'absent').length;
-    const activeAsgCount = assignments.filter(a => AssignmentService.isPublished(a) && !AssignmentService.isExpired(a)).length;
+    const enabledAsgCount = assignments.filter(a => AssignmentService.isPublished(a)).length;
+    const weeklyAttendanceDelta = this._computeWeeklyAttendanceDelta(attendanceRecords);
 
     // Attendance rate (Calculated only on recorded sessions)
     const totalSessions = totalPresent + totalAbsent;
@@ -726,57 +1018,80 @@ export const SupervisorView = {
       };
     });
 
-    // Fill KPI DOM with semantic severity coloring
+    // Fill Hero & KPI DOM with semantic severity coloring
+    const heroStudentCountEl = document.getElementById('sup-hero-student-count');
+    if (heroStudentCountEl) heroStudentCountEl.textContent = students.length;
+
     const kpiMahaden = document.getElementById('kpi-mahaden');
     if (kpiMahaden) kpiMahaden.textContent = mahaden.length;
     
     const kpiStudents = document.getElementById('kpi-students');
     if (kpiStudents) kpiStudents.textContent = students.length;
 
-    // 1. Attendance rate with visual progress bar and severity rules (Operational Metric #1)
+    // 1. Attendance rate with clean 8px progress bar, semantic status badge only, and optional weekly delta
     const attEl = document.getElementById('kpi-attendance');
     const attSub = document.getElementById('kpi-attendance-sub');
+    const attDelta = document.getElementById('kpi-attendance-delta');
+    const attBarWrap = document.getElementById('kpi-attendance-bar-wrap');
     const attBar = document.getElementById('kpi-attendance-bar');
-    const attLabel = document.getElementById('kpi-attendance-label');
+    const attEmpty = document.getElementById('kpi-attendance-empty');
     if (attEl) {
       if (totalSessions === 0) {
         attEl.textContent = '—';
-        attEl.className = 'text-2xl sm:text-3xl font-black tabular-nums text-stone-400 font-mono tracking-tight';
-        if (attSub) attSub.innerHTML = '<span class="text-stone-400">بانتظار رصد الجلسات</span>';
-        if (attBar) {
-          attBar.style.width = '0%';
-          attBar.className = 'h-full rounded-full transition-all duration-700 bg-stone-300';
+        attEl.className = 'text-2xl sm:text-3xl font-black tabular-nums text-stone-400 font-mono tracking-tight leading-none';
+        if (attSub) {
+          attSub.textContent = '';
+          attSub.className = 'hidden';
         }
-        if (attLabel) attLabel.textContent = 'لا توجد جلسات مسجلة بعد';
+        if (attDelta) {
+          attDelta.textContent = '';
+          attDelta.className = 'hidden';
+        }
+        if (attBarWrap) attBarWrap.classList.add('hidden');
+        if (attEmpty) attEmpty.classList.remove('hidden');
       } else {
         attEl.textContent = `${attendanceRate}%`;
+        attEl.className = 'text-2xl sm:text-3xl font-black tabular-nums text-slate-900 font-mono tracking-tight leading-none';
+
+        if (attBarWrap) attBarWrap.classList.remove('hidden');
+        if (attEmpty) attEmpty.classList.add('hidden');
         if (attBar) {
           attBar.style.width = `${attendanceRate}%`;
-          if (attendanceRate >= 70) {
-            attBar.className = 'h-full rounded-full transition-all duration-700 bg-emerald-600';
-          } else if (attendanceRate >= 50) {
-            attBar.className = 'h-full rounded-full transition-all duration-700 bg-amber-500';
+          attBar.className = 'h-full rounded-full transition-all duration-700 bg-blue-900';
+        }
+
+        if (attSub) {
+          if (attendanceRate >= this.ATTENDANCE_THRESHOLDS.stable) {
+            attSub.textContent = 'حضور مستقر';
+            attSub.className = 'inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold border bg-emerald-50 text-emerald-700 border-emerald-200/80';
+          } else if (attendanceRate >= this.ATTENDANCE_THRESHOLDS.warning) {
+            attSub.textContent = 'تراجع ملحوظ';
+            attSub.className = 'inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold border bg-amber-50 text-amber-700 border-amber-200/80';
           } else {
-            attBar.className = 'h-full rounded-full transition-all duration-700 bg-rose-600';
+            attSub.textContent = 'متدهور';
+            attSub.className = 'inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold border bg-rose-50 text-rose-700 border-rose-200/80';
           }
         }
-        if (attendanceRate >= 70) {
-          attEl.className = 'text-2xl sm:text-3xl font-black tabular-nums text-emerald-700 font-mono tracking-tight';
-          if (attSub) attSub.innerHTML = '<span class="text-emerald-700 font-bold">حضور مستقر</span>';
-          if (attLabel) attLabel.innerHTML = `<span class="text-emerald-800 font-bold">${attendanceRate}% محقق (حضور مستقر)</span>`;
-        } else if (attendanceRate >= 50) {
-          attEl.className = 'text-2xl sm:text-3xl font-black tabular-nums text-amber-700 font-mono tracking-tight';
-          if (attSub) attSub.innerHTML = '<span class="text-amber-700 font-bold">تراجع ملحوظ</span>';
-          if (attLabel) attLabel.innerHTML = `<span class="text-amber-800 font-bold">${attendanceRate}% محقق (تراجع ملحوظ)</span>`;
-        } else {
-          attEl.className = 'text-2xl sm:text-3xl font-black tabular-nums text-rose-600 font-mono tracking-tight';
-          if (attSub) attSub.innerHTML = '<span class="text-rose-700 font-bold">متدهور</span>';
-          if (attLabel) attLabel.innerHTML = `<span class="text-rose-700 font-bold">${attendanceRate}% محقق (متدهور)</span>`;
+
+        if (attDelta) {
+          if (weeklyAttendanceDelta === null) {
+            attDelta.textContent = '';
+            attDelta.className = 'hidden';
+          } else if (weeklyAttendanceDelta > 0) {
+            attDelta.innerHTML = `<bdi dir="ltr" class="font-mono">+${weeklyAttendanceDelta}%</bdi> عن الأسبوع الماضي`;
+            attDelta.className = 'text-[11px] font-semibold tabular-nums leading-tight text-emerald-700';
+          } else if (weeklyAttendanceDelta < 0) {
+            attDelta.innerHTML = `<bdi dir="ltr" class="font-mono">${weeklyAttendanceDelta}%</bdi> عن الأسبوع الماضي`;
+            attDelta.className = 'text-[11px] font-semibold tabular-nums leading-tight text-rose-600';
+          } else {
+            attDelta.textContent = 'ثابت عن الأسبوع الماضي';
+            attDelta.className = 'text-[11px] font-medium tabular-nums leading-tight text-stone-500';
+          }
         }
       }
     }
 
-    // 2. Absences with full contextual comparison (Operational Metric #2)
+    // 2. Absences with full contextual comparison (if present in secondary views)
     const absEl = document.getElementById('kpi-absences');
     const absSub = document.getElementById('kpi-absences-sub');
     const absBarPres = document.getElementById('kpi-absences-bar-pres');
@@ -808,58 +1123,65 @@ export const SupervisorView = {
       }
     }
 
-    // 3. Average progress with visual progress bar (Operational Metric #3)
+    // 3. Average progress with clean 8px bar and calm empty state when tracking hasn't started
     const avgProgEl = document.getElementById('kpi-avg-progress');
     const avgProgSub = document.getElementById('kpi-avg-progress-sub');
+    const avgProgBarWrap = document.getElementById('kpi-avg-progress-bar-wrap');
     const avgProgBar = document.getElementById('kpi-avg-progress-bar');
-    const avgProgLabel = document.getElementById('kpi-avg-progress-label');
+    const avgProgEmpty = document.getElementById('kpi-avg-progress-empty');
     if (avgProgEl) {
-      if (avgProgress === 0) {
+      if (!hasProgressData) {
         avgProgEl.textContent = '—';
-        avgProgEl.className = 'text-2xl sm:text-3xl font-black text-stone-400 font-mono tabular-nums tracking-tight';
-        if (avgProgSub) avgProgSub.innerHTML = '<span class="text-stone-400">بانتظار بدء الرصد</span>';
-        if (avgProgBar) {
-          avgProgBar.style.width = '0%';
-          avgProgBar.className = 'h-full rounded-full transition-all duration-700 bg-stone-300';
+        avgProgEl.className = 'text-2xl sm:text-3xl font-black text-stone-400 font-mono tabular-nums tracking-tight leading-none';
+        if (avgProgSub) {
+          avgProgSub.textContent = '';
+          avgProgSub.className = 'hidden';
         }
-        if (avgProgLabel) avgProgLabel.textContent = 'لم تبدأ الدفعة بعد';
+        if (avgProgBarWrap) avgProgBarWrap.classList.add('hidden');
+        if (avgProgEmpty) avgProgEmpty.classList.remove('hidden');
       } else {
         avgProgEl.textContent = `${avgProgress}%`;
+        avgProgEl.className = 'text-2xl sm:text-3xl font-black text-slate-900 font-mono tabular-nums tracking-tight leading-none';
+
+        if (avgProgBarWrap) avgProgBarWrap.classList.remove('hidden');
+        if (avgProgEmpty) avgProgEmpty.classList.add('hidden');
         if (avgProgBar) {
           avgProgBar.style.width = `${avgProgress}%`;
-          if (avgProgress >= 75) {
-            avgProgBar.className = 'h-full rounded-full transition-all duration-700 bg-emerald-600';
-          } else if (avgProgress >= 50) {
-            avgProgBar.className = 'h-full rounded-full transition-all duration-700 bg-blue-600';
-          } else {
-            avgProgBar.className = 'h-full rounded-full transition-all duration-700 bg-amber-500';
-          }
+          avgProgBar.className = 'h-full rounded-full transition-all duration-700 bg-blue-900';
         }
-        if (avgProgress >= 75) {
-          avgProgEl.className = 'text-2xl sm:text-3xl font-black text-emerald-700 font-mono tabular-nums tracking-tight';
-          if (avgProgSub) avgProgSub.innerHTML = '<span class="text-emerald-700 font-bold">معدل متميز ومتقدم</span>';
-          if (avgProgLabel) avgProgLabel.innerHTML = `<span class="text-emerald-800 font-bold">${avgProgress}% منجز للدفعة</span>`;
-        } else if (avgProgress >= 50) {
-          avgProgEl.className = 'text-2xl sm:text-3xl font-black text-blue-900 font-mono tabular-nums tracking-tight';
-          if (avgProgSub) avgProgSub.innerHTML = '<span class="text-blue-900 font-bold">متوسط الإنجاز العام</span>';
-          if (avgProgLabel) avgProgLabel.innerHTML = `<span class="text-blue-900 font-bold">${avgProgress}% منجز للدفعة</span>`;
-        } else {
-          avgProgEl.className = 'text-2xl sm:text-3xl font-black text-amber-700 font-mono tabular-nums tracking-tight';
-          if (avgProgSub) avgProgSub.innerHTML = '<span class="text-amber-700 font-bold">بحاجة لمتابعة واستكمال</span>';
-          if (avgProgLabel) avgProgLabel.innerHTML = `<span class="text-amber-800 font-bold">${avgProgress}% منجز للدفعة</span>`;
+
+        if (avgProgSub) {
+          if (avgProgress >= 75) {
+            avgProgSub.textContent = 'معدل متقدم';
+            avgProgSub.className = 'inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold border bg-emerald-50 text-emerald-700 border-emerald-200/80';
+          } else if (avgProgress >= 50) {
+            avgProgSub.textContent = 'قيد التقدم';
+            avgProgSub.className = 'inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold border bg-amber-50 text-amber-700 border-amber-200/80';
+          } else {
+            avgProgSub.textContent = 'بحاجة لمتابعة';
+            avgProgSub.className = 'inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold border bg-rose-50 text-rose-700 border-rose-200/80';
+          }
         }
       }
     }
 
-    // 3. Active assignments count (Operational Metric #3)
+    // 4. Enabled cohort assignments count + registered students secondary line
     const asgEl = document.getElementById('kpi-active-asg');
+    const asgUnitEl = document.getElementById('kpi-active-asg-unit');
+    const regSummaryEl = document.getElementById('kpi-registered-summary');
     if (asgEl) {
-      asgEl.textContent = activeAsgCount;
-      if (activeAsgCount === 0) {
-        asgEl.className = 'text-2xl sm:text-3xl font-black text-amber-600 font-mono tabular-nums tracking-tight';
+      asgEl.textContent = enabledAsgCount;
+      if (enabledAsgCount === 0) {
+        asgEl.className = 'text-2xl sm:text-3xl font-black text-stone-400 font-mono tabular-nums tracking-tight leading-none';
       } else {
-        asgEl.className = 'text-2xl sm:text-3xl font-black text-blue-950 font-mono tabular-nums tracking-tight';
+        asgEl.className = 'text-2xl sm:text-3xl font-black text-slate-900 font-mono tabular-nums tracking-tight leading-none';
       }
+    }
+    if (asgUnitEl) {
+      asgUnitEl.innerHTML = this._formatEnabledCoursesUnit(enabledAsgCount, assignments.length);
+    }
+    if (regSummaryEl) {
+      regSummaryEl.innerHTML = `المسجّلون: <strong class="font-mono font-bold text-slate-700 tabular-nums"><bdi dir="ltr">${registeredStudentsCount}</bdi> من <bdi dir="ltr">${students.length}</bdi></strong>`;
     }
 
     this.cachedAggregates = studentAggregates;
@@ -867,6 +1189,12 @@ export const SupervisorView = {
     this.cachedMahadenStats = mahadenStats;
     this.cachedMahaden = mahaden;
     this.cachedAttendanceRecords = attendanceRecords;
+    this.cachedSectionAvailability = {
+      leaderboard: students.length > 0,
+      mahaden_comparison: mahadenStats.length > 0 && students.length > 0,
+      assignments_breakdown: hasProgressData,
+      statistics: totalSessions > 0
+    };
 
     this.updateFollowUpBadge();
     if (!skipActiveRender) {
@@ -875,55 +1203,116 @@ export const SupervisorView = {
   },
 
   /**
-   * Render the view based on current active tab
+   * Render the view based on current active tab (Mahad Portal tabs OR General Supervisor independent bottom sheet + bottom manage assignments)
    */
-  async renderActiveSection(forceReinit = false) {
+  async renderActiveSection(forceReinit = false, { sheetOnly = false } = {}) {
     const content = document.getElementById('sup-content-body');
     if (!content) return;
 
-    // Synchronize tab buttons active styles
-    const tabs = document.querySelectorAll('#sup-nav-tabs .sup-nav-tab');
-    tabs.forEach(t => {
-      const isCurrent = t.dataset.tab === this.activeTab;
-      t.classList.remove('active-tab', 'bg-white', 'bg-blue-900', 'text-blue-950', 'text-white', 'text-amber-950', 'shadow-2xs', 'shadow-xs');
-      if (t.dataset.tab === 'manage_assignments') {
-        if (isCurrent) {
-          t.classList.add('active-tab', 'bg-blue-900', 'text-white', 'shadow-xs');
-        } else {
-          t.classList.add('bg-white', 'hover:bg-blue-50', 'text-blue-950', 'border', 'border-blue-200/90', 'shadow-2xs');
-        }
-      } else {
-        if (isCurrent) {
-          t.classList.add('active-tab', 'bg-white', t.dataset.tab === 'follow_up' ? 'text-amber-950' : 'text-blue-950', 'shadow-2xs');
-        } else {
-          t.classList.add('text-stone-600', 'hover:text-slate-900', 'hover:bg-white/60');
-        }
-      }
-    });
-
     if (this.isMahadPortalMode) {
+      // Mahad Supervisors Portal: 4-tab bar layout
       const allowedTabs = ['leaderboard', 'assignments_breakdown', 'mahaden_comparison', 'statistics'];
       if (!allowedTabs.includes(this.activeTab)) {
         this.activeTab = 'leaderboard';
       }
+
+      const tabs = document.querySelectorAll('#sup-nav-tabs .sup-nav-tab');
+      tabs.forEach(t => {
+        const isCurrent = t.dataset.tab === this.activeTab;
+        t.classList.remove('active-tab', 'bg-white', 'bg-blue-900', 'text-blue-950', 'text-white', 'text-amber-950', 'shadow-2xs', 'shadow-xs');
+        if (isCurrent) {
+          t.classList.add('active-tab', 'bg-white', 'text-blue-950', 'shadow-2xs');
+        } else {
+          t.classList.add('text-stone-600', 'hover:text-slate-900', 'hover:bg-white/60');
+        }
+        const icon = t.querySelector('.tab-icon');
+        if (icon) {
+          icon.setAttribute('class', isCurrent ? 'tab-icon w-4 h-4 text-amber-600 transition-colors' : 'tab-icon w-4 h-4 text-stone-400 group-hover:text-stone-600 transition-colors');
+        }
+      });
+
+      if (this.activeTab === 'leaderboard' || this.activeTab === 'students') {
+        this.renderLeaderboard(content);
+      } else if (this.activeTab === 'assignments_breakdown' || this.activeTab === 'assignments_stats') {
+        this.renderAssignmentsBreakdown(content);
+      } else if (this.activeTab === 'mahaden_comparison') {
+        this.renderMahadenComparison(content);
+      } else if (this.activeTab === 'statistics') {
+        this.renderStatistics(content);
+      }
+      return;
     }
 
-    if (this.activeTab === 'notifications') {
-      this.activeTab = 'leaderboard';
+    // General Supervisor Dashboard: independent bottom sheet for analysis + folded Follow-up drawer + permanent Manage Assignments at bottom
+    if (this.activeTab === 'notifications' || this.activeTab === 'manage_assignments' || this.activeTab === 'follow_up' || this.activeTab === 'absentees' || this.activeTab === 'low_progress') {
+      this.activeTab = null;
     }
 
-    if (this.activeTab === 'leaderboard' || this.activeTab === 'students') {
-      this.renderLeaderboard(content);
-    } else if (this.activeTab === 'assignments_breakdown' || this.activeTab === 'assignments_stats') {
-      this.renderAssignmentsBreakdown(content);
-    } else if (this.activeTab === 'mahaden_comparison') {
-      this.renderMahadenComparison(content);
-    } else if (this.activeTab === 'statistics') {
-      this.renderStatistics(content);
-    } else if (this.activeTab === 'follow_up' || this.activeTab === 'absentees' || this.activeTab === 'low_progress') {
-      this.renderFollowUp(content);
-    } else if (this.activeTab === 'manage_assignments') {
-      this.renderManageAssignments(content);
+    // Normalize legacy aliases
+    if (this.activeTab === 'students') this.activeTab = 'leaderboard';
+    if (this.activeTab === 'assignments_stats') this.activeTab = 'assignments_breakdown';
+
+    // Never open a sheet for a section with no data yet
+    const avail = this.cachedSectionAvailability || {};
+    if (this.activeTab && !avail[this.activeTab]) {
+      this.activeTab = null;
+    }
+
+    const mahadenCount = (this.cachedMahaden && this.cachedMahaden.length) ? this.cachedMahaden.length : 7;
+    const sheetTitles = {
+      leaderboard: 'الترتيب العام',
+      mahaden_comparison: `مقارنة المحاضن (${mahadenCount})`,
+      assignments_breakdown: 'إنجاز التكاليف',
+      statistics: 'إحصائيات الحضور'
+    };
+
+    // Sync disabled/enabled & active states of the 2x2 analysis tiles & Progress KPI card
+    this._syncAnalysisTilesState();
+
+    // Open or close independent bottom sheet
+    const backdrop = document.getElementById('sup-analysis-sheet-backdrop');
+    const sheetTitle = document.getElementById('sup-analysis-sheet-title');
+    if (backdrop) {
+      if (this.activeTab && sheetTitles[this.activeTab]) {
+        backdrop.classList.remove('hidden');
+        backdrop.classList.add('flex');
+        document.body.style.overflow = 'hidden';
+        if (sheetTitle) sheetTitle.textContent = sheetTitles[this.activeTab];
+
+        if (this.activeTab === 'leaderboard') {
+          this.renderLeaderboard(content);
+        } else if (this.activeTab === 'assignments_breakdown') {
+          this.renderAssignmentsBreakdown(content);
+        } else if (this.activeTab === 'mahaden_comparison') {
+          this.renderMahadenComparison(content);
+        } else if (this.activeTab === 'statistics') {
+          this.renderStatistics(content);
+        }
+      } else {
+        backdrop.classList.add('hidden');
+        backdrop.classList.remove('flex');
+        document.body.style.overflow = '';
+        content.innerHTML = '';
+      }
+    }
+
+    // Render Follow-up drawer ONLY when expanded
+    const followUpDrawer = document.getElementById('sup-followup-drawer');
+    if (followUpDrawer) {
+      if (this.followUpExpanded) {
+        followUpDrawer.classList.remove('hidden');
+        this.renderFollowUp(followUpDrawer);
+      } else {
+        followUpDrawer.classList.add('hidden');
+        followUpDrawer.innerHTML = '';
+      }
+    }
+
+    // Render permanent Assignments Management section at bottom (skip redundant teardown when only toggling sheet)
+    const manageMount = document.getElementById('sup-manage-assignments-mount');
+    if (manageMount && (!sheetOnly || !manageMount.dataset.initialized)) {
+      manageMount.dataset.initialized = '1';
+      this.renderManageAssignments(manageMount);
     }
   },
 
@@ -1070,23 +1459,12 @@ export const SupervisorView = {
       </div>
     `;
 
-    // Quick filter button to switch to leaderboard tab with that mahad selected
+    // Quick filter button to switch to leaderboard view with that mahad selected
     content.querySelectorAll('.filter-mahad-students-btn').forEach(btn => {
       btn.addEventListener('click', () => {
         this.selectedMahadFilter = btn.dataset.mahadId;
-        // Switch tab to leaderboard
-        const tabs = document.querySelectorAll('#sup-nav-tabs .sup-nav-tab');
-        tabs.forEach(t => {
-          if (t.dataset.tab === 'leaderboard') {
-            t.classList.add('active-tab', 'bg-white', 'text-blue-950', 'shadow-2xs');
-            t.classList.remove('text-stone-600');
-          } else {
-            t.classList.remove('active-tab', 'bg-white', 'text-blue-950', 'shadow-2xs');
-            t.classList.add('text-stone-600');
-          }
-        });
         this.activeTab = 'leaderboard';
-        this.renderActiveSection();
+        this.renderActiveSection(true);
       });
     });
   },
@@ -2669,7 +3047,7 @@ export const SupervisorView = {
             <div style="font-size: 11px; font-weight: 600; color: #475569; margin-top: 4px; display: flex; align-items: center; justify-content: center; gap: 12px; flex-wrap: wrap;">
               <span>دفعة التأهيل 48</span>
               <span>•</span>
-              <span>جلسات الأحد والثلاثاء والخميسية</span>
+              <span>لقاءات الأحد والثلاثاء والخميس</span>
               <span>•</span>
               <span>تاريخ التقرير: ${dateFormatted}</span>
               <span>•</span>
@@ -3283,7 +3661,7 @@ export const SupervisorView = {
               <div class="w-8 h-8 rounded-xl bg-blue-100 text-blue-900 flex items-center justify-center font-bold text-sm shadow-2xs shrink-0">
                 <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"/></svg>
               </div>
-              <h3 class="text-base sm:text-lg font-black text-slate-900 tracking-tight">التكاليف في أرقام</h3>
+              <h3 class="text-base sm:text-lg font-black text-slate-900 tracking-tight">إنجاز التكاليف</h3>
               <span class="text-xs font-semibold text-stone-500 tabular-nums">
                 (${assignments.length} تكليفات)
               </span>
@@ -3508,11 +3886,9 @@ export const SupervisorView = {
   },
 
   /**
-   * Update Follow-up counter badge on tab
+   * Update Follow-up prominent banner card (General Supervisor) and optional tab badge
    */
   updateFollowUpBadge() {
-    const badgeEl = document.getElementById('sup-follow-up-badge');
-    if (!badgeEl) return;
     const allAggregates = this.cachedAggregates || [];
     const threshold = this.lowProgressThreshold || 20;
     const mode = this.absenceAlertMode || '20';
@@ -3525,11 +3901,75 @@ export const SupervisorView = {
       if (evalRes.isAlert || isLowProg) count++;
     });
 
+    const badgeEl = document.getElementById('sup-follow-up-badge');
+    if (badgeEl) {
+      if (count > 0) {
+        badgeEl.textContent = `${count}`;
+        badgeEl.style.display = 'inline-block';
+      } else {
+        badgeEl.style.display = 'none';
+      }
+    }
+
+    const cardEl = document.getElementById('sup-followup-card');
+    if (!cardEl) return;
+
     if (count > 0) {
-      badgeEl.textContent = `${count}`;
-      badgeEl.style.display = 'inline-block';
+      const isOpen = Boolean(this.followUpExpanded);
+      cardEl.className = 'rounded-2xl border border-amber-200/90 bg-amber-50/95 px-4 py-3.5 shadow-2xs transition-colors';
+      cardEl.innerHTML = `
+        <div class="flex items-center justify-between gap-3">
+          <div class="flex items-center gap-2.5 min-w-0">
+            <span class="w-9 h-9 rounded-full bg-amber-100 text-amber-800 flex items-center justify-center shrink-0" aria-hidden="true">
+              <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/></svg>
+            </span>
+            <div class="min-w-0">
+              <h3 class="text-sm sm:text-base font-black text-amber-950 leading-snug tabular-nums">
+                يحتاج متابعة (<bdi dir="ltr" class="font-mono">${count}</bdi>)
+              </h3>
+            </div>
+          </div>
+
+          <button type="button" id="sup-followup-open-btn" aria-expanded="${isOpen ? 'true' : 'false'}" class="min-h-[38px] px-3.5 py-1.5 rounded-xl text-xs font-extrabold text-amber-950 bg-white hover:bg-amber-100/70 border border-amber-300/90 shadow-2xs transition-colors cursor-pointer shrink-0 whitespace-nowrap">
+            ${isOpen ? 'إغلاق القائمة' : 'عرض القائمة'}
+          </button>
+        </div>
+      `;
+
+      cardEl.querySelector('#sup-followup-open-btn')?.addEventListener('click', () => {
+        this.followUpExpanded = !this.followUpExpanded;
+        const btn = cardEl.querySelector('#sup-followup-open-btn');
+        if (btn) {
+          btn.textContent = this.followUpExpanded ? 'إغلاق القائمة' : 'عرض القائمة';
+          btn.setAttribute('aria-expanded', this.followUpExpanded ? 'true' : 'false');
+        }
+        const drawer = document.getElementById('sup-followup-drawer');
+        if (drawer) {
+          if (this.followUpExpanded) {
+            drawer.classList.remove('hidden');
+            this.renderFollowUp(drawer);
+          } else {
+            drawer.classList.add('hidden');
+            drawer.innerHTML = '';
+          }
+        }
+      });
     } else {
-      badgeEl.style.display = 'none';
+      this.followUpExpanded = false;
+      const drawer = document.getElementById('sup-followup-drawer');
+      if (drawer) {
+        drawer.classList.add('hidden');
+        drawer.innerHTML = '';
+      }
+      cardEl.className = 'rounded-2xl border border-stone-200/90 bg-stone-50 px-4 py-3.5 transition-colors';
+      cardEl.innerHTML = `
+        <div class="flex items-center gap-2.5">
+          <span class="w-8 h-8 rounded-full bg-stone-200/75 text-stone-500 flex items-center justify-center shrink-0" aria-hidden="true">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
+          </span>
+          <span class="text-xs sm:text-sm font-bold text-stone-600">لا أحد يحتاج متابعة ✓</span>
+        </div>
+      `;
     }
   },
 
@@ -4038,598 +4478,74 @@ export const SupervisorView = {
       this._manageCountdownInterval = null;
     }
 
-    const rawAssignments = this.cachedAssignments || [];
-    const assignments = AssignmentService.sortAssignments(rawAssignments);
     const students = (this.cachedAggregates || []).map(a => a.student).filter(Boolean);
-    const enrollmentMap = AssignmentService.getEnrollmentMap(students, assignments);
+    const assignments = this.cachedAssignments || [];
+    const config = this.cachedAssignmentsConfig || AssignmentRegistrationService.getCachedConfig();
+    const regsMap = this.cachedRegistrationsMap || AssignmentRegistrationService.getCachedAllRegistrations();
 
-    const distinctTypes = AssignmentService.getDistinctTypes(assignments);
-    const suggestedTypes = Array.from(new Set([...AssignmentService.DEFAULT_TYPES, ...distinctTypes]));
-    const draftCount = assignments.filter(a => AssignmentService.isDraft(a)).length;
-    const publishedAssignments = assignments.filter(a => AssignmentService.isPublished(a));
-    const publishedTypesCount = AssignmentService.getDistinctTypes(publishedAssignments).length;
+    let unregisteredCount = 0;
+    students.forEach(st => {
+      const state = AssignmentRegistrationService.evaluateStudentState(assignments, config, regsMap[st.id] || null);
+      if (state.status === "not_registered") unregisteredCount++;
+    });
+    const enabledAsgCount = assignments.filter(a => AssignmentService.isPublished(a)).length;
+    const registeredStudentsCount = Math.max(0, students.length - unregisteredCount);
 
-    const activeTypeFilter = this.manageAssignmentsTypeFilter || 'all';
-    const validTypeFilter = (activeTypeFilter === 'all' || distinctTypes.includes(activeTypeFilter)) ? activeTypeFilter : 'all';
-    if (validTypeFilter !== activeTypeFilter) this.manageAssignmentsTypeFilter = 'all';
-
-    const filteredAssignments = validTypeFilter === 'all'
-      ? assignments
-      : assignments.filter(a => AssignmentService.getAssignmentType(a) === validTypeFilter);
-
-    const savedSchedule = Storage.getUnifiedSchedule();
-    const unifiedStartDate = savedSchedule?.startDate || (assignments.length > 0 && assignments[0].startDate) || '2026-09-01';
-    const unifiedEndDate = savedSchedule?.endDate || (assignments.length > 0 && assignments[0].endDate) || '2026-10-30';
-    if (!savedSchedule && assignments.length > 0 && assignments[0].startDate && assignments[0].endDate) {
-      Storage.saveUnifiedSchedule({ startDate: unifiedStartDate, endDate: unifiedEndDate });
-    }
-    const endDates = assignments.map(a => a.endDate).filter(Boolean).sort();
-    const initialDeadlineDate = endDates.length > 0 ? endDates[endDates.length - 1] : unifiedEndDate;
+    const subTab = this.manageAssignmentsSubTab || "catalog";
 
     content.innerHTML = `
-      <div class="card p-5 sm:p-6 rounded-2xl border border-stone-200 bg-white space-y-5 shadow-2xs">
-        <!-- Header & Primary Actions -->
-        <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-stone-200">
+      <div class="card p-4 sm:p-6 rounded-2xl border border-stone-200 bg-white space-y-5 shadow-2xs">
+        <div class="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-4 border-b border-stone-200">
           <div class="space-y-1">
-            <h3 class="text-base sm:text-lg font-black text-slate-900">جدول إدارة التكاليف المقررة</h3>
-            ${draftCount > 0 ? `
-              <div class="flex items-center gap-2 text-xs text-stone-500 font-semibold flex-wrap tabular-nums">
-                <span class="text-amber-800 font-bold">${draftCount} بانتظار النشر</span>
-              </div>
-            ` : ''}
+            <h3 class="text-base sm:text-lg font-black text-slate-900">نظام التكاليف وتسجيل الطلاب</h3>
+            <p id="sup-manage-asg-summary" class="text-xs font-semibold text-stone-600 tabular-nums">
+              <bdi dir="ltr" class="font-mono font-bold text-slate-800">${enabledAsgCount}</bdi> من <bdi dir="ltr" class="font-mono font-bold text-slate-800">${assignments.length}</bdi> مفعّلة · المسجّلون <bdi dir="ltr" class="font-mono font-bold text-slate-800">${registeredStudentsCount}</bdi> من <bdi dir="ltr" class="font-mono font-bold text-slate-800">${students.length}</bdi>
+            </p>
           </div>
 
-          <div class="flex items-center gap-2 flex-wrap self-start lg:self-auto shrink-0">
-            <button id="asg-reg-overview-btn" type="button" class="px-3.5 py-2 min-h-[40px] text-xs font-bold text-slate-700 bg-stone-100 hover:bg-stone-200 border border-stone-200 rounded-xl transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap">
-              <svg class="w-4 h-4 text-slate-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
-              <span>حالة تسجيل الطلاب</span>
+          <div class="grid grid-cols-2 w-full md:w-auto gap-1.5 p-1 rounded-xl bg-stone-100 border border-stone-200 shrink-0">
+            <button
+              type="button"
+              data-subtab="catalog"
+              class="sup-asg-subtab-btn min-h-[42px] px-2.5 sm:px-4 py-2 rounded-lg text-xs sm:text-sm font-extrabold transition-all cursor-pointer whitespace-nowrap flex items-center justify-center gap-1 tabular-nums ${
+                subTab === "catalog"
+                  ? "bg-blue-900 text-white shadow-2xs"
+                  : "text-slate-700 hover:bg-white/70"
+              }"
+            >
+              <span>التكاليف (<bdi dir="ltr">${assignments.length}</bdi>)</span>
             </button>
-            <button id="btn-publish-catalog" type="button" class="px-4 py-2 min-h-[40px] text-xs font-black text-white bg-emerald-700 hover:bg-emerald-800 active:scale-[0.98] rounded-xl transition-all shadow-xs flex items-center gap-1.5 cursor-pointer whitespace-nowrap">
-              <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M5 13l4 4L19 7"/></svg>
-              <span>${draftCount > 0 ? `نشر للطلاب (${draftCount})` : 'نشر للطلاب'}</span>
+            <button
+              type="button"
+              data-subtab="registrations"
+              class="sup-asg-subtab-btn min-h-[42px] px-2.5 sm:px-4 py-2 rounded-lg text-xs sm:text-sm font-extrabold transition-all cursor-pointer whitespace-nowrap flex items-center justify-center gap-1.5 tabular-nums ${
+                subTab === "registrations"
+                  ? "bg-blue-900 text-white shadow-2xs"
+                  : "text-slate-700 hover:bg-white/70"
+              }"
+            >
+              <span>المتابعة (<bdi dir="ltr">${unregisteredCount}</bdi>)</span>
             </button>
           </div>
         </div>
 
-        <!-- Unified Cohort Schedule Card (الموعد الموحد لجميع التكاليف) -->
-        <div id="unified-schedule-card" class="p-4 sm:p-5 rounded-2xl bg-stone-50/90 border border-stone-200 space-y-3.5">
-          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div class="space-y-0.5">
-              <h4 class="text-sm sm:text-base font-black text-slate-900">الموعد الزمني الموحد لكافة التكاليف</h4>
-              <p class="text-xs text-stone-500">حدد فترة التكاليف ثم اضغط نشر للطلاب ليظهر الجدول للجميع و يختار الطلاب التكاليف.</p>
-            </div>
-
-            <button id="btn-apply-unified-dates" type="button" class="px-4 py-2 min-h-[40px] bg-blue-900 hover:bg-blue-950 text-white text-xs font-bold rounded-xl transition-all shadow-2xs flex items-center gap-1.5 cursor-pointer self-start sm:self-auto shrink-0 active:scale-95 whitespace-nowrap">
-              <svg id="btn-apply-icon" class="w-3.5 h-3.5 text-amber-300" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
-              <span id="btn-apply-text">تطبيق الموعد الموحّد</span>
-            </button>
-          </div>
-
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-stone-200/80">
-            <div class="space-y-1">
-              <label for="unified-asg-start" class="block text-xs font-bold text-slate-800">
-                <span>تاريخ بدء التكاليف الموحّد</span>
-              </label>
-              <input type="date" id="unified-asg-start" value="${unifiedStartDate}" class="w-full text-xs sm:text-sm p-2.5 rounded-xl bg-white border border-stone-300 focus:ring-2 focus:ring-blue-900 focus:outline-hidden font-bold text-slate-900 shadow-2xs">
-            </div>
-
-            <div class="space-y-1">
-              <label for="unified-asg-end" class="block text-xs font-bold text-slate-800">
-                <span>تاريخ انتهاء التكاليف الموحّد</span>
-              </label>
-              <input type="date" id="unified-asg-end" value="${unifiedEndDate}" class="w-full text-xs sm:text-sm p-2.5 rounded-xl bg-white border border-stone-300 focus:ring-2 focus:ring-blue-900 focus:outline-hidden font-bold text-slate-900 shadow-2xs">
-            </div>
-          </div>
-        </div>
-
-        <!-- Centered Remaining Days Countdown Widget -->
-        <div id="sup-manage-deadline-pill" class="w-full flex justify-center items-center py-0.5"></div>
-
-        <!-- Inline Quick-Add Form for Table Rows -->
-        <form id="quick-add-asg-form" class="p-4 rounded-2xl border border-stone-200 bg-stone-50/60 space-y-3" novalidate>
-          <div class="flex items-center justify-between gap-2 flex-wrap">
-            <h4 class="text-xs sm:text-sm font-black text-slate-900">إضافة سريعة إلى جدول التكاليف</h4>
-            <span class="text-[11px] text-stone-500">يُحفظ كمسودة حتى تضغط «نشر للطلاب» · المستوى اختياري</span>
-          </div>
-          <div class="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
-            <div class="sm:col-span-5 space-y-1">
-              <label for="quick-asg-title" class="block text-[11px] font-bold text-slate-700">اسم التكليف *</label>
-              <input type="text" id="quick-asg-title" required placeholder="مثال: سماع شرح نواقض الإسلام" class="w-full min-h-[40px] px-3 py-2 text-xs sm:text-sm rounded-xl bg-white border border-stone-300 focus:border-blue-900 focus:outline-hidden text-slate-900">
-            </div>
-            <div class="sm:col-span-3 space-y-1">
-              <label for="quick-asg-type" class="block text-[11px] font-bold text-slate-700">النوع *</label>
-              <input type="text" id="quick-asg-type" list="quick-asg-type-list" required placeholder="مسموع / مقروء / محفوظ ..." class="w-full min-h-[40px] px-3 py-2 text-xs sm:text-sm rounded-xl bg-white border border-stone-300 focus:border-blue-900 focus:outline-hidden text-slate-900 font-semibold">
-              <datalist id="quick-asg-type-list">
-                ${suggestedTypes.map(t => `<option value="${Utils.escapeHtml(t)}">`).join('')}
-              </datalist>
-            </div>
-            <div class="sm:col-span-2 space-y-1">
-              <label for="quick-asg-level" class="block text-[11px] font-bold text-slate-700">المستوى (اختياري)</label>
-              <input type="text" id="quick-asg-level" placeholder="-" class="w-full min-h-[40px] px-3 py-2 text-xs sm:text-sm rounded-xl bg-white border border-stone-300 focus:border-blue-900 focus:outline-hidden text-slate-900">
-            </div>
-            <div class="sm:col-span-2">
-              <button type="submit" id="quick-asg-submit-btn" class="w-full min-h-[40px] px-3 py-2 rounded-xl bg-blue-900 hover:bg-blue-950 text-white text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shadow-2xs">
-                + إضافة للجدول
-              </button>
-            </div>
-          </div>
-        </form>
-
-        <!-- Draft Notice if any drafts wait publishing -->
-        ${draftCount > 0 ? `
-          <div class="p-3.5 rounded-xl bg-amber-50/90 border border-amber-200 text-amber-950 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
-            <span>يوجد <strong>${draftCount}</strong> تكليف في وضع المسودة لم يُنشر للطلاب بعد. يمكنك تعديل مهامها الفرعية ومصادرها ثم الضغط على «نشر للطلاب».</span>
-            <button type="button" id="btn-publish-catalog-banner" class="px-3.5 py-1.5 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg shrink-0 cursor-pointer self-start sm:self-auto whitespace-nowrap">
-              نشر للطلاب الآن
-            </button>
-          </div>
-        ` : ''}
-
-        <!-- Alert if no published assignments exist -->
-        ${assignments.length > 0 && publishedAssignments.length === 0 && draftCount === 0 ? `
-          <div class="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 text-xs font-semibold">
-            جميع التكاليف الحالية في وضع التعطيل ومحجوبة عن الطلاب. فعّل أو انشر التكاليف المطلوبة ليظهر الجدول للطلاب.
-          </div>
-        ` : ''}
-
-        <!-- Type Filter Tabs -->
-        ${distinctTypes.length > 0 ? `
-          <div class="flex items-center gap-2 flex-wrap pt-1">
-            <button type="button" data-type-filter="all" class="asg-type-filter-btn px-3 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer ${validTypeFilter === 'all' ? 'bg-blue-900 text-white border-blue-900 shadow-2xs' : 'bg-stone-50 text-slate-700 border-stone-200 hover:bg-stone-100'}">
-              الكل (${assignments.length})
-            </button>
-            ${distinctTypes.map(typeName => {
-              const count = assignments.filter(a => AssignmentService.getAssignmentType(a) === typeName).length;
-              const isSelected = validTypeFilter === typeName;
-              return `
-                <button type="button" data-type-filter="${Utils.escapeHtml(typeName)}" class="asg-type-filter-btn px-3 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer ${isSelected ? 'bg-blue-900 text-white border-blue-900 shadow-2xs' : 'bg-stone-50 text-slate-700 border-stone-200 hover:bg-stone-100'}">
-                  ${Utils.escapeHtml(typeName)} (${count})
-                </button>
-              `;
-            }).join('')}
-          </div>
-        ` : ''}
-
-        <!-- Assignments Management: Mobile Cards (md:hidden) -->
-        <div class="md:hidden space-y-3">
-          ${filteredAssignments.length === 0 ? `
-            <div class="py-10 px-4 text-center rounded-2xl border border-stone-200 bg-stone-50/60 text-stone-500 text-xs font-semibold">
-              لا توجد تكاليف في الجدول حالياً. أضف التكاليف أعلاه ثم اضغط «نشر للطلاب».
-            </div>
-          ` : filteredAssignments.map((asg, idx) => {
-            const typeName = AssignmentService.getAssignmentType(asg);
-            const levelText = AssignmentService.getAssignmentLevel(asg);
-            const subtasksCount = Array.isArray(asg.subtasks) ? asg.subtasks.length : 0;
-            const enrolledList = enrollmentMap.get(asg.id) || [];
-            const enrolledCount = enrolledList.length;
-            const isDraft = AssignmentService.isDraft(asg);
-            const isPub = AssignmentService.isPublished(asg);
-
-            const statusText = isDraft ? 'مسودة' : (isPub ? 'منشور' : 'مُعطّل');
-            const statusBadgeCls = isDraft
-              ? 'bg-amber-100 text-amber-900 border-amber-200'
-              : (isPub ? 'bg-emerald-50 text-emerald-800 border-emerald-200' : 'bg-stone-100 text-stone-500 border-stone-200');
-
-            return `
-              <div class="p-4 rounded-2xl border ${isDraft ? 'border-amber-200 bg-amber-50/25' : 'border-stone-200 bg-white'} space-y-3 shadow-2xs">
-                <div class="flex items-start justify-between gap-2.5">
-                  <div class="min-w-0 flex-1">
-                    <div class="flex items-center gap-1.5 text-[11px] font-bold text-stone-400 tabular-nums mb-0.5">
-                      <span>#${idx + 1}</span>
-                      <span aria-hidden="true">·</span>
-                      <span class="text-blue-950 font-black">${Utils.escapeHtml(typeName)}</span>
-                      ${levelText !== '-' ? `<span aria-hidden="true">·</span><span class="text-slate-700">المستوى: ${Utils.escapeHtml(levelText)}</span>` : ''}
-                    </div>
-                    <h4 class="text-sm font-black text-slate-900 leading-snug">${Utils.escapeHtml(asg.title)}</h4>
-                    <div class="text-[11px] text-stone-500 mt-1 flex items-center gap-1.5 flex-wrap">
-                      <span class="tabular-nums">${subtasksCount} مهام فرعية</span>
-                      ${asg.sourceUrl ? `<span aria-hidden="true">·</span><span class="text-blue-800 font-semibold">مصدر مرفق</span>` : ''}
-                    </div>
-                  </div>
-                  <span class="px-2.5 py-0.5 rounded-lg border text-[11px] font-bold shrink-0 ${statusBadgeCls}">${statusText}</span>
-                </div>
-
-                <div class="pt-2.5 border-t border-stone-200/80 flex items-center justify-between gap-2 flex-wrap">
-                  <button type="button" class="asg-enrolled-list-btn inline-flex items-center justify-center gap-1.5 px-3 py-1.5 min-h-[36px] rounded-xl border text-xs font-bold tabular-nums transition-colors cursor-pointer ${
-                    enrolledCount > 0
-                      ? 'bg-blue-50/80 hover:bg-blue-100 border-blue-200 text-blue-950'
-                      : 'bg-stone-50 hover:bg-stone-100 border-stone-200 text-stone-500'
-                  }" data-id="${asg.id}" title="عرض الطلبة المسجلين في هذا التكليف">
-                    <span>المسجلون: ${enrolledCount}</span>
-                    <span class="text-[11px] font-semibold">${enrolledCount === 1 ? 'طالب' : 'طلاب'}</span>
-                  </button>
-
-                  <div class="inline-flex items-center gap-1.5">
-                    <button type="button" class="px-3 py-1.5 min-h-[36px] text-xs font-bold text-slate-700 bg-stone-100 hover:bg-stone-200 border border-stone-200 rounded-xl transition-colors asg-edit-btn cursor-pointer" data-id="${asg.id}">
-                      تعديل
-                    </button>
-                    <button type="button" class="px-3 py-1.5 min-h-[36px] text-xs font-bold rounded-xl border transition-colors cursor-pointer ${isPub ? 'text-slate-600 hover:text-slate-900 border-stone-200 bg-white' : 'text-emerald-800 border-emerald-200 bg-emerald-50 hover:bg-emerald-100'} asg-toggle-active-btn" data-id="${asg.id}">
-                      ${isPub ? 'إخفاء' : 'نشر'}
-                    </button>
-                    <button type="button" class="px-3 py-1.5 min-h-[36px] text-xs font-bold text-red-600 hover:bg-red-50 hover:text-red-700 border border-red-100 hover:border-red-200 rounded-xl transition-colors asg-delete-btn cursor-pointer" data-id="${asg.id}">
-                      حذف
-                    </button>
-                  </div>
-                </div>
-              </div>
-            `;
-          }).join('')}
-        </div>
-
-        <!-- Assignments Management Table: Desktop (hidden md:block) -->
-        <div class="hidden md:block overflow-x-auto rounded-2xl border border-stone-200">
-          <table class="w-full text-right border-collapse">
-            <thead>
-              <tr class="border-b border-stone-200 bg-stone-50/90 text-[11px] sm:text-xs font-bold text-stone-600">
-                <th class="py-3 px-3 text-center w-10">#</th>
-                <th class="py-3 px-3.5 min-w-[190px]">اسم التكليف</th>
-                <th class="py-3 px-3 whitespace-nowrap">النوع</th>
-                <th class="py-3 px-3 whitespace-nowrap">المستوى</th>
-                <th class="py-3 px-3 text-center whitespace-nowrap">الطلبة المسجلون</th>
-                <th class="py-3 px-3 text-center whitespace-nowrap">الحالة</th>
-                <th class="py-3 px-3 text-center whitespace-nowrap">الإجراءات</th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-stone-200/80 text-xs sm:text-sm bg-white">
-              ${filteredAssignments.length === 0 ? `
-                <tr>
-                  <td colspan="7" class="py-10 text-center text-stone-500 text-xs font-semibold">
-                    لا توجد تكاليف في الجدول حالياً. أضف التكاليف أعلاه ثم اضغط «نشر للطلاب».
-                  </td>
-                </tr>
-              ` : filteredAssignments.map((asg, idx) => {
-                const typeName = AssignmentService.getAssignmentType(asg);
-                const levelText = AssignmentService.getAssignmentLevel(asg);
-                const subtasksCount = Array.isArray(asg.subtasks) ? asg.subtasks.length : 0;
-                const enrolledList = enrollmentMap.get(asg.id) || [];
-                const enrolledCount = enrolledList.length;
-                const isDraft = AssignmentService.isDraft(asg);
-                const isPub = AssignmentService.isPublished(asg);
-
-                const statusText = isDraft ? 'مسودة' : (isPub ? 'منشور' : 'مُعطّل');
-                const statusColor = isDraft
-                  ? 'text-amber-800'
-                  : (isPub ? 'text-emerald-700' : 'text-stone-400');
-
-                return `
-                  <tr class="hover:bg-stone-50/70 transition-colors ${isDraft ? 'bg-amber-50/20' : ''}">
-                    <td class="py-3 px-3 text-center text-xs font-mono text-stone-400 tabular-nums">${idx + 1}</td>
-                    <td class="py-3 px-3.5">
-                      <div class="font-bold text-slate-900 leading-snug">${Utils.escapeHtml(asg.title)}</div>
-                      <div class="text-[11px] text-stone-500 mt-0.5 flex items-center gap-1.5 flex-wrap">
-                        <span class="tabular-nums">${subtasksCount} مهام فرعية</span>
-                        ${asg.sourceUrl ? `<span aria-hidden="true">·</span><span class="text-blue-800 font-semibold">مصدر مرفق</span>` : ''}
-                      </div>
-                    </td>
-                    <td class="py-3 px-3 whitespace-nowrap font-bold text-blue-950">${Utils.escapeHtml(typeName)}</td>
-                    <td class="py-3 px-3 whitespace-nowrap font-semibold ${levelText === '-' ? 'text-stone-400' : 'text-slate-700'}">${Utils.escapeHtml(levelText)}</td>
-                    <td class="py-3 px-3 text-center whitespace-nowrap">
-                      <button type="button" class="asg-enrolled-list-btn inline-flex items-center justify-center gap-1.5 px-2.5 py-1 min-h-[34px] rounded-lg border text-xs font-bold tabular-nums transition-colors cursor-pointer ${
-                        enrolledCount > 0
-                          ? 'bg-blue-50/80 hover:bg-blue-100 border-blue-200 text-blue-950'
-                          : 'bg-stone-50 hover:bg-stone-100 border-stone-200 text-stone-500'
-                      }" data-id="${asg.id}" title="عرض الطلبة المسجلين في هذا التكليف">
-                        <span>${enrolledCount}</span>
-                        <span class="text-[11px] font-semibold">${enrolledCount === 1 ? 'طالب' : 'طلاب'}</span>
-                      </button>
-                    </td>
-                    <td class="py-3 px-3 text-center whitespace-nowrap">
-                      <span class="text-xs font-bold ${statusColor}">${statusText}</span>
-                    </td>
-                    <td class="py-3 px-3 text-center whitespace-nowrap">
-                      <div class="inline-flex items-center justify-center gap-1.5">
-                        <button type="button" class="px-2.5 py-1.5 text-xs font-semibold text-slate-700 bg-stone-100 hover:bg-stone-200 border border-stone-200 rounded-lg transition-colors asg-edit-btn cursor-pointer" data-id="${asg.id}">
-                          تعديل
-                        </button>
-                        <button type="button" class="px-2.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${isPub ? 'text-slate-600 hover:text-slate-900 border-stone-200 bg-white' : 'text-emerald-800 border-emerald-200 bg-emerald-50 hover:bg-emerald-100'} asg-toggle-active-btn" data-id="${asg.id}">
-                          ${isPub ? 'إخفاء' : 'نشر'}
-                        </button>
-                        <button type="button" class="px-2.5 py-1.5 text-xs font-semibold text-red-600 hover:bg-red-50 hover:text-red-700 border border-transparent hover:border-red-200 rounded-lg transition-colors asg-delete-btn cursor-pointer" data-id="${asg.id}">
-                          حذف
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                `;
-              }).join('')}
-            </tbody>
-          </table>
-        </div>
-
-        ${publishedTypesCount > 0 ? `
-          <div class="text-[11px] text-stone-500 flex items-center justify-between gap-2 flex-wrap pt-1">
-            <span>الأنواع المنشورة حالياً للطلاب (${publishedTypesCount}): <strong class="text-slate-800">${AssignmentService.getDistinctTypes(publishedAssignments).map(t => Utils.escapeHtml(t)).join(' · ')}</strong></span>
-            <span class="tabular-nums">التوزيع التلقائي للطالب عند التأكيد: 100 ÷ ${publishedTypesCount} لكل تكليف</span>
-          </div>
-        ` : ''}
+        <div id="sup-manage-assignments-subview"></div>
       </div>
     `;
 
-    // Render & live-tick Remaining Deadline Pill
-    const deadlinePillEl = content.querySelector('#sup-manage-deadline-pill');
-    const endDateInput = content.querySelector('#unified-asg-end');
-    let currentTargetEndDate = initialDeadlineDate;
-
-    const updateManageDeadlinePill = () => {
-      if (!deadlinePillEl || !document.body.contains(deadlinePillEl)) {
-        if (this._manageCountdownInterval) {
-          clearInterval(this._manageCountdownInterval);
-          this._manageCountdownInterval = null;
-        }
-        return;
-      }
-
-      if (!currentTargetEndDate) {
-        deadlinePillEl.innerHTML = '';
-        return;
-      }
-
-      const deadlineInfo = this.getRemainingDeadlineInfo(currentTargetEndDate);
-      if (!deadlineInfo) {
-        deadlinePillEl.innerHTML = '';
-        return;
-      }
-
-      if (deadlineInfo.isExpired) {
-        deadlinePillEl.innerHTML = `
-          <div class="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-2xl bg-stone-100 border border-stone-200 text-stone-700 text-xs font-bold shadow-2xs">
-            <span class="w-2 h-2 rounded-full bg-stone-400"></span>
-            <span>انتهت المهلة المحددة لتسليم التكاليف</span>
-          </div>
-        `;
-      } else if (deadlineInfo.isUrgent) {
-        deadlinePillEl.innerHTML = `
-          <div class="inline-flex items-center justify-center gap-2.5 px-4 py-2 rounded-2xl bg-gradient-to-r from-rose-50 via-white to-rose-50 border border-rose-300 shadow-xs text-rose-950 text-xs font-bold animate-pulse">
-            <span class="w-2 h-2 rounded-full bg-rose-600 animate-ping shrink-0"></span>
-            <span class="font-bold text-rose-900">المهلة المتبقية:</span>
-            <span class="font-black text-rose-950 font-serif tabular-nums text-sm tracking-wide">${String(deadlineInfo.hours).padStart(2, '0')}:${String(deadlineInfo.minutes).padStart(2, '0')}:${String(deadlineInfo.seconds).padStart(2, '0')}</span>
-          </div>
-        `;
-      } else {
-        const daysUnitLabel = (deadlineInfo.days >= 3 && deadlineInfo.days <= 10) ? 'أيام' : 'يوم';
-        deadlinePillEl.innerHTML = `
-          <div class="inline-flex items-center justify-center gap-3 px-5 py-2 rounded-2xl bg-gradient-to-r from-amber-50/95 via-white to-amber-50/95 border border-amber-300/80 shadow-xs hover:border-amber-400 transition-all">
-            <div class="w-7 h-7 rounded-lg bg-amber-100/90 flex items-center justify-center text-amber-700 shrink-0 border border-amber-200/80">
-              <svg class="w-3.5 h-3.5 text-amber-700 animate-pulse" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
-              </svg>
-            </div>
-            <div class="flex items-center gap-2">
-              <span class="text-xs font-bold text-amber-900/90">المهلة المتبقية للتسليم:</span>
-              <div class="flex items-baseline gap-1">
-                <span class="text-xl font-black text-amber-950 font-serif tabular-nums tracking-tight">${deadlineInfo.days}</span>
-                <span class="text-xs font-extrabold text-amber-800">${daysUnitLabel}</span>
-              </div>
-            </div>
-          </div>
-        `;
-      }
-    };
-
-    const resetManageCountdownTimer = () => {
-      if (this._manageCountdownInterval) {
-        clearInterval(this._manageCountdownInterval);
-        this._manageCountdownInterval = null;
-      }
-      if (currentTargetEndDate) {
-        const info = this.getRemainingDeadlineInfo(currentTargetEndDate);
-        if (info && !info.isExpired) {
-          const intervalMs = info.isUrgent ? 1000 : 60000;
-          this._manageCountdownInterval = setInterval(updateManageDeadlinePill, intervalMs);
-        }
-      }
-    };
-
-    updateManageDeadlinePill();
-    resetManageCountdownTimer();
-
-    const startDateInput = content.querySelector('#unified-asg-start');
-    const persistDraftSchedule = () => {
-      const sVal = startDateInput?.value || unifiedStartDate;
-      const eVal = endDateInput?.value || unifiedEndDate;
-      Storage.saveUnifiedSchedule({ startDate: sVal, endDate: eVal });
-      if (sVal && eVal && sVal <= eVal) {
-        AssignmentService.saveUnifiedScheduleSettings(sVal, eVal).catch(() => {});
-      }
-    };
-
-    startDateInput?.addEventListener('change', persistDraftSchedule);
-    endDateInput?.addEventListener('change', (e) => {
-      currentTargetEndDate = e.target.value;
-      persistDraftSchedule();
-      updateManageDeadlinePill();
-      resetManageCountdownTimer();
-    });
-
-    // Hydrate from Firestore settings/schedule only if local schedule wasn't explicitly cached yet
-    if (!savedSchedule) {
-      AssignmentService.getUnifiedDates().then((remoteDates) => {
-        if (!content.isConnected || !remoteDates) return;
-        if (document.activeElement !== startDateInput && startDateInput && remoteDates.startDate && startDateInput.value !== remoteDates.startDate) {
-          startDateInput.value = remoteDates.startDate;
-        }
-        if (document.activeElement !== endDateInput && endDateInput && remoteDates.endDate && endDateInput.value !== remoteDates.endDate) {
-          endDateInput.value = remoteDates.endDate;
-          if (assignments.length === 0) {
-            currentTargetEndDate = remoteDates.endDate;
-            updateManageDeadlinePill();
-            resetManageCountdownTimer();
-          }
-        }
-      }).catch(() => {});
-    }
-
-    // Hook Unified Dates Apply Button
-    const applyBtn = content.querySelector('#btn-apply-unified-dates');
-    applyBtn?.addEventListener('click', async () => {
-      const start = content.querySelector('#unified-asg-start')?.value;
-      const end = content.querySelector('#unified-asg-end')?.value;
-
-      if (!start || !end) {
-        Utils.showToast('يرجى تحديد تاريخي البداية والنهاية', 'error');
-        return;
-      }
-      if (start > end) {
-        Utils.showToast('تاريخ البداية يجب أن يكون قبل تاريخ النهاية', 'error');
-        return;
-      }
-
-      applyBtn.disabled = true;
-      const btnText = applyBtn.querySelector('#btn-apply-text');
-      if (btnText) btnText.textContent = 'جارٍ الحفظ...';
-
-      try {
-        await AssignmentService.updateUnifiedDates(start, end);
-        Utils.showToast('تم توحيد مواعيد كافة التكاليف بنجاح ✓', 'success');
-        await this.loadAll();
-      } catch (err) {
-        applyBtn.disabled = false;
-        if (btnText) btnText.textContent = 'تطبيق الموعد الموحّد';
-        Utils.showToast(err.message || 'حدث خطأ في تطبيق الموعد', 'error');
-      }
-    });
-
-    // Hook «نشر للطلاب» Publish Catalog Handler
-    const handlePublishCatalog = async (btnEl) => {
-      const start = content.querySelector('#unified-asg-start')?.value;
-      const end = content.querySelector('#unified-asg-end')?.value;
-      if (!start || !end) {
-        Utils.showToast('يرجى تحديد تاريخي البداية والنهاية للموعد الموحّد قبل النشر', 'warning');
-        return;
-      }
-      if (start > end) {
-        Utils.showToast('تاريخ البداية يجب أن يكون قبل تاريخ النهاية', 'warning');
-        return;
-      }
-      if (assignments.length === 0) {
-        Utils.showToast('أضف تكليفاً واحداً على الأقل في الجدول قبل النشر للطلاب', 'warning');
-        return;
-      }
-
-      if (btnEl) {
-        btnEl.disabled = true;
-        btnEl.textContent = 'جارٍ النشر...';
-      }
-      try {
-        const res = await AssignmentService.publishCatalogToStudents(start, end, window.App?.currentUser);
-        if (res.notificationResult?.sent) {
-          Utils.showToast(`تم نشر ${res.publishedCount} تكليفات للطلاب وإرسال إشعار «تكليف جديد» تلقائياً (${res.notificationResult.targetCount} طالب) ✓`, 'success');
-        } else if (res.notificationResult?.reason === 'rule_disabled') {
-          Utils.showToast(`تم نشر ${res.publishedCount} تكليفات للطلاب (الإشعار التلقائي معطّل من إعدادات الإشعارات)`, 'info');
-        } else {
-          Utils.showToast(`تم نشر ${res.publishedCount} تكليفات للطلاب وتطبيق الموعد الموحّد بنجاح ✓`, 'success');
-        }
-        await this.loadAll();
-      } catch (err) {
-        Utils.showToast(err.message || 'تعذّر نشر الجدول للطلاب', 'error');
-        await this.loadAll();
-      }
-    };
-
-    content.querySelector('#btn-publish-catalog')?.addEventListener('click', (e) => handlePublishCatalog(e.currentTarget));
-    content.querySelector('#btn-publish-catalog-banner')?.addEventListener('click', (e) => handlePublishCatalog(e.currentTarget));
-
-    // Hook Inline Quick-Add Assignment Form
-    const quickForm = content.querySelector('#quick-add-asg-form');
-
-    quickForm?.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const titleInp = content.querySelector('#quick-asg-title');
-      const typeInp = content.querySelector('#quick-asg-type');
-      const levelInp = content.querySelector('#quick-asg-level');
-      const submitBtn = content.querySelector('#quick-asg-submit-btn');
-
-      const title = (titleInp?.value || '').trim();
-      const assignmentType = (typeInp?.value || '').trim();
-      const level = (levelInp?.value || '').trim();
-
-      if (!title) {
-        Utils.showToast('يرجى إدخال اسم التكليف', 'warning');
-        titleInp?.focus();
-        return;
-      }
-      if (!assignmentType) {
-        Utils.showToast('يرجى إدخال نوع التكليف (مثال: مسموع، مقروء، محفوظ)', 'warning');
-        typeInp?.focus();
-        return;
-      }
-
-      const start = content.querySelector('#unified-asg-start')?.value || unifiedStartDate;
-      const end = content.querySelector('#unified-asg-end')?.value || unifiedEndDate;
-
-      if (submitBtn) {
-        submitBtn.disabled = true;
-        submitBtn.textContent = 'جارٍ الإضافة...';
-      }
-      try {
-        await AssignmentService.createAssignment({
-          title,
-          assignmentType,
-          level,
-          startDate: start,
-          endDate: end,
-          published: false,
-          active: true
-        });
-        Utils.showToast('تمت إضافة التكليف للجدول كمسودة ✓', 'success');
-        await this.loadAll();
-      } catch (err) {
-        Utils.showToast(err.message || 'تعذّر إضافة التكليف', 'error');
-        if (submitBtn) {
-          submitBtn.disabled = false;
-          submitBtn.textContent = '+ إضافة للجدول';
-        }
-      }
-    });
-
-    // Type Filter Tabs
-    content.querySelectorAll('.asg-type-filter-btn').forEach(btn => {
-      btn.addEventListener('click', () => {
-        this.manageAssignmentsTypeFilter = btn.dataset.typeFilter || 'all';
+    content.querySelectorAll(".sup-asg-subtab-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        this.manageAssignmentsSubTab = btn.dataset.subtab || "catalog";
         this.renderManageAssignments(content);
       });
     });
 
-    // Enrolled Students Count Modal Trigger
-    content.querySelectorAll('.asg-enrolled-list-btn').forEach(btn => {
-      btn.addEventListener('click', () => this.openEnrolledStudentsModal(btn.dataset.id));
-    });
-
-    // Students Registration Overview Modal Trigger
-    content.querySelector('#asg-reg-overview-btn')?.addEventListener('click', () => {
-      this.openRegistrationOverviewModal();
-    });
-
-    content.querySelectorAll('.asg-edit-btn').forEach(btn => {
-      btn.addEventListener('click', () => this.openAssignmentModal(btn.dataset.id));
-    });
-
-    content.querySelectorAll('.asg-toggle-active-btn').forEach(btn => {
-      btn.addEventListener('click', async () => {
-        try {
-          await AssignmentService.toggleActive(btn.dataset.id);
-          Utils.showToast('تم تحديث حالة التكليف', 'success');
-          await this.loadAll();
-        } catch (err) {
-          Utils.showToast(err.message, 'error');
-        }
-      });
-    });
-
-    content.querySelectorAll('.asg-delete-btn').forEach(btn => {
-      btn.addEventListener('click', async () => {
-        const ok = await Utils.confirm('هل أنت متأكد من حذف هذا التكليف؟', 'حذف التكليف');
-        if (ok) {
-          try {
-            await AssignmentService.deleteAssignment(btn.dataset.id, true);
-            Utils.showToast('تم حذف التكليف وتحديث الجدول', 'success');
-            await this.loadAll();
-          } catch (err) {
-            Utils.showToast(err.message, 'error');
-          }
-        }
-      });
-    });
+    const subViewMount = content.querySelector("#sup-manage-assignments-subview");
+    if (subTab === "registrations") {
+      SupervisorRegistrationsUI.render(this, subViewMount);
+    } else {
+      SupervisorCatalogUI.render(this, subViewMount);
+    }
   },
 
   /**
@@ -4639,8 +4555,12 @@ export const SupervisorView = {
     const student = await UserService.getUserById(studentId);
     if (!student) return;
 
-    const stats = await ProgressService.getStudentOverallStats(studentId, null, student);
-    const att = await AttendanceService.getStudentSummary(studentId);
+    const [stats, att, achievementRecord] = await Promise.all([
+      ProgressService.getStudentOverallStats(studentId, null, student),
+      AttendanceService.getStudentSummary(studentId),
+      AchievementService.getStudentRecord(studentId)
+    ]);
+    const achSummary = AchievementService.summarize(achievementRecord);
 
     // 1. Process and categorize all assignments
     const allItems = (stats.assignmentDetails || []).map(item => {
@@ -4691,6 +4611,9 @@ export const SupervisorView = {
 
     const canManageEnrollment = !this.isMahadPortalMode && window.App?.currentUser?.role === 'supervisor';
     const isEnrolled = Array.isArray(student.enrolledAssignmentIds) && student.enrolledAssignmentIds.length > 0;
+    const studentReg = this.cachedRegistrationsMap?.[student.id] || null;
+    const prevArchivedCount = Array.isArray(studentReg?.previousAssignmentIds) ? studentReg.previousAssignmentIds.length : 0;
+    const isConfirmedReg = studentReg && studentReg.status === 'confirmed' && studentReg.reopened !== true;
 
     modalContent.innerHTML = `
       <div class="space-y-5">
@@ -4705,11 +4628,23 @@ export const SupervisorView = {
               <span class="text-xs font-semibold ${isEnrolled ? 'text-emerald-800' : 'text-amber-800'}">
                 ${isEnrolled ? `مسجّل (${allItems.length} تكليفات)` : 'لم يسجّل تكاليفه بعد'}
               </span>
+              ${prevArchivedCount > 0 ? `
+                <span class="text-[11px] font-bold text-blue-900 bg-blue-50 border border-blue-200 px-2 py-0.5 rounded-md tabular-nums">
+                  أُنجز سابقاً: ${prevArchivedCount}
+                </span>
+              ` : ''}
             </div>
-            ${canManageEnrollment && isEnrolled ? `
-              <button type="button" id="sup-reset-student-enrollment-btn" class="px-2.5 py-1 rounded-lg text-[11px] font-bold border border-stone-300 bg-white hover:bg-stone-100 text-slate-700 transition-colors cursor-pointer">
-                إعادة فتح تسجيل التكاليف للطالب
-              </button>
+            ${canManageEnrollment && (isEnrolled || isConfirmedReg) ? `
+              <div class="flex items-center gap-1.5 flex-wrap">
+                <button type="button" id="sup-reset-student-enrollment-btn" class="px-2.5 py-1 rounded-lg text-[11px] font-bold border border-stone-300 bg-white hover:bg-stone-100 text-slate-700 transition-colors cursor-pointer">
+                  إعادة فتح لتعديل الدورة الحالية
+                </button>
+                ${isConfirmedReg ? `
+                  <button type="button" id="sup-new-cycle-student-btn" class="px-2.5 py-1 rounded-lg text-[11px] font-bold border border-blue-300 bg-blue-50 hover:bg-blue-100 text-blue-950 transition-colors cursor-pointer">
+                    أرشفة وبدء دورة جديدة للطالب
+                  </button>
+                ` : ''}
+              </div>
             ` : ''}
           </div>
           <div class="flex items-center gap-3 shrink-0">
@@ -4720,9 +4655,36 @@ export const SupervisorView = {
           </div>
         </div>
 
+        <!-- 0. Student Achievement Record Trigger («سجل الإنجاز») -->
+        <button
+          type="button"
+          id="sup-open-student-achievement-btn"
+          class="w-full flex items-center justify-between gap-3 px-4 py-3 rounded-xl bg-white hover:bg-blue-50/50 border border-stone-200 hover:border-blue-300 shadow-2xs transition-all cursor-pointer text-right group"
+        >
+          <div class="flex items-center gap-2.5 min-w-0">
+            <div class="w-9 h-9 rounded-lg bg-blue-50 border border-blue-200/80 text-blue-900 flex items-center justify-center shrink-0">
+              <svg class="w-4.5 h-4.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/>
+              </svg>
+            </div>
+            <div class="min-w-0">
+              <div class="text-xs sm:text-sm font-black text-slate-900">سجل الإنجاز (التكاليف السابقة)</div>
+              <div id="sup-student-ach-summary-line" class="text-[11px] text-stone-500 font-semibold tabular-nums">
+                مجتاز ${achSummary.passedCount} من ${achSummary.totalCount}${achSummary.failedCount > 0 ? ` · غير مجتاز ${achSummary.failedCount}` : ''}
+              </div>
+            </div>
+          </div>
+          <div class="flex items-center gap-1.5 shrink-0">
+            <span class="text-[11px] font-bold text-blue-900">${canManageEnrollment ? 'تحديد الاجتياز' : 'عرض السجل'}</span>
+            <svg class="w-4 h-4 text-stone-400 group-hover:text-blue-900 transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"/>
+            </svg>
+          </div>
+        </button>
+
         <!-- 1. Attendance Record Section (Neutral gray on 0, red/amber only on >0) -->
         <div class="bg-slate-50 p-4 rounded-xl border border-slate-200 space-y-3">
-          <h4 class="text-xs font-bold text-slate-700 uppercase tracking-wider">سجل الحضور والغياب (الأحد والثلاثاء والخميسية)</h4>
+          <h4 class="text-xs font-bold text-slate-700 uppercase tracking-wider">سجل الحضور والغياب (لقاءات الأحد والثلاثاء والخميس)</h4>
           <div class="grid grid-cols-3 gap-2 text-center text-xs">
             <!-- Present: Green always -->
             <div class="p-2.5 rounded-xl bg-emerald-100/70 text-emerald-900 border border-emerald-200/60">
@@ -4741,18 +4703,41 @@ export const SupervisorView = {
             </div>
           </div>
 
-          <!-- Absence Dates List -->
+          <!-- Absence Dates Collapsible Dropdown -->
           <div>
-            <div class="text-xs font-semibold text-slate-600 mb-1">تواريخ الغياب المسجلة:</div>
             ${att.absenceDates.length === 0 ? `
-              <div class="text-xs text-emerald-700">لا يوجد أي تسجيل غياب لهذا الطالب (سجل ممتاز).</div>
+              <div class="text-xs font-medium text-emerald-700">لا يوجد أي تسجيل غياب لهذا الطالب (سجل ممتاز).</div>
             ` : `
-              <div class="flex flex-wrap gap-1.5">
-                ${att.absenceDates.map(dateStr => `
-                  <span class="inline-flex items-center text-xs font-mono font-medium text-red-800 bg-red-100/80 px-2 py-0.5 rounded-md">
-                    ${Utils.formatDateArabic(dateStr)}
-                  </span>
-                `).join('')}
+              <div class="rounded-xl border border-slate-200 bg-white overflow-hidden">
+                <button
+                  type="button"
+                  id="sup-student-abs-dates-toggle"
+                  aria-expanded="false"
+                  aria-controls="sup-student-abs-dates-body"
+                  class="w-full min-h-[42px] px-3 py-2 flex items-center justify-between gap-2 text-right hover:bg-stone-50 transition-colors cursor-pointer"
+                >
+                  <div class="flex items-center gap-2 min-w-0">
+                    <span class="text-xs font-bold text-slate-700">تواريخ الغياب المسجلة</span>
+                    <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold font-mono tabular-nums bg-rose-50 text-rose-700 border border-rose-200/80">
+                      <bdi dir="ltr">${att.absenceDates.length}</bdi>
+                    </span>
+                  </div>
+                  <div class="flex items-center gap-1.5 shrink-0 text-stone-500">
+                    <span id="sup-student-abs-dates-label" class="text-[11px] font-semibold">عرض</span>
+                    <svg id="sup-student-abs-dates-chevron" class="w-4 h-4 transition-transform duration-200" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/>
+                    </svg>
+                  </div>
+                </button>
+                <div id="sup-student-abs-dates-body" class="hidden px-3 pb-3 pt-2.5 border-t border-slate-100 bg-stone-50/60 max-h-44 overflow-y-auto">
+                  <div class="flex flex-wrap gap-1.5">
+                    ${att.absenceDates.map(dateStr => `
+                      <span class="inline-flex items-center text-xs font-mono font-medium text-rose-800 bg-rose-50 border border-rose-200/70 px-2 py-0.5 rounded-md">
+                        ${Utils.formatDateArabic(dateStr)}
+                      </span>
+                    `).join('')}
+                  </div>
+                </div>
               </div>
             `}
           </div>
@@ -4846,12 +4831,25 @@ export const SupervisorView = {
       </div>
     `;
 
-    // Hook Supervisor Reset Student Enrollment Button
+    // Hook Supervisor Achievement Record Button («سجل الإنجاز»)
+    let currentAchievementRecord = achievementRecord;
+    modalContent.querySelector('#sup-open-student-achievement-btn')?.addEventListener('click', () => {
+      this.openStudentAchievementModal(student, currentAchievementRecord, canManageEnrollment, (updatedRec) => {
+        currentAchievementRecord = updatedRec;
+        const nextSum = AchievementService.summarize(updatedRec);
+        const summaryLineEl = modalContent.querySelector('#sup-student-ach-summary-line');
+        if (summaryLineEl) {
+          summaryLineEl.textContent = `مجتاز ${nextSum.passedCount} من ${nextSum.totalCount}${nextSum.failedCount > 0 ? ` · غير مجتاز ${nextSum.failedCount}` : ''}`;
+        }
+      });
+    });
+
+    // Hook Supervisor Reset Student Enrollment Button (edit current cycle)
     modalContent.querySelector('#sup-reset-student-enrollment-btn')?.addEventListener('click', async () => {
-      const ok = await Utils.confirm(`هل ترغب في إعادة فتح جدول تسجيل التكاليف للطالب «${student.name}» ليتمكن من اختيار تكاليفه مجدداً؟`, 'إعادة فتح التسجيل');
+      const ok = await Utils.confirm(`هل ترغب في إعادة فتح تسجيل الدورة الحالية للطالب «${student.name}» ليتمكن من تعديل اختياراته؟`, 'إعادة فتح التعديل');
       if (!ok) return;
       try {
-        await UserService.resetStudentEnrollment(student.id);
+        await AssignmentRegistrationService.reopenRegistration(student.id, { archiveAsNewCycle: false });
         Utils.showToast('تمت إعادة فتح التسجيل للطالب بنجاح ✓', 'success');
         await this.loadAll();
         await this.openStudentDetailModal(student.id);
@@ -4859,6 +4857,44 @@ export const SupervisorView = {
         Utils.showToast(err?.message || 'تعذّر إعادة فتح التسجيل', 'error');
       }
     });
+
+    // Hook Supervisor Archive & Start New Cycle Button for this Student
+    modalContent.querySelector('#sup-new-cycle-student-btn')?.addEventListener('click', async () => {
+      const ok = await Utils.confirm(
+        `سيتم أرشفة تكاليف الدورة الحالية للطالب «${student.name}» بشكل دائم وإقفالها فلا يختارها مجدداً، ثم فتح دورة تسجيل جديدة له لاختيار تكاليف جديدة من القائمة. هل تريد المتابعة؟`,
+        'بدء دورة تسجيل جديدة للطالب'
+      );
+      if (!ok) return;
+      try {
+        await AssignmentRegistrationService.startNewCycleForStudent(student.id, studentReg);
+        Utils.showToast('تمت أرشفة الدورة السابقة وفتح دورة تسجيل جديدة للطالب ✓', 'success');
+        await this.loadAll();
+        await this.openStudentDetailModal(student.id);
+      } catch (err) {
+        Utils.showToast(err?.message || 'تعذّر بدء دورة جديدة للطالب', 'error');
+      }
+    });
+
+    // Hook Absence Dates Dropdown Toggle
+    const absToggleBtn = modalContent.querySelector('#sup-student-abs-dates-toggle');
+    if (absToggleBtn) {
+      absToggleBtn.addEventListener('click', () => {
+        const bodyEl = modalContent.querySelector('#sup-student-abs-dates-body');
+        const labelEl = modalContent.querySelector('#sup-student-abs-dates-label');
+        const chevEl = modalContent.querySelector('#sup-student-abs-dates-chevron');
+        if (!bodyEl) return;
+        const willOpen = bodyEl.classList.contains('hidden');
+        bodyEl.classList.toggle('hidden', !willOpen);
+        absToggleBtn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+        if (labelEl) labelEl.textContent = willOpen ? 'إخفاء' : 'عرض';
+        if (chevEl) {
+          chevEl.setAttribute(
+            'class',
+            willOpen ? 'w-4 h-4 transition-transform duration-200 rotate-180' : 'w-4 h-4 transition-transform duration-200'
+          );
+        }
+      });
+    }
 
     // Hook Accordion Toggles
     modalContent.querySelectorAll('.accordion-toggle-btn').forEach(btn => {
@@ -4900,6 +4936,173 @@ export const SupervisorView = {
         closeModal();
       }
     };
+  },
+
+  /**
+   * Open Student Achievement Record Modal («سجل الإنجاز») for General Supervisor to toggle مجتاز / غير مجتاز
+   */
+  openStudentAchievementModal(student, initialRecord, canEdit = false, onUpdated = null) {
+    let existing = document.getElementById('sup-student-achievement-modal');
+    if (existing) existing.remove();
+
+    const modal = document.createElement('div');
+    modal.id = 'sup-student-achievement-modal';
+    modal.className = 'fixed inset-0 z-[1100] flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs';
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
+    modal.setAttribute('aria-label', 'سجل إنجاز الطالب');
+
+    let currentRecord = {
+      studentId: student.id,
+      statuses: { ...(initialRecord?.statuses || {}) },
+      updatedAt: initialRecord?.updatedAt || null
+    };
+    let saveNoteText = '';
+    let isSaving = false;
+
+    const closeModal = () => {
+      document.removeEventListener('keydown', onEsc);
+      modal.remove();
+    };
+    const onEsc = (e) => {
+      if (e.key === 'Escape') closeModal();
+    };
+    document.addEventListener('keydown', onEsc);
+    modal.addEventListener('click', (e) => {
+      if (e.target === modal) closeModal();
+    });
+
+    const renderModal = () => {
+      const summary = AchievementService.summarize(currentRecord);
+      const statuses = summary.statuses;
+
+      const rowsHtml = AchievementService.ITEMS.map((item, idx) => {
+        const st = statuses[item.id] || null;
+        const isPassed = st === 'passed';
+        const isFailed = st === 'failed';
+
+        const controlsHtml = canEdit
+          ? `
+            <div class="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                data-ach-item="${item.id}"
+                data-ach-val="passed"
+                class="sup-ach-toggle-btn px-2.5 py-1.5 min-h-[34px] rounded-lg text-xs font-bold border transition-all cursor-pointer whitespace-nowrap ${
+                  isPassed
+                    ? 'bg-emerald-700 text-white border-emerald-700 shadow-2xs'
+                    : 'bg-white text-slate-700 border-stone-300 hover:bg-emerald-50 hover:border-emerald-300 hover:text-emerald-900'
+                }"
+              >مجتاز</button>
+              <button
+                type="button"
+                data-ach-item="${item.id}"
+                data-ach-val="failed"
+                class="sup-ach-toggle-btn px-2.5 py-1.5 min-h-[34px] rounded-lg text-xs font-bold border transition-all cursor-pointer whitespace-nowrap ${
+                  isFailed
+                    ? 'bg-rose-700 text-white border-rose-700 shadow-2xs'
+                    : 'bg-white text-slate-700 border-stone-300 hover:bg-rose-50 hover:border-rose-300 hover:text-rose-900'
+                }"
+              >غير مجتاز</button>
+            </div>
+          `
+          : (isPassed
+            ? '<span class="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200 whitespace-nowrap">مجتاز</span>'
+            : (isFailed
+              ? '<span class="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-rose-50 text-rose-800 border border-rose-200 whitespace-nowrap">غير مجتاز</span>'
+              : '<span class="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-stone-100 text-stone-600 border border-stone-200 whitespace-nowrap">لم يُحدَّد</span>'));
+
+        return `
+          <div class="px-4 py-3 flex items-center justify-between gap-3 bg-white">
+            <div class="flex items-center gap-2.5 min-w-0">
+              <span class="w-6 h-6 rounded-lg bg-stone-100 text-stone-600 text-[11px] font-black flex items-center justify-center tabular-nums shrink-0">${idx + 1}</span>
+              <span class="text-xs sm:text-sm font-bold text-slate-900 truncate">${Utils.escapeHtml(item.title)}</span>
+            </div>
+            ${controlsHtml}
+          </div>
+        `;
+      }).join('');
+
+      modal.innerHTML = `
+        <div class="bg-white rounded-3xl max-w-xl w-full max-h-[88vh] flex flex-col shadow-2xl border border-stone-200 overflow-hidden text-slate-900">
+          <!-- Header -->
+          <div class="px-5 py-4 border-b border-stone-200 flex items-start justify-between gap-3 shrink-0">
+            <div class="space-y-0.5 min-w-0">
+              <div class="flex items-center gap-2 flex-wrap">
+                <h3 class="text-base sm:text-lg font-black text-slate-900">سجل الإنجاز</h3>
+                ${saveNoteText ? `<span class="text-[11px] font-bold px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-800 border border-emerald-200">${Utils.escapeHtml(saveNoteText)}</span>` : ''}
+              </div>
+              <p class="text-xs text-stone-500 font-semibold truncate">${Utils.escapeHtml(student.name || '')}</p>
+            </div>
+            <button type="button" id="sup-ach-modal-close" class="w-9 h-9 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-600 font-bold text-lg flex items-center justify-center cursor-pointer shrink-0" aria-label="إغلاق">&times;</button>
+          </div>
+
+          <!-- Summary Strip -->
+          <div class="px-5 py-3 bg-stone-50/80 border-b border-stone-200/80 flex items-center justify-between gap-2 flex-wrap text-xs font-bold shrink-0">
+            <div class="flex items-center gap-2 flex-wrap">
+              <span class="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 tabular-nums">مجتاز: ${summary.passedCount}</span>
+              <span class="px-2.5 py-1 rounded-lg bg-rose-50 text-rose-800 border border-rose-200 tabular-nums">غير مجتاز: ${summary.failedCount}</span>
+              <span class="px-2.5 py-1 rounded-lg bg-stone-100 text-stone-600 border border-stone-200 tabular-nums">لم يُحدَّد: ${summary.pendingCount}</span>
+            </div>
+            ${canEdit ? '<span class="text-[11px] text-stone-500 font-medium">يُحفظ الاختيار تلقائياً</span>' : ''}
+          </div>
+
+          <!-- Items List -->
+          <div class="p-4 sm:p-5 overflow-y-auto flex-1 bg-stone-50/40">
+            <div class="rounded-2xl border border-stone-200 overflow-hidden divide-y divide-stone-100 bg-white">
+              ${rowsHtml}
+            </div>
+          </div>
+
+          <!-- Footer -->
+          <div class="px-5 py-3 border-t border-stone-200 bg-white flex justify-end shrink-0">
+            <button type="button" id="sup-ach-modal-done" class="px-4 py-2 min-h-[38px] text-xs font-bold text-slate-700 bg-stone-100 hover:bg-stone-200 rounded-xl transition-colors cursor-pointer">إغلاق</button>
+          </div>
+        </div>
+      `;
+
+      modal.querySelector('#sup-ach-modal-close')?.addEventListener('click', closeModal);
+      modal.querySelector('#sup-ach-modal-done')?.addEventListener('click', closeModal);
+
+      if (canEdit) {
+        modal.querySelectorAll('.sup-ach-toggle-btn').forEach(btn => {
+          btn.addEventListener('click', async () => {
+            if (isSaving) return;
+            const itemId = btn.dataset.achItem;
+            const clickedVal = btn.dataset.achVal;
+            const prevStatuses = { ...currentRecord.statuses };
+            const nextVal = prevStatuses[itemId] === clickedVal ? null : clickedVal;
+
+            // Optimistic UI update
+            const optimisticStatuses = { ...prevStatuses };
+            if (nextVal) optimisticStatuses[itemId] = nextVal;
+            else delete optimisticStatuses[itemId];
+
+            currentRecord = { ...currentRecord, statuses: optimisticStatuses };
+            saveNoteText = 'جارٍ الحفظ...';
+            isSaving = true;
+            renderModal();
+
+            try {
+              const saved = await AchievementService.setItemStatus(student.id, itemId, nextVal, prevStatuses);
+              currentRecord = saved;
+              saveNoteText = 'تم الحفظ ✓';
+              if (typeof onUpdated === 'function') onUpdated(saved);
+            } catch (err) {
+              currentRecord = { ...currentRecord, statuses: prevStatuses };
+              saveNoteText = '';
+              Utils.showToast(err?.message || 'تعذّر حفظ حالة الاجتياز', 'error');
+            } finally {
+              isSaving = false;
+              renderModal();
+            }
+          });
+        });
+      }
+    };
+
+    document.body.appendChild(modal);
+    renderModal();
   },
 
   /**
@@ -5109,17 +5312,21 @@ export const SupervisorView = {
   /**
    * Open Assignment Create / Edit Modal
    */
-  async openAssignmentModal(assignmentId = null) {
+  async openAssignmentModal(assignmentId = null, presetType = null, presetCategory = '') {
     this.editingAssignmentId = assignmentId;
     const modal = document.getElementById('asg-form-modal');
     const titleEl = document.getElementById('asg-form-title');
     if (!modal) return;
 
     const unified = await AssignmentService.getUnifiedDates();
+    const initialType = AssignmentService.isValidAssignmentType(presetType) ? presetType : 'مقروء';
+    const initialCategory = AssignmentService.sanitizeCategory(presetCategory, initialType);
 
     let asg = {
       title: '',
-      assignmentType: 'مسموع',
+      assignmentType: initialType,
+      category: initialCategory,
+      hours: '', // لا توجد قيمة افتراضية — يكتبها المشرف بنفسه
       level: '',
       published: false,
       description: '',
@@ -5130,8 +5337,7 @@ export const SupervisorView = {
       points: 50,
       active: true,
       subtasks: [
-        { id: 'sub_1', title: 'المهمة الأولى', points: 25 },
-        { id: 'sub_2', title: 'المهمة الثانية', points: 25 }
+        { id: 'sub_1', title: 'إنجاز التكليف', points: 50 }
       ]
     };
 
@@ -5139,13 +5345,19 @@ export const SupervisorView = {
       const found = await AssignmentService.getAssignmentById(assignmentId);
       if (found) {
         asg = JSON.parse(JSON.stringify(found));
-        asg.assignmentType = AssignmentService.getAssignmentType(found);
+        const normalizedType = AssignmentService.getAssignmentType(found);
+        asg.assignmentType = AssignmentService.isValidAssignmentType(normalizedType) ? normalizedType : 'مقروء';
+        asg.category = AssignmentService.getAssignmentCategory(found);
+        const existingHours = AssignmentService.getAssignmentHours(found);
+        asg.hours = existingHours !== null ? AssignmentService.formatHoursNumber(existingHours) : '';
         asg.level = String(found.level || '').trim();
-        asg.published = AssignmentService.isPublished(found);
+        asg.published = found.published !== false;
       }
       titleEl.textContent = 'تعديل التكليف';
     } else {
-      titleEl.textContent = 'إضافة تكليف جديد';
+      titleEl.textContent = presetCategory
+        ? `إضافة كتاب جديد (${presetCategory})`
+        : (presetType ? `إضافة تكليف جديد (${initialType})` : 'إضافة تكليف جديد');
     }
 
     this.currentFormData = asg;
@@ -5181,29 +5393,29 @@ export const SupervisorView = {
     if (!body) return;
 
     const asg = this.currentFormData;
-    const existingTypes = AssignmentService.getDistinctTypes(this.cachedAssignments || []);
-    const typeChoices = Array.from(new Set([...AssignmentService.DEFAULT_TYPES, ...existingTypes]));
-    const currentType = String(asg.assignmentType || '').trim() || 'مسموع';
-    const isPublishedNow = asg.published === true;
+    const officialTypes = AssignmentService.ASSIGNMENT_TYPES;
+    const currentType = officialTypes.includes(asg.assignmentType) ? asg.assignmentType : 'مقروء';
+    const currentCategory = AssignmentService.sanitizeCategory(asg.category, currentType);
+    const categorySuggestions = AssignmentService.getReadingCategorySuggestions(this.cachedAssignments || []);
+    const currentHoursStr = asg.hours !== undefined && asg.hours !== null ? String(asg.hours) : '';
 
     body.innerHTML = `
       <form id="asg-editor-form" class="space-y-4" novalidate>
         <div>
-          <label class="block text-xs font-semibold text-slate-700 mb-1">اسم التكليف *</label>
+          <label for="asg-input-title" class="block text-xs font-bold text-slate-800 mb-1">اسم التكليف *</label>
           <input type="text" id="asg-input-title" required value="${Utils.escapeHtml(asg.title)}" class="w-full text-xs sm:text-sm p-2.5 rounded-xl border border-slate-300 focus:ring-2 focus:ring-blue-900 focus:outline-hidden" placeholder="مثال: مختصر الأسماء والصفات">
         </div>
 
-        <!-- Type & Optional Level -->
+        <!-- Official Type & Required Hours Weight -->
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 rounded-2xl bg-stone-50/90 border border-stone-200/90">
           <div class="space-y-1.5">
             <label for="asg-input-type" class="block text-xs font-bold text-slate-900">نوع التكليف *</label>
-            <input type="text" id="asg-input-type" list="asg-modal-type-list" required value="${Utils.escapeHtml(currentType)}" class="w-full text-xs sm:text-sm p-2.5 rounded-xl bg-white border border-slate-300 focus:ring-2 focus:ring-blue-900 focus:outline-hidden font-bold" placeholder="مسموع / مقروء / محفوظ / مسموع 2...">
-            <datalist id="asg-modal-type-list">
-              ${typeChoices.map(t => `<option value="${Utils.escapeHtml(t)}">`).join('')}
-            </datalist>
+            <select id="asg-input-type" required class="w-full text-xs sm:text-sm p-2.5 rounded-xl bg-white border border-slate-300 focus:ring-2 focus:ring-blue-900 focus:outline-hidden font-bold text-slate-900">
+              ${officialTypes.map(t => `<option value="${Utils.escapeHtml(t)}" ${currentType === t ? 'selected' : ''}>${Utils.escapeHtml(t)}</option>`).join('')}
+            </select>
             <div class="flex items-center gap-1.5 flex-wrap pt-0.5">
-              ${typeChoices.map(t => `
-                <button type="button" data-quick-type="${Utils.escapeHtml(t)}" class="asg-quick-type-btn px-2 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+              ${officialTypes.map(t => `
+                <button type="button" data-quick-type="${Utils.escapeHtml(t)}" class="asg-quick-type-btn px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
                   currentType === t
                     ? 'bg-blue-900 text-white border-blue-900'
                     : 'bg-white text-slate-700 border-stone-200 hover:bg-stone-100'
@@ -5213,67 +5425,88 @@ export const SupervisorView = {
           </div>
 
           <div class="space-y-1.5">
-            <label for="asg-input-level" class="block text-xs font-bold text-slate-900">
-              <span>المستوى</span>
-              <span class="text-[11px] font-normal text-stone-500"> (اختياري)</span>
+            <label for="asg-input-hours" class="block text-xs font-bold text-slate-900">
+              <span>الوزن بالساعات *</span>
             </label>
-            <input type="text" id="asg-input-level" value="${Utils.escapeHtml(asg.level || '')}" class="w-full text-xs sm:text-sm p-2.5 rounded-xl bg-white border border-slate-300 focus:ring-2 focus:ring-blue-900 focus:outline-hidden" placeholder="تظهر علامة (-) إن تُرك فارغاً">
-            <p class="text-[11px] text-stone-500 leading-snug">مثال: المستوى الأول، المبتدئ، أو اتركه فارغاً.</p>
+            <input
+              type="text"
+              inputmode="decimal"
+              id="asg-input-hours"
+              required
+              value="${Utils.escapeHtml(currentHoursStr)}"
+              class="w-full text-xs sm:text-sm p-2.5 rounded-xl bg-white border border-slate-300 focus:ring-2 focus:ring-blue-900 focus:outline-hidden font-black tabular-nums text-slate-950"
+              placeholder="اكتب الوزن بالساعات (مثال: 1.5 أو 3)"
+            >
           </div>
         </div>
 
-        <div>
-          <label class="block text-xs font-semibold text-slate-700 mb-1">وصف التكليف</label>
-          <textarea id="asg-input-desc" rows="2" class="w-full text-xs sm:text-sm p-2.5 rounded-xl border border-slate-300 focus:ring-blue-900 focus:outline-hidden" placeholder="وصف موجز">${Utils.escapeHtml(asg.description || '')}</textarea>
+        <!-- Optional Reading Folder / Category (shown only when type is مقروء) -->
+        <div id="asg-category-wrap" class="${currentType === 'مقروء' ? '' : 'hidden'} p-3.5 rounded-2xl bg-blue-50/45 border border-blue-200/80 space-y-2">
+          <div class="flex items-center justify-between gap-2">
+            <label for="asg-input-category" class="block text-xs font-bold text-slate-900">المجلد / التصنيف داخل المقروء (اختياري)</label>
+            <button type="button" id="asg-clear-category-btn" class="${currentCategory ? '' : 'hidden'} text-[11px] font-bold text-stone-500 hover:text-slate-900 cursor-pointer">مسح التصنيف</button>
+          </div>
+          <input
+            type="text"
+            id="asg-input-category"
+            maxlength="80"
+            value="${Utils.escapeHtml(currentCategory)}"
+            class="w-full text-xs sm:text-sm p-2.5 rounded-xl bg-white border border-slate-300 focus:ring-2 focus:ring-blue-900 focus:outline-hidden font-semibold text-slate-900"
+            placeholder="اكتب اسم المجلد أو اختر من التصنيفات أدناه (مثال: كتب التاريخ والسير)"
+          >
+          <div class="flex items-center gap-1.5 flex-wrap pt-0.5">
+            ${categorySuggestions.map(cat => `
+              <button type="button" data-quick-cat="${Utils.escapeHtml(cat)}" class="asg-quick-cat-btn px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                currentCategory === cat
+                  ? 'bg-blue-900 text-white border-blue-900'
+                  : 'bg-white text-slate-700 border-stone-200 hover:bg-blue-50 hover:border-blue-300'
+              }">${Utils.escapeHtml(cat)}</button>
+            `).join('')}
+          </div>
         </div>
 
-        <div>
-          <label class="block text-xs font-semibold text-slate-700 mb-1 flex items-center justify-between">
-            <span>رابط المصدر</span>
-            <span class="text-[11px] text-slate-500 font-normal">اختياري</span>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label for="asg-input-desc" class="block text-xs font-semibold text-slate-700 mb-1">وصف التكليف (اختياري)</label>
+            <textarea id="asg-input-desc" rows="2" class="w-full text-xs sm:text-sm p-2.5 rounded-xl border border-slate-300 focus:ring-blue-900 focus:outline-hidden" placeholder="وصف موجز">${Utils.escapeHtml(asg.description || '')}</textarea>
+          </div>
+          <div>
+            <label for="asg-input-source-url" class="block text-xs font-semibold text-slate-700 mb-1">رابط المصدر (اختياري)</label>
+            <input type="text" id="asg-input-source-url" value="${Utils.escapeHtml(asg.sourceUrl || '')}" class="w-full text-xs sm:text-sm p-2.5 rounded-xl border border-slate-300 focus:ring-blue-900 focus:outline-hidden" placeholder="https://...">
+          </div>
+        </div>
+
+        <!-- Publish / Draft Status Toggle -->
+        <div class="flex items-center justify-between gap-3 p-3.5 rounded-2xl bg-stone-50/90 border border-stone-200/90">
+          <div class="min-w-0">
+            <div class="text-xs font-bold text-slate-900">حالة النشر للطلاب</div>
+            <div id="asg-published-hint" class="text-[11px] font-medium mt-0.5 ${asg.published ? 'text-emerald-700' : 'text-stone-500'}">
+              ${asg.published ? 'منشور — ظاهر للطلاب في شاشة التسجيل' : 'مسودة — مخفي عن الطلاب حتى يتم نشره'}
+            </div>
+          </div>
+          <label class="relative inline-flex items-center cursor-pointer shrink-0 select-none" aria-label="تبديل حالة النشر بين منشور ومسودة">
+            <input type="checkbox" id="asg-input-published" class="sr-only peer" ${asg.published ? 'checked' : ''}>
+            <div class="w-11 h-6 bg-stone-300 peer-focus:outline-hidden peer-focus:ring-2 peer-focus:ring-blue-900/30 rounded-full peer peer-checked:bg-emerald-600 transition-colors after:content-[''] after:absolute after:top-0.5 after:right-0.5 after:bg-white after:rounded-full after:h-5 after:w-5 after:shadow-xs after:transition-transform peer-checked:after:-translate-x-5"></div>
           </label>
-          <input type="text" id="asg-input-source-url" value="${Utils.escapeHtml(asg.sourceUrl || '')}" class="w-full text-xs sm:text-sm p-2.5 rounded-xl border border-slate-300 focus:ring-blue-900 focus:border-blue-900 focus:outline-hidden" placeholder="https://... (رابط المادة، Drive، أو يوتيوب)">
         </div>
 
-        <!-- Hidden unified date & base points fields (100 points auto-distributed per student enrollment) -->
         <input type="hidden" id="asg-input-start" value="${asg.startDate || ''}">
         <input type="hidden" id="asg-input-end" value="${asg.endDate || ''}">
         <input type="hidden" id="asg-input-points" value="${Number(asg.points) || 50}">
 
         <!-- Subtasks Builder -->
         <div class="pt-3 border-t border-slate-200">
-          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 mb-3">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-2.5">
             <div>
-              <div class="flex items-center gap-2 flex-wrap">
-                <span class="text-xs font-bold text-slate-900">قائمة المهام الفرعية للتكليف</span>
-                <span class="text-[11px] font-mono px-2 py-0.5 rounded-md hidden" id="subtasks-points-sum-label"></span>
-              </div>
-              <p class="text-[11px] text-slate-500 mt-0.5">قسم التكليف إلى مهام فرعية لمتابعة تقدم الطالب خطوة بخطوة (تتوزع نقاطها تلقائياً بالتساوي عند اعتماد الطالب)</p>
+              <span class="text-xs font-bold text-slate-900">المهام الفرعية لمتابعة الإنجاز (اختياري)</span>
+              <span class="text-[11px] font-mono px-2 py-0.5 rounded-md hidden" id="subtasks-points-sum-label"></span>
             </div>
-            <div class="flex items-center gap-2 self-start sm:self-auto shrink-0">
-              <button type="button" id="btn-add-subtask" class="px-3 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg border border-slate-300 transition-colors cursor-pointer shadow-2xs">
-                + مهمة فرعية
-              </button>
-            </div>
+            <button type="button" id="btn-add-subtask" class="px-3 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg border border-slate-300 transition-colors cursor-pointer self-start sm:self-auto">
+              + مهمة فرعية
+            </button>
           </div>
 
-          <div id="subtasks-list-container" class="space-y-2 max-h-[220px] overflow-y-auto pr-1">
-            <!-- Subtask items -->
-          </div>
-        </div>
-
-        <!-- Publish State Toggle Switch -->
-        <div class="p-3.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-3">
-          <div>
-            <div class="text-xs font-bold text-slate-900">نشر التكليف للطلاب</div>
-            <div class="text-[11px] text-slate-500 mt-0.5" id="asg-active-desc">
-              ${isPublishedNow ? 'منشور ويظهر في جدول تسجيل الطلاب' : 'محفوظ كمسودة حتى تضغط «نشر للطلاب»'}
-            </div>
-          </div>
-          <label class="relative inline-flex items-center cursor-pointer shrink-0">
-            <input type="checkbox" id="asg-input-active" class="sr-only peer" ${isPublishedNow ? 'checked' : ''}>
-            <div class="w-11 h-6 bg-slate-300 peer-focus:outline-hidden rounded-full peer peer-checked:after:translate-x-full rtl:peer-checked:after:-translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:start-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-blue-900 shadow-2xs"></div>
-          </label>
+          <div id="subtasks-list-container" class="space-y-2 max-h-[180px] overflow-y-auto pr-1"></div>
         </div>
 
         <!-- Action Buttons -->
@@ -5295,13 +5528,43 @@ export const SupervisorView = {
       }
     };
 
-    // Quick Type Chip Buttons -> Fill Type Input
-    const typeInputEl = body.querySelector('#asg-input-type');
+    const typeSelectEl = body.querySelector('#asg-input-type');
+    const categoryWrapEl = body.querySelector('#asg-category-wrap');
+    const categoryInputEl = body.querySelector('#asg-input-category');
+    const clearCategoryBtn = body.querySelector('#asg-clear-category-btn');
+
+    const syncQuickCategoryButtons = () => {
+      const val = (categoryInputEl?.value || '').trim();
+      if (clearCategoryBtn) clearCategoryBtn.classList.toggle('hidden', !val);
+      body.querySelectorAll('.asg-quick-cat-btn').forEach(btn => {
+        const selected = btn.dataset.quickCat === val;
+        btn.className = `asg-quick-cat-btn px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+          selected
+            ? 'bg-blue-900 text-white border-blue-900'
+            : 'bg-white text-slate-700 border-stone-200 hover:bg-blue-50 hover:border-blue-300'
+        }`;
+      });
+    };
+
+    body.querySelectorAll('.asg-quick-cat-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        if (categoryInputEl) categoryInputEl.value = btn.dataset.quickCat || '';
+        syncQuickCategoryButtons();
+      });
+    });
+    categoryInputEl?.addEventListener('input', syncQuickCategoryButtons);
+    clearCategoryBtn?.addEventListener('click', () => {
+      if (categoryInputEl) categoryInputEl.value = '';
+      syncQuickCategoryButtons();
+      categoryInputEl?.focus();
+    });
+
     const syncQuickTypeButtons = () => {
-      const val = (typeInputEl?.value || '').trim();
+      const val = (typeSelectEl?.value || '').trim();
+      if (categoryWrapEl) categoryWrapEl.classList.toggle('hidden', val !== 'مقروء');
       body.querySelectorAll('.asg-quick-type-btn').forEach(btn => {
         const selected = btn.dataset.quickType === val;
-        btn.className = `asg-quick-type-btn px-2 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+        btn.className = `asg-quick-type-btn px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
           selected
             ? 'bg-blue-900 text-white border-blue-900'
             : 'bg-white text-slate-700 border-stone-200 hover:bg-stone-100'
@@ -5311,49 +5574,45 @@ export const SupervisorView = {
 
     body.querySelectorAll('.asg-quick-type-btn').forEach(btn => {
       btn.addEventListener('click', () => {
-        if (typeInputEl) typeInputEl.value = btn.dataset.quickType || '';
+        if (typeSelectEl) typeSelectEl.value = btn.dataset.quickType || 'مقروء';
         syncQuickTypeButtons();
       });
     });
-    typeInputEl?.addEventListener('input', syncQuickTypeButtons);
+    typeSelectEl?.addEventListener('change', syncQuickTypeButtons);
 
-    // Attach publish toggle description update
-    const activeToggle = body.querySelector('#asg-input-active');
-    const activeDesc = body.querySelector('#asg-active-desc');
-    if (activeToggle && activeDesc) {
-      activeToggle.addEventListener('change', (e) => {
-        activeDesc.textContent = e.target.checked
-          ? 'منشور ويظهر في جدول تسجيل الطلاب'
-          : 'محفوظ كمسودة حتى تضغط «نشر للطلاب»';
-      });
-    }
+    const publishedToggleEl = body.querySelector('#asg-input-published');
+    const publishedHintEl = body.querySelector('#asg-published-hint');
+    publishedToggleEl?.addEventListener('change', () => {
+      const isPub = Boolean(publishedToggleEl.checked);
+      if (publishedHintEl) {
+        publishedHintEl.textContent = isPub
+          ? 'منشور — ظاهر للطلاب في شاشة التسجيل'
+          : 'مسودة — مخفي عن الطلاب حتى يتم نشره';
+        publishedHintEl.className = `text-[11px] font-medium mt-0.5 ${isPub ? 'text-emerald-700' : 'text-stone-500'}`;
+      }
+    });
 
-    const cancelBtn = body.querySelector('#asg-form-cancel-btn');
-    if (cancelBtn) {
-      cancelBtn.addEventListener('click', (e) => {
-        e.preventDefault();
-        closeAssignmentModal();
-      });
-    }
+    body.querySelector('#asg-form-cancel-btn')?.addEventListener('click', (e) => {
+      e.preventDefault();
+      closeAssignmentModal();
+    });
 
-    const addSubtaskBtn = body.querySelector('#btn-add-subtask');
-    if (addSubtaskBtn) {
-      addSubtaskBtn.addEventListener('click', () => {
-        this.syncSubtasksFromInputs();
-        const count = this.currentFormData.subtasks.length + 1;
-        this.currentFormData.subtasks.push({
-          id: `sub_${Date.now()}_${count}`,
-          title: `المهمة ${count}`,
-          points: 10
-        });
-        this.renderSubtaskRows();
+    body.querySelector('#btn-add-subtask')?.addEventListener('click', () => {
+      this.syncSubtasksFromInputs();
+      const count = this.currentFormData.subtasks.length + 1;
+      this.currentFormData.subtasks.push({
+        id: `sub_${Date.now()}_${count}`,
+        title: `المهمة ${count}`,
+        points: 10
       });
-    }
+      this.renderSubtaskRows();
+    });
 
     const form = body.querySelector('#asg-editor-form');
     if (form) {
       form.addEventListener('submit', async (e) => {
         e.preventDefault();
+        const saveBtn = document.getElementById('asg-form-save-btn');
         try {
           const titleInput = document.getElementById('asg-input-title');
           const title = (titleInput?.value || '').trim();
@@ -5364,13 +5623,19 @@ export const SupervisorView = {
           }
 
           const assignmentType = (document.getElementById('asg-input-type')?.value || '').trim();
-          if (!assignmentType) {
-            Utils.showToast('يرجى إدخال نوع التكليف (مثال: مسموع، مقروء، محفوظ)', 'warning');
-            document.getElementById('asg-input-type')?.focus();
+          if (!AssignmentService.isValidAssignmentType(assignmentType)) {
+            Utils.showToast('يرجى اختيار نوع التكليف (إجباري / مقروء / مسموع / محفوظ)', 'warning');
             return;
           }
 
-          const level = (document.getElementById('asg-input-level')?.value || '').trim();
+          const hoursInput = document.getElementById('asg-input-hours');
+          const parsedHours = AssignmentService.parsePositiveHours(hoursInput?.value || '');
+          if (parsedHours === null) {
+            Utils.showToast('يرجى إدخال الوزن بالساعات كرقم موجب أكبر من صفر (مثال: 1.5 أو 3)', 'warning');
+            hoursInput?.focus();
+            return;
+          }
+
           const description = (document.getElementById('asg-input-desc')?.value || '').trim();
           let sourceUrl = (document.getElementById('asg-input-source-url')?.value || '').trim();
           if (sourceUrl && !sourceUrl.startsWith('http://') && !sourceUrl.startsWith('https://')) {
@@ -5379,10 +5644,8 @@ export const SupervisorView = {
           const sourceType = sourceUrl ? 'link' : 'none';
           const startDate = document.getElementById('asg-input-start')?.value || this.currentFormData.startDate || '2026-09-01';
           const endDate = document.getElementById('asg-input-end')?.value || this.currentFormData.endDate || '2026-10-30';
-          const isPublished = Boolean(document.getElementById('asg-input-active')?.checked);
 
           this.syncSubtasksFromInputs();
-
           if (this.currentFormData.subtasks.length === 0) {
             this.currentFormData.subtasks = [{
               id: `sub_${Date.now()}_1`,
@@ -5391,33 +5654,60 @@ export const SupervisorView = {
             }];
           }
 
+          const category = AssignmentService.sanitizeCategory(
+            document.getElementById('asg-input-category')?.value || '',
+            assignmentType
+          );
+
+          const isPublishedChecked = Boolean(document.getElementById('asg-input-published')?.checked);
+
           const payload = {
             title,
             assignmentType,
-            level,
+            category,
+            hours: parsedHours,
+            level: '',
             description,
             sourceType,
             sourceUrl,
             startDate,
             endDate,
-            published: isPublished,
-            active: isPublished,
+            published: isPublishedChecked,
+            active: true,
             subtasks: this.currentFormData.subtasks
           };
 
-          if (this.editingAssignmentId) {
-            await AssignmentService.updateAssignment(this.editingAssignmentId, payload);
-            Utils.showToast('تم حفظ وتحديث التكليف بنجاح', 'success');
-          } else {
-            await AssignmentService.createAssignment(payload, true);
-            Utils.showToast(isPublished ? 'تمت إضافة ونشر التكليف بنجاح ✓' : 'تمت إضافة التكليف للجدول كمسودة ✓', 'success');
+          if (saveBtn) {
+            saveBtn.disabled = true;
+            saveBtn.textContent = 'جاري الحفظ...';
           }
 
+          if (this.editingAssignmentId) {
+            await AssignmentService.updateAssignment(this.editingAssignmentId, payload);
+            Utils.showToast('تم حفظ وتحديث التكليف بنجاح ✓', 'success');
+          } else {
+            await AssignmentService.createAssignment(payload);
+            Utils.showToast(
+              isPublishedChecked
+                ? `تم حفظ ونشر التكليف في قسم «${assignmentType}» ✓`
+                : `تم حفظ التكليف كمسودة في قسم «${assignmentType}»`,
+              'success'
+            );
+          }
+
+          SupervisorCatalogUI.openTypes.add(assignmentType);
+          if (assignmentType === 'مقروء' && category) {
+            SupervisorCatalogUI.openFolders.add(category);
+          }
           closeAssignmentModal();
           await this.loadAll();
         } catch (err) {
           console.error('Assignment save error:', err);
           Utils.showToast(err.message || 'حدث خطأ أثناء حفظ التكليف', 'error');
+          if (saveBtn) {
+            saveBtn.disabled = false;
+            saveBtn.textContent = 'حفظ التكليف';
+          }
         }
       });
     }
@@ -5740,6 +6030,11 @@ export const SupervisorView = {
 
     // Presets (concise to fit 50/150 limits cleanly)
     const NOTIF_PRESETS = {
+      deadline_near: {
+        label: 'قرب انتهاء المهلة',
+        title: 'قرب انتهاء مهلة تسجيل التكاليف',
+        body: 'حيّاكم الله يا شباب التأهيل، نذكّركم بسرعة استكمال تسجيل تكاليفكم في المنصة قبل إغلاق فترة التسجيل.'
+      },
       reminder: {
         label: 'تذكير بإنجاز التكاليف',
         title: 'تذكير بإنجاز التكاليف',

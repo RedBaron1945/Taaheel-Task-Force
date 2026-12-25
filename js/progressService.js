@@ -8,17 +8,35 @@ import { AssignmentService } from './assignmentService.js';
 import { UserService } from './userService.js';
 import { db, auth, collection, doc, setDoc, getDocs, query, where, onSnapshot } from './firebase.js';
 
+let progressLiveSynced = false;
+let allProgressLastFetchedAt = 0;
+let allProgressInFlight = null;
+const studentProgressLastFetchedAt = {};
+const studentProgressInFlight = {};
+const PROGRESS_CACHE_TTL_MS = 60000;
+
 export const ProgressService = {
   /**
    * Get all progress mappings: { [studentId]: { [assignmentId]: [subtaskId, ...] } }
-   * Employs Fast-Timeout Race for slow internet: returns local cache in <= 1200ms
+   * Reuses live snapshot cache (0 reads) when subscribeToProgress is active.
    */
-  async getAllProgress() {
+  async getAllProgress({ forceRefresh = false } = {}) {
     const local = Storage.getProgress() || {};
+
+    if (!forceRefresh && (progressLiveSynced || (allProgressLastFetchedAt > 0 && Date.now() - allProgressLastFetchedAt < PROGRESS_CACHE_TTL_MS))) {
+      return local;
+    }
+
+    if (!auth.currentUser) return local;
+
+    if (!forceRefresh && allProgressInFlight) {
+      return allProgressInFlight;
+    }
 
     const fetchRemote = async () => {
       try {
         const snapshot = await getDocs(collection(db, 'progress'));
+        allProgressLastFetchedAt = Date.now();
         const remoteProgress = {};
         snapshot.forEach(docSnap => {
           const data = docSnap.data();
@@ -47,29 +65,40 @@ export const ProgressService = {
     const timeoutMs = hasLocal ? 300 : 1200;
     const timeout = new Promise((resolve) => setTimeout(() => resolve(local), timeoutMs));
 
-    try {
-      return await Promise.race([fetchRemote(), timeout]);
-    } catch (_) {
-      return local;
-    }
+    const run = Promise.race([fetchRemote(), timeout])
+      .catch(() => local)
+      .finally(() => {
+        if (allProgressInFlight === run) allProgressInFlight = null;
+      });
+    allProgressInFlight = run;
+    return run;
   },
 
   /**
    * Get progress mappings for a single student using a scoped Firestore query
    */
-  async getStudentProgress(studentId) {
+  async getStudentProgress(studentId, { forceRefresh = false } = {}) {
     if (!studentId) return {};
     const local = Storage.getProgress() || {};
     const localStudent = local[studentId] || {};
 
+    if (!forceRefresh && (progressLiveSynced || (studentProgressLastFetchedAt[studentId] && Date.now() - studentProgressLastFetchedAt[studentId] < PROGRESS_CACHE_TTL_MS))) {
+      return localStudent;
+    }
+
     if (!auth.currentUser) {
       return localStudent;
+    }
+
+    if (!forceRefresh && studentProgressInFlight[studentId]) {
+      return studentProgressInFlight[studentId];
     }
 
     const fetchRemote = async () => {
       try {
         const q = query(collection(db, 'progress'), where('studentId', '==', studentId));
         const snapshot = await getDocs(q);
+        studentProgressLastFetchedAt[studentId] = Date.now();
         const studentRemote = {};
         snapshot.forEach(docSnap => {
           const data = docSnap.data();
@@ -94,11 +123,13 @@ export const ProgressService = {
     const timeoutMs = hasLocal ? 300 : 1200;
     const timeout = new Promise((resolve) => setTimeout(() => resolve(localStudent), timeoutMs));
 
-    try {
-      return await Promise.race([fetchRemote(), timeout]);
-    } catch (_) {
-      return localStudent;
-    }
+    const run = Promise.race([fetchRemote(), timeout])
+      .catch(() => localStudent)
+      .finally(() => {
+        if (studentProgressInFlight[studentId] === run) delete studentProgressInFlight[studentId];
+      });
+    studentProgressInFlight[studentId] = run;
+    return run;
   },
 
   /**
@@ -144,6 +175,8 @@ export const ProgressService = {
             remoteProgress[data.studentId][data.assignmentId] = data.completedSubtaskIds || [];
           }
         });
+        progressLiveSynced = true;
+        allProgressLastFetchedAt = Date.now();
 
         const newHash = JSON.stringify(remoteProgress);
         if (newHash !== lastProgressHash) {
@@ -169,6 +202,7 @@ export const ProgressService = {
     window.addEventListener('progress-updated', handleLocalUpdate);
 
     return () => {
+      progressLiveSynced = false;
       if (unsubscribe) unsubscribe();
       window.removeEventListener('progress-updated', handleLocalUpdate);
     };
@@ -228,13 +262,13 @@ export const ProgressService = {
    * Calculate summary statistics for a student based strictly on their confirmed enrolled assignments
    * with 100 points distributed evenly across their chosen assignments.
    */
-  async calculateStudentStats(studentId, assignments = null, studentObj = undefined) {
+  async calculateStudentStats(studentId, assignments = null, studentObj = undefined, registration = null) {
     const rawAssignments = assignments || (await AssignmentService.getAllAssignments());
     let resolvedStudent = (studentObj && typeof studentObj === 'object') ? studentObj : null;
     if (!resolvedStudent) {
       resolvedStudent = await UserService.getUserById(studentId);
     }
-    const allAssignments = AssignmentService.getStudentEffectiveAssignments(rawAssignments, resolvedStudent);
+    const allAssignments = AssignmentService.getStudentEffectiveAssignments(rawAssignments, resolvedStudent, registration);
     const studentProgress = await this.getStudentProgress(studentId);
 
     let totalEarnedPoints = 0;
@@ -304,7 +338,7 @@ export const ProgressService = {
   /**
    * Alias for getStudentOverallStats
    */
-  async getStudentOverallStats(studentId, assignments = null, studentObj = undefined) {
-    return this.calculateStudentStats(studentId, assignments, studentObj);
+  async getStudentOverallStats(studentId, assignments = null, studentObj = undefined, registration = null) {
+    return this.calculateStudentStats(studentId, assignments, studentObj, registration);
   }
 };

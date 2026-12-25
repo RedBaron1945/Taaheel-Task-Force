@@ -53,7 +53,13 @@ export const isDeletedStudent = (u) => {
       normName.includes('حسينخضر') ||
       normName.includes('محمدعبدالفتاحنوح') ||
       normName.includes('سعيدباعطيه') ||
-      normName.includes('سعيدباعطية')
+      normName.includes('سعيدباعطية') ||
+      normName.includes('عبداللهالصبياني') ||
+      name.includes('الصبياني') ||
+      normName.includes('فارسسكندر') ||
+      normName.includes('فارساسكندر') ||
+      normName.includes('فارسإسكندر') ||
+      name.includes('سكندر')
     ) return true;
     if (
       email.includes('sFtURW5zOSPu68halRL3u6IoZB03') ||
@@ -64,7 +70,9 @@ export const isDeletedStudent = (u) => {
       lowerEmail.includes('lysyjhmeqvn1q10zlpekuzfwxdq2') ||
       lowerEmail.includes('snpnopfc9lxiyk8unz2i96rsn283') ||
       lowerEmail.includes('p7c4kpvtwtv16pboflzvjhpbdks2') ||
-      lowerEmail.includes('wibsrtylllhugr5kfv5ct9yfann2')
+      lowerEmail.includes('wibsrtylllhugr5kfv5ct9yfann2') ||
+      lowerEmail.includes('s6rfyhng2atsq27gvgkgph4owg83') ||
+      lowerEmail.includes('udizbwik0xscjx34beqyjsxhgyc2')
     ) return true;
     
     // Ensure Abdulrahman Bawazir has strictly ONE record: the new one (8GqPbLceefR8mfVBLzKPCMGmIUj2)

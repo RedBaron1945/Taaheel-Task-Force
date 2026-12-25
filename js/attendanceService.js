@@ -14,6 +14,8 @@ import {
   setDoc, 
   deleteDoc,
   getDocs, 
+  query,
+  where,
   onSnapshot,
   writeBatch,
   auth
@@ -28,6 +30,14 @@ async function ensureAuthReady() {
 }
 
 let attendanceUnsubscribe = null;
+let studentAttendanceUnsubscribe = null;
+let allAttendanceLiveSynced = false;
+let allAttendanceLastFetchedAt = 0;
+let allAttendanceInFlight = null;
+let studentAttendanceLiveId = null;
+const studentAttendanceLastFetchedAt = {};
+const studentAttendanceInFlight = {};
+const ATTENDANCE_CACHE_TTL_MS = 90000;
 let autoSyncInterval = null;
 let isSyncing = false;
 let syncState = {
@@ -103,11 +113,18 @@ export const AttendanceService = {
    * Employs Fast-Timeout Race for slow internet: returns local cache in <= 1200ms
    * while continuing background synchronization.
    */
-  async getAllAttendance() {
+  async getAllAttendance({ forceRefresh = false } = {}) {
     const local = (Storage.getAttendance() || []).filter(r => !isDeletedStudent(r.studentId));
+
+    if (!forceRefresh && (allAttendanceLiveSynced || (allAttendanceLastFetchedAt > 0 && Date.now() - allAttendanceLastFetchedAt < ATTENDANCE_CACHE_TTL_MS))) {
+      return local;
+    }
+    if (!auth.currentUser) return local;
+    if (!forceRefresh && allAttendanceInFlight) return allAttendanceInFlight;
 
     const fetchRemote = async () => {
       const snapshot = await getDocs(collection(db, 'attendance'));
+      allAttendanceLastFetchedAt = Date.now();
       const remoteRecords = [];
       snapshot.forEach(docSnap => {
         const data = docSnap.data();
@@ -130,12 +147,16 @@ export const AttendanceService = {
     const timeoutMs = (local && local.length > 0) ? 300 : 1200;
     const timeout = new Promise((resolve) => setTimeout(() => resolve(local), timeoutMs));
 
-    try {
-      return await Promise.race([fetchRemote(), timeout]);
-    } catch (err) {
-      console.warn('Firestore attendance fetch warning, using local cache:', err);
-      return local;
-    }
+    const run = Promise.race([fetchRemote(), timeout])
+      .catch((err) => {
+        console.warn('Firestore attendance fetch warning, using local cache:', err);
+        return local;
+      })
+      .finally(() => {
+        if (allAttendanceInFlight === run) allAttendanceInFlight = null;
+      });
+    allAttendanceInFlight = run;
+    return run;
   },
 
   /**
@@ -389,12 +410,15 @@ export const AttendanceService = {
     if (attendanceUnsubscribe) {
       attendanceUnsubscribe();
       attendanceUnsubscribe = null;
+      allAttendanceLiveSynced = false;
     }
 
     let lastDataHash = '';
 
     try {
       attendanceUnsubscribe = onSnapshot(collection(db, 'attendance'), (snapshot) => {
+        allAttendanceLiveSynced = true;
+        allAttendanceLastFetchedAt = Date.now();
         const remoteRecords = [];
         snapshot.forEach(docSnap => {
           const data = docSnap.data();
@@ -427,11 +451,193 @@ export const AttendanceService = {
     window.addEventListener('attendance-updated', handleLocalUpdate);
 
     return () => {
+      allAttendanceLiveSynced = false;
       if (attendanceUnsubscribe) {
         attendanceUnsubscribe();
         attendanceUnsubscribe = null;
       }
       window.removeEventListener('attendance-updated', handleLocalUpdate);
+    };
+  },
+
+  /**
+   * Compute summary stats from a list of a single student's attendance records
+   */
+  _summarizeStudentRecords(studentId, studentRecords = []) {
+    let presentCount = 0;
+    let excusedCount = 0;
+    let absentCount = 0;
+    let monthlyPresentCount = 0;
+    let monthlyExcusedCount = 0;
+    let monthlyAbsentCount = 0;
+    const absenceDates = [];
+    const excusedDates = [];
+    const presentDates = [];
+    const presentRecords = [];
+    const absentRecords = [];
+    const excusedRecords = [];
+
+    const now = new Date();
+    const currentMonthPrefix = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+
+    (studentRecords || []).forEach(r => {
+      const entry = {
+        date: String(r.date || ''),
+        notes: typeof r.notes === 'string' ? r.notes.trim() : ''
+      };
+      const isCurrentMonth = entry.date.startsWith(currentMonthPrefix);
+      if (r.status === 'present') {
+        presentCount++;
+        if (isCurrentMonth) monthlyPresentCount++;
+        if (entry.date) presentDates.push(entry.date);
+        presentRecords.push(entry);
+      } else if (r.status === 'excused') {
+        excusedCount++;
+        if (isCurrentMonth) monthlyExcusedCount++;
+        if (entry.date) excusedDates.push(entry.date);
+        excusedRecords.push(entry);
+      } else if (r.status === 'absent') {
+        absentCount++;
+        if (isCurrentMonth) monthlyAbsentCount++;
+        if (entry.date) absenceDates.push(entry.date);
+        absentRecords.push(entry);
+      }
+    });
+
+    const sortNewestFirst = (a, b) => String(b.date || '').localeCompare(String(a.date || ''));
+    absenceDates.sort().reverse();
+    excusedDates.sort().reverse();
+    presentDates.sort().reverse();
+    presentRecords.sort(sortNewestFirst);
+    absentRecords.sort(sortNewestFirst);
+    excusedRecords.sort(sortNewestFirst);
+
+    const totalRecorded = presentCount + excusedCount + absentCount;
+    const monthlyTotalRecorded = monthlyPresentCount + monthlyExcusedCount + monthlyAbsentCount;
+    const attendanceRate = totalRecorded > 0
+      ? Math.round((presentCount / totalRecorded) * 100)
+      : 100;
+
+    return {
+      studentId,
+      totalRecorded,
+      presentCount,
+      excusedCount,
+      absentCount,
+      monthlyTotalRecorded,
+      monthlyPresentCount,
+      monthlyExcusedCount,
+      monthlyAbsentCount,
+      absenceDates,
+      excusedDates,
+      presentDates,
+      presentRecords,
+      absentRecords,
+      excusedRecords,
+      attendanceRate
+    };
+  },
+
+  _studentCacheKey(studentId) {
+    return `taheel_student_attendance_v1_${studentId}`;
+  },
+
+  getCachedStudentAttendanceSummary(studentId) {
+    if (!studentId) return this._summarizeStudentRecords('', []);
+    try {
+      const raw = localStorage.getItem(this._studentCacheKey(studentId));
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          return this._summarizeStudentRecords(studentId, parsed);
+        }
+      }
+    } catch (_) {}
+    const localAll = (Storage.getAttendance() || []).filter(r => r.studentId === studentId);
+    return this._summarizeStudentRecords(studentId, localAll);
+  },
+
+  /**
+   * Student-scoped attendance summary query (uses where('studentId', '==', uid) so Firestore rules allow students to read their own records)
+   */
+  async getStudentAttendanceSummary(studentId, { forceRefresh = false } = {}) {
+    await ensureAuthReady();
+    const targetId = String(studentId || auth.currentUser?.uid || '').trim();
+    if (!targetId) return this._summarizeStudentRecords('', []);
+
+    const fallback = this.getCachedStudentAttendanceSummary(targetId);
+    if (!forceRefresh && (studentAttendanceLiveId === targetId || (studentAttendanceLastFetchedAt[targetId] && Date.now() - studentAttendanceLastFetchedAt[targetId] < ATTENDANCE_CACHE_TTL_MS))) {
+      return fallback;
+    }
+    if (!auth.currentUser) return fallback;
+    if (!forceRefresh && studentAttendanceInFlight[targetId]) {
+      return studentAttendanceInFlight[targetId];
+    }
+
+    const run = (async () => {
+      try {
+        const q = query(collection(db, 'attendance'), where('studentId', '==', targetId));
+        const snapshot = await getDocs(q);
+        studentAttendanceLastFetchedAt[targetId] = Date.now();
+        const records = [];
+        snapshot.forEach(docSnap => {
+          records.push({ id: docSnap.id, ...docSnap.data() });
+        });
+        try {
+          localStorage.setItem(this._studentCacheKey(targetId), JSON.stringify(records));
+        } catch (_) {}
+        return this._summarizeStudentRecords(targetId, records);
+      } catch (err) {
+        console.warn('Student attendance fetch notice, using cache:', err);
+        return fallback;
+      } finally {
+        if (studentAttendanceInFlight[targetId] === run) delete studentAttendanceInFlight[targetId];
+      }
+    })();
+    studentAttendanceInFlight[targetId] = run;
+    return run;
+  },
+
+  /**
+   * Realtime listener scoped strictly to a single student's attendance records
+   */
+  subscribeToStudentAttendance(studentId, callback) {
+    if (studentAttendanceUnsubscribe) {
+      try { studentAttendanceUnsubscribe(); } catch (_) {}
+      studentAttendanceUnsubscribe = null;
+      studentAttendanceLiveId = null;
+    }
+    const targetId = String(studentId || auth.currentUser?.uid || '').trim();
+    if (!targetId || !auth.currentUser) return () => {};
+
+    try {
+      const q = query(collection(db, 'attendance'), where('studentId', '==', targetId));
+      studentAttendanceUnsubscribe = onSnapshot(q, (snapshot) => {
+        studentAttendanceLiveId = targetId;
+        studentAttendanceLastFetchedAt[targetId] = Date.now();
+        const records = [];
+        snapshot.forEach(docSnap => {
+          records.push({ id: docSnap.id, ...docSnap.data() });
+        });
+        try {
+          localStorage.setItem(this._studentCacheKey(targetId), JSON.stringify(records));
+        } catch (_) {}
+        if (callback) {
+          callback(this._summarizeStudentRecords(targetId, records));
+        }
+      }, (err) => {
+        console.warn('Student realtime attendance listener notice:', err);
+      });
+    } catch (err) {
+      console.warn('Failed to attach student attendance onSnapshot listener:', err);
+    }
+
+    return () => {
+      studentAttendanceLiveId = null;
+      if (studentAttendanceUnsubscribe) {
+        try { studentAttendanceUnsubscribe(); } catch (_) {}
+        studentAttendanceUnsubscribe = null;
+      }
     };
   }
 };
