@@ -32,8 +32,14 @@ export const SupervisorView = {
   manageAssignmentsSubTab: 'catalog', // 'catalog' | 'registrations'
   cachedAssignmentsConfig: null,
   cachedRegistrationsMap: {},
+  cachedAchievementRecordsMap: new Map(),
+  _achievementRecordsFetchedAt: 0,
+  _achievementRecordsLoading: false,
   selectedMahadFilter: 'all', // 'all' or mahadId
   assignmentsBreakdownMahadFilter: 'all', // 'all' or mahadId for التكاليف في أرقام
+  memorizationLogFilter: 'all', // 'all' | 'passed' | 'not_passed'
+  memorizationLogSearch: '',
+  memorizationLogItemFilter: 'all', // 'all' or AchievementService item.id
   manageAssignmentsTypeFilter: 'all', // 'all' or assignmentType
   followUpSubFilter: 'all', // 'all' | 'absent' | 'low_progress'
   lowProgressThreshold: 20, // default 20%
@@ -783,12 +789,35 @@ export const SupervisorView = {
     this.cachedAssignmentsConfig = AssignmentRegistrationService.getCachedConfig();
     this.cachedRegistrationsMap = AssignmentRegistrationService.getCachedAllRegistrations();
 
+    // Hydrate cached student achievement records synchronously for instant render
+    if (!this.cachedAchievementRecordsMap || !(this.cachedAchievementRecordsMap instanceof Map)) {
+      this.cachedAchievementRecordsMap = new Map();
+    }
+    if (this.cachedAchievementRecordsMap.size === 0 && cachedStudents.length > 0) {
+      cachedStudents.forEach(s => {
+        if (!s?.id) return;
+        const rec = AchievementService.getCachedRecord(s.id);
+        if (rec && Object.keys(rec.statuses || {}).length > 0) {
+          this.cachedAchievementRecordsMap.set(s.id, rec);
+        }
+      });
+    }
+
     if (cachedStudents.length > 0) {
       await this.processDatasets(cachedStudents, cachedAssignments, cachedAttendance, cachedProgress, cachedMahaden);
     }
 
     // Phase 2: Concurrent revalidation (0 reads if live-synced/fresh; full refresh if forceRefresh: true)
     try {
+      const shouldFetchAchievements =
+        forceRefresh ||
+        !this._achievementRecordsFetchedAt ||
+        (Date.now() - this._achievementRecordsFetchedAt > 120000);
+
+      if (shouldFetchAchievements) {
+        this._achievementRecordsLoading = true;
+      }
+
       const [
         freshStudents,
         freshAssignments,
@@ -796,7 +825,8 @@ export const SupervisorView = {
         freshProgress,
         freshMahaden,
         freshConfig,
-        freshRegistrations
+        freshRegistrations,
+        freshAchievements
       ] = await Promise.all([
         UserService.getStudents(null, { forceRefresh }),
         AssignmentService.getAllAssignments({ forceRefresh }),
@@ -804,12 +834,23 @@ export const SupervisorView = {
         ProgressService.getAllProgress({ forceRefresh }),
         UserService.getMahaden(),
         AssignmentRegistrationService.getConfig({ forceRefresh }).catch(() => this.cachedAssignmentsConfig),
-        AssignmentRegistrationService.getAllRegistrations({ forceRefresh }).catch(() => this.cachedRegistrationsMap)
+        AssignmentRegistrationService.getAllRegistrations({ forceRefresh }).catch(() => this.cachedRegistrationsMap),
+        shouldFetchAchievements
+          ? AchievementService.getAllStudentRecords().then(map => {
+              this._achievementRecordsFetchedAt = Date.now();
+              return map;
+            }).catch(() => this.cachedAchievementRecordsMap)
+          : Promise.resolve(this.cachedAchievementRecordsMap)
       ]);
+      this._achievementRecordsLoading = false;
       this.cachedAssignmentsConfig = freshConfig || this.cachedAssignmentsConfig;
       this.cachedRegistrationsMap = freshRegistrations || {};
+      if (freshAchievements instanceof Map) {
+        this.cachedAchievementRecordsMap = freshAchievements;
+      }
       await this.processDatasets(freshStudents, freshAssignments, freshAttendance, freshProgress, freshMahaden);
     } catch (err) {
+      this._achievementRecordsLoading = false;
       console.warn('Supervisor background sync notice:', err);
     }
   },
@@ -1184,6 +1225,13 @@ export const SupervisorView = {
       regSummaryEl.innerHTML = `المسجّلون: <strong class="font-mono font-bold text-slate-700 tabular-nums"><bdi dir="ltr">${registeredStudentsCount}</bdi> من <bdi dir="ltr">${students.length}</bdi></strong>`;
     }
 
+    const hasAchievementData = Boolean(
+      this.cachedAchievementRecordsMap instanceof Map &&
+      Array.from(this.cachedAchievementRecordsMap.values()).some(
+        rec => Object.keys(rec?.statuses || {}).length > 0
+      )
+    );
+
     this.cachedAggregates = studentAggregates;
     this.cachedAssignments = assignments;
     this.cachedMahadenStats = mahadenStats;
@@ -1192,7 +1240,7 @@ export const SupervisorView = {
     this.cachedSectionAvailability = {
       leaderboard: students.length > 0,
       mahaden_comparison: mahadenStats.length > 0 && students.length > 0,
-      assignments_breakdown: hasProgressData,
+      assignments_breakdown: hasProgressData || hasAchievementData || students.length > 0,
       statistics: totalSessions > 0
     };
 
@@ -3640,6 +3688,383 @@ export const SupervisorView = {
   },
 
   /**
+   * Build «سجل انجاز المحفوظ» dataset (fully passed vs non-passed with missing items)
+   */
+  getMemorizationAchievementData(mahadId = this.assignmentsBreakdownMahadFilter) {
+    const rawAggregates = this.cachedAggregates || [];
+    const mahaden = this.cachedMahaden || [];
+    let effectiveMahadId = mahadId || 'all';
+    if (effectiveMahadId !== 'all' && !mahaden.some(m => m.id === effectiveMahadId)) {
+      effectiveMahadId = 'all';
+    }
+
+    const scopedAggregates = effectiveMahadId === 'all'
+      ? rawAggregates
+      : rawAggregates.filter(agg => agg?.student?.mahadId === effectiveMahadId);
+
+    const items = AchievementService.ITEMS || [];
+    const totalItems = items.length;
+    const recordsMap = this.cachedAchievementRecordsMap instanceof Map
+      ? this.cachedAchievementRecordsMap
+      : new Map();
+
+    const passedStudents = [];
+    const notPassedStudents = [];
+    const missingCountByItemId = {};
+    items.forEach(it => { missingCountByItemId[it.id] = 0; });
+
+    for (const agg of scopedAggregates) {
+      const student = agg?.student;
+      if (!student || !student.id) continue;
+      const record = recordsMap.get(student.id) || AchievementService.getCachedRecord(student.id);
+      const summary = AchievementService.summarize(record);
+      const statuses = summary.statuses || {};
+
+      const missingItems = [];
+      for (const item of items) {
+        const st = statuses[item.id] || null;
+        if (st !== 'passed') {
+          missingItems.push({
+            id: item.id,
+            title: item.title,
+            status: st === 'failed' ? 'failed' : 'pending'
+          });
+          missingCountByItemId[item.id] = (missingCountByItemId[item.id] || 0) + 1;
+        }
+      }
+
+      const entry = {
+        student,
+        record,
+        passedCount: summary.passedCount,
+        failedCount: summary.failedCount,
+        pendingCount: summary.pendingCount,
+        totalItems,
+        missingItems,
+        isFullyPassed: totalItems > 0 && missingItems.length === 0
+      };
+
+      if (entry.isFullyPassed) {
+        passedStudents.push(entry);
+      } else {
+        notPassedStudents.push(entry);
+      }
+    }
+
+    const byNameAr = (a, b) => String(a.student?.name || '').localeCompare(String(b.student?.name || ''), 'ar');
+    passedStudents.sort(byNameAr);
+    notPassedStudents.sort((a, b) => {
+      if (a.missingItems.length !== b.missingItems.length) {
+        return a.missingItems.length - b.missingItems.length;
+      }
+      return byNameAr(a, b);
+    });
+
+    const totalStudents = passedStudents.length + notPassedStudents.length;
+    const completionPct = totalStudents > 0
+      ? Math.round((passedStudents.length / totalStudents) * 100)
+      : 0;
+
+    return {
+      items,
+      totalItems,
+      totalStudents,
+      passedStudents,
+      notPassedStudents,
+      passedCount: passedStudents.length,
+      notPassedCount: notPassedStudents.length,
+      completionPct,
+      missingCountByItemId
+    };
+  },
+
+  /**
+   * Render rows body for «سجل انجاز المحفوظ» (re-rendered smoothly on search/filter without losing input focus)
+   */
+  getMemorizationAchievementBodyHtml(memData) {
+    const q = String(this.memorizationLogSearch || '').trim().toLowerCase();
+    const filterMode = this.memorizationLogFilter || 'all';
+    const itemFilter = this.memorizationLogItemFilter || 'all';
+    const hasItemFilter = itemFilter !== 'all' && memData.items.some(it => it.id === itemFilter);
+    const activeItemObj = hasItemFilter ? memData.items.find(it => it.id === itemFilter) : null;
+
+    const matchesQuery = (entry) => {
+      if (!q) return true;
+      const name = String(entry.student?.name || '').toLowerCase();
+      const mahad = String(entry.student?.mahadName || '').toLowerCase();
+      const missingText = entry.missingItems.map(m => m.title.toLowerCase()).join(' ');
+      return name.includes(q) || mahad.includes(q) || missingText.includes(q);
+    };
+
+    const filteredPassed = hasItemFilter
+      ? []
+      : memData.passedStudents.filter(matchesQuery);
+
+    const filteredNotPassed = memData.notPassedStudents.filter(entry => {
+      if (hasItemFilter && !entry.missingItems.some(m => m.id === itemFilter)) return false;
+      return matchesQuery(entry);
+    });
+
+    const showPassedGroup = !hasItemFilter && (filterMode === 'all' || filterMode === 'passed');
+    const showNotPassedGroup = filterMode === 'all' || filterMode === 'not_passed';
+
+    if (memData.totalStudents === 0) {
+      return `
+        <div class="py-10 px-4 text-center text-xs sm:text-sm font-semibold text-stone-500">
+          لا يوجد طلاب في النطاق المحدد حالياً.
+        </div>
+      `;
+    }
+
+    if ((showPassedGroup ? filteredPassed.length : 0) === 0 && (showNotPassedGroup ? filteredNotPassed.length : 0) === 0) {
+      return `
+        <div class="py-10 px-4 text-center space-y-1">
+          <div class="text-sm font-bold text-slate-700">لا توجد نتائج مطابقة</div>
+          <p class="text-xs text-stone-500">جرّب تعديل نص البحث أو إلغاء التصفية لعرض جميع الطلاب.</p>
+        </div>
+      `;
+    }
+
+    const renderPassedRows = () => {
+      if (filteredPassed.length === 0) {
+        return `
+          <div class="px-4 py-5 text-center text-xs font-medium text-stone-500">
+            لا يوجد طلاب مجتازون كاملاً في هذه القائمة بعد.
+          </div>
+        `;
+      }
+      return `
+        <div class="divide-y divide-stone-100">
+          ${filteredPassed.map((entry, idx) => `
+            <button
+              type="button"
+              class="btn-mem-log-student w-full px-4 py-3 min-h-[54px] flex items-center justify-between gap-3 text-right hover:bg-stone-50/90 active:bg-stone-100/70 transition-colors cursor-pointer"
+              data-student-id="${Utils.escapeHtml(entry.student.id)}"
+              title="انقر لعرض أو تعديل سجل انجاز المحفوظ للطالب"
+            >
+              <div class="flex items-center gap-2.5 min-w-0">
+                <span class="text-[11px] font-mono font-bold text-stone-400 tabular-nums w-5 text-center shrink-0">${idx + 1}</span>
+                <div class="min-w-0">
+                  <div class="text-xs sm:text-sm font-bold text-slate-900 truncate">${Utils.escapeHtml(entry.student.name || '')}</div>
+                  <div class="text-[11px] text-stone-500 font-medium truncate tabular-nums">
+                    ${Utils.escapeHtml(entry.student.mahadName || 'غير محدد')}
+                    <span aria-hidden="true"> · </span>
+                    <span>${entry.passedCount} من ${entry.totalItems} متون</span>
+                  </div>
+                </div>
+              </div>
+              <div class="flex items-center gap-1.5 shrink-0">
+                <span class="text-xs font-extrabold text-emerald-700 whitespace-nowrap">مجتاز كاملاً ✓</span>
+                <svg class="w-3.5 h-3.5 text-stone-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"/></svg>
+              </div>
+            </button>
+          `).join('')}
+        </div>
+      `;
+    };
+
+    const renderNotPassedRows = () => {
+      if (filteredNotPassed.length === 0) {
+        return `
+          <div class="px-4 py-5 text-center text-xs font-semibold text-emerald-700">
+            ${hasItemFilter
+              ? `لا يوجد طلاب ينقصهم «${Utils.escapeHtml(activeItemObj?.title || '')}» ✓`
+              : 'جميع الطلاب في هذه القائمة مجتازون كاملاً ✓'}
+          </div>
+        `;
+      }
+      return `
+        <div class="divide-y divide-stone-100">
+          ${filteredNotPassed.map((entry, idx) => {
+            const missingCount = entry.missingItems.length;
+            const statusTone = entry.passedCount === 0 ? 'text-rose-700' : 'text-amber-800';
+            const missingHtml = entry.missingItems.map(m => {
+              const label = Utils.escapeHtml(m.title);
+              if (m.status === 'failed') {
+                return `<span class="text-rose-700 font-bold">${label} <span class="text-[11px] font-semibold">(غير مجتاز)</span></span>`;
+              }
+              return `<span class="text-slate-700 font-semibold">${label}</span>`;
+            }).join('<span class="text-stone-400">، </span>');
+
+            return `
+              <button
+                type="button"
+                class="btn-mem-log-student w-full px-4 py-3.5 min-h-[64px] text-right hover:bg-stone-50/90 active:bg-stone-100/70 transition-colors cursor-pointer block"
+                data-student-id="${Utils.escapeHtml(entry.student.id)}"
+                title="انقر لعرض أو تعديل سجل انجاز المحفوظ للطالب"
+              >
+                <div class="flex items-start justify-between gap-2.5">
+                  <div class="flex items-start gap-2.5 min-w-0">
+                    <span class="text-[11px] font-mono font-bold text-stone-400 tabular-nums w-5 text-center shrink-0 mt-0.5">${idx + 1}</span>
+                    <div class="min-w-0">
+                      <div class="text-xs sm:text-sm font-bold text-slate-900 truncate">${Utils.escapeHtml(entry.student.name || '')}</div>
+                      <div class="text-[11px] text-stone-500 font-medium truncate">
+                        ${Utils.escapeHtml(entry.student.mahadName || 'غير محدد')}
+                      </div>
+                    </div>
+                  </div>
+                  <div class="flex items-center gap-1.5 shrink-0 pt-0.5">
+                    <span class="text-[11px] sm:text-xs font-extrabold ${statusTone} tabular-nums whitespace-nowrap">
+                      <bdi dir="ltr">${entry.passedCount}/${entry.totalItems}</bdi> · ينقصه <bdi dir="ltr">${missingCount}</bdi>
+                    </span>
+                    <svg class="w-3.5 h-3.5 text-stone-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"/></svg>
+                  </div>
+                </div>
+                <div class="mt-2 pr-7 text-xs leading-relaxed break-words">
+                  <span class="text-stone-500 font-bold">ينقصه: </span>${missingHtml}
+                </div>
+              </button>
+            `;
+          }).join('')}
+        </div>
+      `;
+    };
+
+    return `
+      <div class="divide-y divide-stone-200/80">
+        ${showPassedGroup ? `
+          <div>
+            <div class="px-4 py-2.5 bg-emerald-50/45 border-b border-stone-100 flex items-center justify-between gap-2">
+              <div class="text-xs sm:text-sm font-black text-emerald-950 tabular-nums">
+                المجتازون كاملاً (<bdi dir="ltr">${filteredPassed.length}</bdi>)
+              </div>
+              <div class="text-[11px] font-semibold text-emerald-800/85 tabular-nums">
+                اجتازوا جميع المتون الـ <bdi dir="ltr">${memData.totalItems}</bdi>
+              </div>
+            </div>
+            ${renderPassedRows()}
+          </div>
+        ` : ''}
+
+        ${showNotPassedGroup ? `
+          <div>
+            <div class="px-4 py-2.5 bg-amber-50/45 border-b border-stone-100 flex items-center justify-between gap-2">
+              <div class="text-xs sm:text-sm font-black text-slate-900 tabular-nums">
+                غير المجتازين (<bdi dir="ltr">${filteredNotPassed.length}</bdi>)
+              </div>
+              <div class="text-[11px] font-semibold text-stone-600">
+                ${hasItemFilter ? `ينقصهم: ${Utils.escapeHtml(activeItemObj?.title || '')}` : 'مرتّبون حسب الأقل نقصاً'}
+              </div>
+            </div>
+            ${renderNotPassedRows()}
+          </div>
+        ` : ''}
+      </div>
+    `;
+  },
+
+  /**
+   * Render full «سجل انجاز المحفوظ» card inside «إنجاز التكاليف»
+   */
+  getMemorizationAchievementHtml() {
+    const memData = this.getMemorizationAchievementData(this.assignmentsBreakdownMahadFilter);
+    const filterMode = this.memorizationLogFilter || 'all';
+    const itemFilter = this.memorizationLogItemFilter || 'all';
+    const searchVal = String(this.memorizationLogSearch || '');
+    const isLoading = Boolean(this._achievementRecordsLoading && memData.passedCount === 0);
+
+    return `
+      <section id="section-memorization-achievement-log" class="rounded-2xl border border-stone-200 bg-white overflow-hidden shadow-2xs">
+        <!-- Header & Compact Summary -->
+        <div class="p-4 sm:p-5 space-y-3">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div class="space-y-1 min-w-0">
+              <h4 class="text-base sm:text-lg font-black text-slate-900 tracking-tight">سجل انجاز المحفوظ</h4>
+              <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs font-semibold text-stone-500 tabular-nums">
+                <span>المجتازون كاملاً: <strong class="font-extrabold text-emerald-700"><bdi dir="ltr">${memData.passedCount}</bdi></strong></span>
+                <span aria-hidden="true">·</span>
+                <span>غير المجتازين: <strong class="font-extrabold text-amber-800"><bdi dir="ltr">${memData.notPassedCount}</bdi></strong></span>
+                <span aria-hidden="true">·</span>
+                <span>نسبة الاجتياز الكامل: <strong class="font-extrabold text-slate-800"><bdi dir="ltr">${memData.completionPct}%</bdi></strong></span>
+              </div>
+            </div>
+            ${isLoading ? `<span class="text-xs font-semibold text-stone-400 whitespace-nowrap">جارٍ تحديث السجل...</span>` : ''}
+          </div>
+
+          <div class="w-full h-1.5 bg-stone-100 rounded-full overflow-hidden">
+            <div class="h-full bg-emerald-600 rounded-full transition-all duration-300" style="width: ${memData.completionPct}%"></div>
+          </div>
+        </div>
+
+        <!-- Interactive Segmented Filter Tabs + Search + Missing Matn Filter -->
+        <div class="px-4 sm:px-5 py-3 bg-stone-50/70 border-y border-stone-200/80 space-y-2.5">
+          <div class="flex items-center gap-1 p-1 rounded-xl bg-stone-200/60 overflow-x-auto no-scrollbar" role="tablist" aria-label="تصفية سجل انجاز المحفوظ">
+            <button
+              type="button"
+              role="tab"
+              aria-selected="${filterMode === 'all' ? 'true' : 'false'}"
+              data-mem-filter="all"
+              class="btn-mem-log-filter flex-1 min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-extrabold transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                filterMode === 'all'
+                  ? 'bg-white text-blue-950 shadow-2xs'
+                  : 'text-stone-600 hover:text-slate-900'
+              }"
+            >الكل (<bdi dir="ltr">${memData.totalStudents}</bdi>)</button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected="${filterMode === 'passed' ? 'true' : 'false'}"
+              data-mem-filter="passed"
+              class="btn-mem-log-filter flex-1 min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-extrabold transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                filterMode === 'passed'
+                  ? 'bg-white text-emerald-800 shadow-2xs'
+                  : 'text-stone-600 hover:text-slate-900'
+              }"
+            >المجتازون كاملاً (<bdi dir="ltr">${memData.passedCount}</bdi>)</button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected="${filterMode === 'not_passed' ? 'true' : 'false'}"
+              data-mem-filter="not_passed"
+              class="btn-mem-log-filter flex-1 min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-extrabold transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                filterMode === 'not_passed'
+                  ? 'bg-white text-amber-900 shadow-2xs'
+                  : 'text-stone-600 hover:text-slate-900'
+              }"
+            >غير المجتازين (<bdi dir="ltr">${memData.notPassedCount}</bdi>)</button>
+          </div>
+
+          <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+            <div class="relative flex-1 min-w-0">
+              <input
+                type="search"
+                id="mem-log-search"
+                value="${Utils.escapeHtml(searchVal)}"
+                placeholder="ابحث باسم الطالب أو المتن الناقص..."
+                class="w-full min-h-[40px] pr-9 pl-8 py-1.5 text-xs sm:text-sm rounded-xl bg-white border border-stone-200 focus:border-blue-900 focus:ring-2 focus:ring-blue-900/15 focus:outline-hidden text-slate-900 font-medium"
+              />
+              <span class="absolute right-3 top-1/2 -translate-y-1/2 text-stone-400 pointer-events-none" aria-hidden="true">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-4.35-4.35M10.5 18a7.5 7.5 0 110-15 7.5 7.5 0 010 15z"/></svg>
+              </span>
+              <button
+                type="button"
+                id="mem-log-search-clear"
+                class="${searchVal ? '' : 'hidden'} absolute left-2 top-1/2 -translate-y-1/2 w-7 h-7 flex items-center justify-center text-xs font-bold text-stone-500 hover:text-slate-900 rounded-md cursor-pointer"
+                aria-label="مسح البحث"
+              >✕</button>
+            </div>
+
+            <div class="flex items-center gap-1.5 bg-white border border-stone-200 rounded-xl px-2.5 min-h-[40px] shrink-0">
+              <label for="mem-log-item-filter" class="text-xs font-semibold text-stone-500 whitespace-nowrap shrink-0">المتن الناقص:</label>
+              <select id="mem-log-item-filter" class="bg-transparent text-xs font-bold text-slate-800 focus:outline-hidden cursor-pointer max-w-[190px] sm:max-w-[220px]">
+                <option value="all" ${itemFilter === 'all' ? 'selected' : ''}>كل المتون (${memData.totalItems})</option>
+                ${memData.items.map(it => `
+                  <option value="${it.id}" ${itemFilter === it.id ? 'selected' : ''}>${Utils.escapeHtml(it.title)} (${memData.missingCountByItemId[it.id] || 0})</option>
+                `).join('')}
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <!-- Students Lists Body -->
+        <div id="mem-log-body-slot">
+          ${this.getMemorizationAchievementBodyHtml(memData)}
+        </div>
+      </section>
+    `;
+  },
+
+  /**
    * Render HTML cards for Assignments In Numbers section (Mobile optimized, no total count)
    */
   getAssignmentsBreakdownHtml() {
@@ -3652,9 +4077,9 @@ export const SupervisorView = {
     const filteredStudentCount = (this.cachedAggregates || []).filter(a => !isMahadFiltered || a?.student?.mahadId === selectedMahadId).length;
 
     return `
-      <!-- القسم: التكاليف في أرقام (بطاقات متجاوبة مع الهاتف) -->
-      <div id="section-assignments-in-numbers" class="space-y-4">
-        <!-- Header Strip with Mahad Filter & Legend -->
+      <!-- القسم: إنجاز التكاليف -->
+      <div id="section-assignments-in-numbers" class="space-y-5">
+        <!-- Header Strip with Mahad Filter -->
         <div class="card p-4 sm:p-5 rounded-2xl border border-stone-200 bg-white flex flex-col lg:flex-row lg:items-center justify-between gap-3 shadow-2xs">
           <div class="flex flex-wrap items-center gap-2.5">
             <div class="flex items-center gap-2">
@@ -3679,7 +4104,7 @@ export const SupervisorView = {
             </div>
 
             ${isMahadFiltered ? `
-              <span class="text-[11px] font-bold text-blue-900 bg-blue-50/80 border border-blue-200 px-2.5 py-1 rounded-lg tabular-nums">
+              <span class="text-xs font-bold text-blue-900 tabular-nums">
                 ${Utils.escapeHtml(activeMahad?.name || '')} · ${filteredStudentCount} طالب
               </span>
               <button id="btn-asg-breakdown-clear-filter" type="button" class="text-xs text-blue-700 hover:text-blue-950 font-bold underline cursor-pointer px-1">
@@ -3689,121 +4114,146 @@ export const SupervisorView = {
           </div>
         </div>
 
+        <!-- سجل انجاز المحفوظ (المجتازون كاملاً وغير المجتازين وما ينقصهم) -->
+        ${this.getMemorizationAchievementHtml()}
+
         <!-- Assignments Cards Grid (Optimized for Mobile and Desktop) -->
-        ${assignmentsBreakdown.length === 0 ? `
-          <div class="py-12 text-center text-stone-400 bg-stone-50 rounded-2xl border border-stone-200">
-            <div class="text-sm font-bold text-stone-600">لا توجد تكاليف مسجلة في المنصة حالياً</div>
+        <div class="space-y-3">
+          <div class="flex items-center justify-between gap-2 px-1">
+            <h4 class="text-sm sm:text-base font-black text-slate-900">تفصيل تكاليف الدورة</h4>
+            <span class="text-xs font-semibold text-stone-500 tabular-nums">${assignmentsBreakdown.length} تكليف</span>
           </div>
-        ` : `
-          <div class="grid grid-cols-1 md:grid-cols-2 gap-3 sm:gap-4">
-            ${assignmentsBreakdown.map(item => `
-              <div class="card p-4 sm:p-5 rounded-2xl border border-stone-200 bg-white shadow-2xs hover:shadow-xs transition-shadow flex flex-col justify-between gap-3.5">
-                <!-- Top Section: Assignment Info & Progress -->
-                <div>
-                  <div class="flex items-start justify-between gap-3">
-                    <div class="flex items-start gap-2.5 min-w-0">
-                      <span class="w-7 h-7 rounded-xl bg-stone-100 text-stone-700 font-mono font-bold text-xs flex items-center justify-center shrink-0 border border-stone-200/80 mt-0.5">
-                        ${item.index}
-                      </span>
-                      <div class="min-w-0 space-y-1">
-                        <h4 class="font-bold text-slate-900 text-sm sm:text-base leading-snug break-words">
-                          ${Utils.escapeHtml(item.assignment.title)}
-                        </h4>
-                        <div class="flex items-center gap-1.5 flex-wrap text-[11px] font-semibold text-stone-500">
-                          <span class="text-blue-950 font-bold">${Utils.escapeHtml(AssignmentService.getAssignmentType(item.assignment))}</span>
-                          ${AssignmentService.getAssignmentLevel(item.assignment) !== '-' ? `<span aria-hidden="true">·</span><span>${Utils.escapeHtml(AssignmentService.getAssignmentLevel(item.assignment))}</span>` : ''}
-                          <span aria-hidden="true">·</span>
-                          <span class="tabular-nums">${item.totalCohortCount} طالب مسجّل</span>
+
+          ${assignmentsBreakdown.length === 0 ? `
+            <div class="py-10 text-center text-stone-400 bg-stone-50 rounded-2xl border border-stone-200">
+              <div class="text-sm font-bold text-stone-600">لا توجد تكاليف منشورة في الدورة الحالية بعد</div>
+            </div>
+          ` : `
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-3 sm:gap-4">
+              ${assignmentsBreakdown.map(item => `
+                <div class="card p-4 sm:p-5 rounded-2xl border border-stone-200 bg-white shadow-2xs hover:shadow-xs transition-shadow flex flex-col justify-between gap-3.5">
+                  <!-- Top Section: Assignment Info & Progress -->
+                  <div>
+                    <div class="flex items-start justify-between gap-3">
+                      <div class="flex items-start gap-2.5 min-w-0">
+                        <span class="w-7 h-7 rounded-xl bg-stone-100 text-stone-700 font-mono font-bold text-xs flex items-center justify-center shrink-0 border border-stone-200/80 mt-0.5">
+                          ${item.index}
+                        </span>
+                        <div class="min-w-0 space-y-1">
+                          <h4 class="font-bold text-slate-900 text-sm sm:text-base leading-snug break-words">
+                            ${Utils.escapeHtml(item.assignment.title)}
+                          </h4>
+                          <div class="flex items-center gap-1.5 flex-wrap text-[11px] font-semibold text-stone-500">
+                            <span class="text-blue-950 font-bold">${Utils.escapeHtml(AssignmentService.getAssignmentType(item.assignment))}</span>
+                            ${AssignmentService.getAssignmentLevel(item.assignment) !== '-' ? `<span aria-hidden="true">·</span><span>${Utils.escapeHtml(AssignmentService.getAssignmentLevel(item.assignment))}</span>` : ''}
+                            <span aria-hidden="true">·</span>
+                            <span class="tabular-nums">${item.totalCohortCount} طالب مسجّل</span>
+                          </div>
                         </div>
+                      </div>
+
+                      <!-- Completion Percentage -->
+                      <div class="shrink-0 text-left tabular-nums">
+                        <span class="text-xs font-mono font-black ${item.fullPct >= 70 ? 'text-emerald-700' : (item.fullPct >= 40 ? 'text-blue-900' : 'text-amber-800')}">
+                          ${item.fullPct}% <span class="text-[11px] font-sans font-bold">منجز</span>
+                        </span>
                       </div>
                     </div>
 
-                    <!-- Completion Percentage Badge -->
-                    <div class="shrink-0 text-left">
-                      <span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-xs font-mono font-black ${item.fullPct >= 70 ? 'text-emerald-800 bg-emerald-50 border border-emerald-200' : (item.fullPct >= 40 ? 'text-blue-900 bg-blue-50 border border-blue-200' : 'text-amber-800 bg-amber-50 border border-amber-200')}">
-                        <span>${item.fullPct}%</span>
-                        <span class="text-[11px] font-sans font-bold">منجز</span>
-                      </span>
+                    <!-- Visual Progress Bar -->
+                    <div class="mt-3">
+                      <div class="w-full bg-stone-100 rounded-full h-1.5 overflow-hidden">
+                        <div class="h-full rounded-full transition-all duration-500 ${item.fullPct >= 70 ? 'bg-emerald-600' : (item.fullPct >= 40 ? 'bg-blue-600' : 'bg-amber-500')}" style="width: ${item.fullPct}%"></div>
+                      </div>
                     </div>
                   </div>
 
-                  <!-- Visual Progress Bar -->
-                  <div class="mt-3">
-                    <div class="w-full bg-stone-100 rounded-full h-1.5 overflow-hidden">
-                      <div class="h-full rounded-full transition-all duration-500 ${item.fullPct >= 70 ? 'bg-emerald-600' : (item.fullPct >= 40 ? 'bg-blue-600' : 'bg-amber-500')}" style="width: ${item.fullPct}%"></div>
-                    </div>
+                  <!-- Bottom Section: 3 Touch-Friendly Interactive Status Buttons -->
+                  <div class="grid grid-cols-3 gap-2 pt-3 border-t border-stone-100">
+                    <!-- 1. المنجزون بالكامل -->
+                    <button type="button" 
+                      class="btn-asg-breakdown-cell flex flex-col items-center justify-center p-2.5 sm:p-3 rounded-xl bg-emerald-50 hover:bg-emerald-100 active:scale-[0.97] border border-emerald-200 text-emerald-950 transition-all cursor-pointer shadow-2xs group text-center"
+                      data-asg-id="${item.assignment.id}" 
+                      data-status="completed" 
+                      title="انقر لعرض قائمة الطلاب المنجزين بالكامل (${item.fullCount} طالب)">
+                      <div class="text-[11px] font-bold text-emerald-800">منجز</div>
+                      <div class="text-base sm:text-lg font-black text-emerald-900 font-mono mt-1 leading-none">
+                        ${item.fullCount}
+                      </div>
+                      <div class="text-[10px] text-emerald-700/80 mt-1 font-medium group-hover:underline flex items-center gap-0.5">
+                        <span>طالب</span>
+                        <span class="text-emerald-600 font-bold">←</span>
+                      </div>
+                    </button>
+
+                    <!-- 2. المنجزون جزئياً -->
+                    <button type="button" 
+                      class="btn-asg-breakdown-cell flex flex-col items-center justify-center p-2.5 sm:p-3 rounded-xl bg-amber-50 hover:bg-amber-100 active:scale-[0.97] border border-amber-200 text-amber-950 transition-all cursor-pointer shadow-2xs group text-center"
+                      data-asg-id="${item.assignment.id}" 
+                      data-status="partial" 
+                      title="انقر لعرض قائمة الطلاب المنجزين جزئياً (${item.partialCount} طالب)">
+                      <div class="text-[11px] font-bold text-amber-900">جزئي</div>
+                      <div class="text-base sm:text-lg font-black text-amber-950 font-mono mt-1 leading-none">
+                        ${item.partialCount}
+                      </div>
+                      <div class="text-[10px] text-amber-800/80 mt-1 font-medium group-hover:underline flex items-center gap-0.5">
+                        <span>طالب</span>
+                        <span class="text-amber-600 font-bold">←</span>
+                      </div>
+                    </button>
+
+                    <!-- 3. غير المنجزين (0%) -->
+                    <button type="button" 
+                      class="btn-asg-breakdown-cell flex flex-col items-center justify-center p-2.5 sm:p-3 rounded-xl bg-rose-50 hover:bg-rose-100 active:scale-[0.97] border border-rose-200 text-rose-950 transition-all cursor-pointer shadow-2xs group text-center"
+                      data-asg-id="${item.assignment.id}" 
+                      data-status="not_started" 
+                      title="انقر لعرض قائمة الطلاب الذين لم ينجزوا (${item.zeroCount} طالب)">
+                      <div class="text-[11px] font-bold text-rose-800">غير منجز</div>
+                      <div class="text-base sm:text-lg font-black text-rose-950 font-mono mt-1 leading-none">
+                        ${item.zeroCount}
+                      </div>
+                      <div class="text-[10px] text-rose-700/80 mt-1 font-medium group-hover:underline flex items-center gap-0.5">
+                        <span>طالب</span>
+                        <span class="text-rose-600 font-bold">←</span>
+                      </div>
+                    </button>
                   </div>
                 </div>
-
-                <!-- Bottom Section: 3 Touch-Friendly Interactive Status Buttons -->
-                <div class="grid grid-cols-3 gap-2 pt-3 border-t border-stone-100">
-                  <!-- 1. المنجزون بالكامل -->
-                  <button type="button" 
-                    class="btn-asg-breakdown-cell flex flex-col items-center justify-center p-2.5 sm:p-3 rounded-xl bg-emerald-50 hover:bg-emerald-100 active:scale-[0.97] border border-emerald-200 text-emerald-950 transition-all cursor-pointer shadow-2xs group text-center"
-                    data-asg-id="${item.assignment.id}" 
-                    data-status="completed" 
-                    title="انقر لعرض قائمة الطلاب المنجزين بالكامل (${item.fullCount} طالب)">
-                    <div class="flex items-center gap-1 text-[11px] font-bold text-emerald-800">
-                      <span class="w-1.5 h-1.5 rounded-full bg-emerald-600"></span>
-                      <span>منجز</span>
-                    </div>
-                    <div class="text-base sm:text-lg font-black text-emerald-900 font-mono mt-1 leading-none">
-                      ${item.fullCount}
-                    </div>
-                    <div class="text-[10px] text-emerald-700/80 mt-1 font-medium group-hover:underline flex items-center gap-0.5">
-                      <span>طالب</span>
-                      <span class="text-emerald-600 font-bold">←</span>
-                    </div>
-                  </button>
-
-                  <!-- 2. المنجزون جزئياً -->
-                  <button type="button" 
-                    class="btn-asg-breakdown-cell flex flex-col items-center justify-center p-2.5 sm:p-3 rounded-xl bg-amber-50 hover:bg-amber-100 active:scale-[0.97] border border-amber-200 text-amber-950 transition-all cursor-pointer shadow-2xs group text-center"
-                    data-asg-id="${item.assignment.id}" 
-                    data-status="partial" 
-                    title="انقر لعرض قائمة الطلاب المنجزين جزئياً (${item.partialCount} طالب)">
-                    <div class="flex items-center gap-1 text-[11px] font-bold text-amber-900">
-                      <span class="w-1.5 h-1.5 rounded-full bg-amber-500"></span>
-                      <span>جزئي</span>
-                    </div>
-                    <div class="text-base sm:text-lg font-black text-amber-950 font-mono mt-1 leading-none">
-                      ${item.partialCount}
-                    </div>
-                    <div class="text-[10px] text-amber-800/80 mt-1 font-medium group-hover:underline flex items-center gap-0.5">
-                      <span>طالب</span>
-                      <span class="text-amber-600 font-bold">←</span>
-                    </div>
-                  </button>
-
-                  <!-- 3. غير المنجزين (0%) -->
-                  <button type="button" 
-                    class="btn-asg-breakdown-cell flex flex-col items-center justify-center p-2.5 sm:p-3 rounded-xl bg-rose-50 hover:bg-rose-100 active:scale-[0.97] border border-rose-200 text-rose-950 transition-all cursor-pointer shadow-2xs group text-center"
-                    data-asg-id="${item.assignment.id}" 
-                    data-status="not_started" 
-                    title="انقر لعرض قائمة الطلاب الذين لم ينجزوا (${item.zeroCount} طالب)">
-                    <div class="flex items-center gap-1 text-[11px] font-bold text-rose-800">
-                      <span class="w-1.5 h-1.5 rounded-full bg-rose-500"></span>
-                      <span>غير منجز</span>
-                    </div>
-                    <div class="text-base sm:text-lg font-black text-rose-950 font-mono mt-1 leading-none">
-                      ${item.zeroCount}
-                    </div>
-                    <div class="text-[10px] text-rose-700/80 mt-1 font-medium group-hover:underline flex items-center gap-0.5">
-                      <span>طالب</span>
-                      <span class="text-rose-600 font-bold">←</span>
-                    </div>
-                  </button>
-                </div>
-              </div>
-            `).join('')}
-          </div>
-        `}
+              `).join('')}
+            </div>
+          `}
+        </div>
       </div>
     `;
   },
 
   /**
-   * Standalone view for Assignments In Numbers tab
+   * Wire student row click handlers inside «سجل انجاز المحفوظ»
+   */
+  _wireMemorizationLogRows(content) {
+    const canEdit = !this.isMahadPortalMode;
+    content.querySelectorAll('.btn-mem-log-student').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const studentId = btn.dataset.studentId;
+        if (!studentId) return;
+        const agg = (this.cachedAggregates || []).find(a => a?.student?.id === studentId);
+        if (!agg?.student) return;
+        const currentRec = (this.cachedAchievementRecordsMap instanceof Map && this.cachedAchievementRecordsMap.get(studentId))
+          || AchievementService.getCachedRecord(studentId);
+
+        this.openStudentAchievementModal(agg.student, currentRec, canEdit, (updatedRec) => {
+          if (!(this.cachedAchievementRecordsMap instanceof Map)) {
+            this.cachedAchievementRecordsMap = new Map();
+          }
+          this.cachedAchievementRecordsMap.set(studentId, updatedRec);
+          this.renderAssignmentsBreakdown(content);
+        });
+      });
+    });
+  },
+
+  /**
+   * Standalone view for Assignments In Numbers tab («إنجاز التكاليف»)
    */
   renderAssignmentsBreakdown(content) {
     content.innerHTML = `
@@ -3811,6 +4261,25 @@ export const SupervisorView = {
         ${this.getAssignmentsBreakdownHtml()}
       </div>
     `;
+
+    // Ensure fresh achievement records if they haven't been loaded from Firestore yet
+    if (!this._achievementRecordsFetchedAt && !this._achievementRecordsLoading) {
+      this._achievementRecordsLoading = true;
+      AchievementService.getAllStudentRecords()
+        .then(map => {
+          this._achievementRecordsFetchedAt = Date.now();
+          this._achievementRecordsLoading = false;
+          if (map instanceof Map) {
+            this.cachedAchievementRecordsMap = map;
+          }
+          if (content.isConnected && this.activeTab === 'assignments_breakdown') {
+            this.renderAssignmentsBreakdown(content);
+          }
+        })
+        .catch(() => {
+          this._achievementRecordsLoading = false;
+        });
+    }
 
     // Hook Mahad Filter Dropdown & Clear Button
     content.querySelector('#asg-breakdown-mahad-filter')?.addEventListener('change', (e) => {
@@ -3822,6 +4291,60 @@ export const SupervisorView = {
       this.assignmentsBreakdownMahadFilter = 'all';
       this.renderAssignmentsBreakdown(content);
     });
+
+    // Hook «سجل انجاز المحفوظ» Segmented Filter Tabs
+    content.querySelectorAll('.btn-mem-log-filter').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const nextMode = btn.dataset.memFilter || 'all';
+        if (this.memorizationLogFilter === nextMode) return;
+        this.memorizationLogFilter = nextMode;
+        if (nextMode === 'passed' && this.memorizationLogItemFilter !== 'all') {
+          this.memorizationLogItemFilter = 'all';
+        }
+        this.renderAssignmentsBreakdown(content);
+      });
+    });
+
+    // Hook «سجل انجاز المحفوظ» Search Input (in-place body update to preserve focus)
+    const searchInput = content.querySelector('#mem-log-search');
+    const searchClearBtn = content.querySelector('#mem-log-search-clear');
+    const bodySlot = content.querySelector('#mem-log-body-slot');
+    const refreshMemBodyOnly = () => {
+      if (!bodySlot) return;
+      const memData = this.getMemorizationAchievementData(this.assignmentsBreakdownMahadFilter);
+      bodySlot.innerHTML = this.getMemorizationAchievementBodyHtml(memData);
+      this._wireMemorizationLogRows(bodySlot);
+    };
+
+    searchInput?.addEventListener('input', (e) => {
+      this.memorizationLogSearch = e.target.value || '';
+      if (searchClearBtn) {
+        searchClearBtn.classList.toggle('hidden', !this.memorizationLogSearch);
+      }
+      refreshMemBodyOnly();
+    });
+
+    searchClearBtn?.addEventListener('click', () => {
+      this.memorizationLogSearch = '';
+      if (searchInput) {
+        searchInput.value = '';
+        searchInput.focus();
+      }
+      searchClearBtn.classList.add('hidden');
+      refreshMemBodyOnly();
+    });
+
+    // Hook «سجل انجاز المحفوظ» Missing Matn Dropdown
+    content.querySelector('#mem-log-item-filter')?.addEventListener('change', (e) => {
+      this.memorizationLogItemFilter = e.target.value || 'all';
+      if (this.memorizationLogItemFilter !== 'all' && this.memorizationLogFilter === 'passed') {
+        this.memorizationLogFilter = 'not_passed';
+      }
+      this.renderAssignmentsBreakdown(content);
+    });
+
+    // Hook Student Rows inside «سجل انجاز المحفوظ»
+    this._wireMemorizationLogRows(content);
 
     // Hook Assignment Breakdown Buttons (المنجزين / جزئياً / غير المنجزين)
     content.querySelectorAll('.btn-asg-breakdown-cell').forEach(btn => {
@@ -4836,10 +5359,18 @@ export const SupervisorView = {
     modalContent.querySelector('#sup-open-student-achievement-btn')?.addEventListener('click', () => {
       this.openStudentAchievementModal(student, currentAchievementRecord, canManageEnrollment, (updatedRec) => {
         currentAchievementRecord = updatedRec;
+        if (!(this.cachedAchievementRecordsMap instanceof Map)) {
+          this.cachedAchievementRecordsMap = new Map();
+        }
+        this.cachedAchievementRecordsMap.set(student.id, updatedRec);
         const nextSum = AchievementService.summarize(updatedRec);
         const summaryLineEl = modalContent.querySelector('#sup-student-ach-summary-line');
         if (summaryLineEl) {
           summaryLineEl.textContent = `مجتاز ${nextSum.passedCount} من ${nextSum.totalCount}${nextSum.failedCount > 0 ? ` · غير مجتاز ${nextSum.failedCount}` : ''}`;
+        }
+        if (this.activeTab === 'assignments_breakdown') {
+          const breakdownContent = document.getElementById('sup-content-body');
+          if (breakdownContent) this.renderAssignmentsBreakdown(breakdownContent);
         }
       });
     });

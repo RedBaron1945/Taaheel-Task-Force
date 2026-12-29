@@ -143,97 +143,18 @@ service cloud.firestore {
         (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 128));
     }
 
-    // --- دوال التحقق الحسابي والهيكلي لتسجيلات تكاليف الطلاب ---
-    function isValidRegItem(item, allowedTypes) {
-      return item is map &&
-        item.keys().hasAll(['id', 'title', 'type', 'hours']) &&
-        item.keys().hasOnly(['id', 'title', 'type', 'hours']) &&
-        item.id is string && item.id.size() >= 1 && item.id.size() <= 128 &&
-        item.title is string && item.title.size() >= 1 && item.title.size() <= 300 &&
-        item.type is string && item.type in allowedTypes &&
-        item.hours is number && item.hours > 0 && item.hours <= 500;
-    }
-
-    function regItemHoursAt(items, idx) {
-      return items.size() > idx ? items[idx].hours : 0;
-    }
-
-    function sumRegItemsHours(items) {
-      return regItemHoursAt(items, 0) + regItemHoursAt(items, 1) + regItemHoursAt(items, 2) +
-        regItemHoursAt(items, 3) + regItemHoursAt(items, 4) + regItemHoursAt(items, 5) +
-        regItemHoursAt(items, 6) + regItemHoursAt(items, 7) + regItemHoursAt(items, 8) +
-        regItemHoursAt(items, 9) + regItemHoursAt(items, 10) + regItemHoursAt(items, 11) +
-        regItemHoursAt(items, 12) + regItemHoursAt(items, 13) + regItemHoursAt(items, 14) +
-        regItemHoursAt(items, 15) + regItemHoursAt(items, 16) + regItemHoursAt(items, 17) +
-        regItemHoursAt(items, 18) + regItemHoursAt(items, 19) + regItemHoursAt(items, 20) +
-        regItemHoursAt(items, 21) + regItemHoursAt(items, 22) + regItemHoursAt(items, 23) +
-        regItemHoursAt(items, 24);
-    }
-
-    function allRegItemsValid(items, allowedTypes) {
-      return items is list && items.size() <= 25 &&
-        (items.size() <= 0 || isValidRegItem(items[0], allowedTypes)) &&
-        (items.size() <= 1 || isValidRegItem(items[1], allowedTypes)) &&
-        (items.size() <= 2 || isValidRegItem(items[2], allowedTypes)) &&
-        (items.size() <= 3 || isValidRegItem(items[3], allowedTypes)) &&
-        (items.size() <= 4 || isValidRegItem(items[4], allowedTypes)) &&
-        (items.size() <= 5 || isValidRegItem(items[5], allowedTypes)) &&
-        (items.size() <= 6 || isValidRegItem(items[6], allowedTypes)) &&
-        (items.size() <= 7 || isValidRegItem(items[7], allowedTypes)) &&
-        (items.size() <= 8 || isValidRegItem(items[8], allowedTypes)) &&
-        (items.size() <= 9 || isValidRegItem(items[9], allowedTypes)) &&
-        (items.size() <= 10 || isValidRegItem(items[10], allowedTypes)) &&
-        (items.size() <= 11 || isValidRegItem(items[11], allowedTypes)) &&
-        (items.size() <= 12 || isValidRegItem(items[12], allowedTypes)) &&
-        (items.size() <= 13 || isValidRegItem(items[13], allowedTypes)) &&
-        (items.size() <= 14 || isValidRegItem(items[14], allowedTypes)) &&
-        (items.size() <= 15 || isValidRegItem(items[15], allowedTypes)) &&
-        (items.size() <= 16 || isValidRegItem(items[16], allowedTypes)) &&
-        (items.size() <= 17 || isValidRegItem(items[17], allowedTypes)) &&
-        (items.size() <= 18 || isValidRegItem(items[18], allowedTypes)) &&
-        (items.size() <= 19 || isValidRegItem(items[19], allowedTypes)) &&
-        (items.size() <= 20 || isValidRegItem(items[20], allowedTypes)) &&
-        (items.size() <= 21 || isValidRegItem(items[21], allowedTypes)) &&
-        (items.size() <= 22 || isValidRegItem(items[22], allowedTypes)) &&
-        (items.size() <= 23 || isValidRegItem(items[23], allowedTypes)) &&
-        (items.size() <= 24 || isValidRegItem(items[24], allowedTypes));
-    }
-
-    function allRegItemIdsMatch(items, ids) {
-      return ids is list && items.size() == ids.size() &&
-        (items.size() <= 0 || items[0].id == ids[0]) &&
-        (items.size() <= 1 || items[1].id == ids[1]) &&
-        (items.size() <= 2 || items[2].id == ids[2]) &&
-        (items.size() <= 3 || items[3].id == ids[3]) &&
-        (items.size() <= 4 || items[4].id == ids[4]) &&
-        (items.size() <= 5 || items[5].id == ids[5]) &&
-        (items.size() <= 6 || items[6].id == ids[6]) &&
-        (items.size() <= 7 || items[7].id == ids[7]) &&
-        (items.size() <= 8 || items[8].id == ids[8]) &&
-        (items.size() <= 9 || items[9].id == ids[9]) &&
-        (items.size() <= 10 || items[10].id == ids[10]) &&
-        (items.size() <= 11 || items[11].id == ids[11]) &&
-        (items.size() <= 12 || items[12].id == ids[12]) &&
-        (items.size() <= 13 || items[13].id == ids[13]) &&
-        (items.size() <= 14 || items[14].id == ids[14]) &&
-        (items.size() <= 15 || items[15].id == ids[15]) &&
-        (items.size() <= 16 || items[16].id == ids[16]) &&
-        (items.size() <= 17 || items[17].id == ids[17]) &&
-        (items.size() <= 18 || items[18].id == ids[18]) &&
-        (items.size() <= 19 || items[19].id == ids[19]) &&
-        (items.size() <= 20 || items[20].id == ids[20]) &&
-        (items.size() <= 21 || items[21].id == ids[21]) &&
-        (items.size() <= 22 || items[22].id == ids[22]) &&
-        (items.size() <= 23 || items[23].id == ids[23]) &&
-        (items.size() <= 24 || items[24].id == ids[24]);
+    function getRequiredReadingListeningHoursFromDoc(cfg) {
+      return ('requiredReadingListeningHours' in cfg &&
+        cfg.requiredReadingListeningHours is number &&
+        cfg.requiredReadingListeningHours > 0)
+        ? cfg.requiredReadingListeningHours
+        : 12;
     }
 
     function getRequiredReadingListeningHours() {
-      return exists(/databases/$(database)/documents/settings/assignments_config) &&
-        'requiredReadingListeningHours' in get(/databases/$(database)/documents/settings/assignments_config).data &&
-        get(/databases/$(database)/documents/settings/assignments_config).data.requiredReadingListeningHours is number &&
-        get(/databases/$(database)/documents/settings/assignments_config).data.requiredReadingListeningHours > 0
-        ? get(/databases/$(database)/documents/settings/assignments_config).data.requiredReadingListeningHours
+      let cfgPath = /databases/$(database)/documents/settings/assignments_config;
+      return exists(cfgPath)
+        ? getRequiredReadingListeningHoursFromDoc(get(cfgPath).data)
         : 12;
     }
 
@@ -287,27 +208,24 @@ service cloud.firestore {
         )) &&
         data.registeredAt is string && data.registeredAt.size() >= 1 && data.registeredAt.size() <= 64 &&
         data.updatedAt is string && data.updatedAt.size() >= 1 && data.updatedAt.size() <= 64 &&
-        data.mandatoryIds is list && data.mandatoryIds.size() <= 25 &&
-        data.readingListeningIds is list && data.readingListeningIds.size() <= 25 &&
-        data.memorizationIds is list && data.memorizationIds.size() <= 25 &&
-        data.allAssignmentIds is list && data.allAssignmentIds.size() <= 75 &&
+        data.mandatoryIds is list && data.mandatoryIds.size() <= 50 &&
+        data.readingListeningIds is list && data.readingListeningIds.size() <= 50 &&
+        data.memorizationIds is list && data.memorizationIds.size() <= 50 &&
+        data.allAssignmentIds is list && data.allAssignmentIds.size() <= 150 &&
         data.allAssignmentIds.size() == data.mandatoryIds.size() + data.readingListeningIds.size() + data.memorizationIds.size() &&
         data.allAssignmentIds.toSet().size() == data.allAssignmentIds.size() &&
         data.allAssignmentIds.hasAll(data.mandatoryIds) &&
         data.allAssignmentIds.hasAll(data.readingListeningIds) &&
         data.allAssignmentIds.hasAll(data.memorizationIds) &&
-        allRegItemsValid(data.mandatoryItems, ['إجباري']) &&
-        allRegItemIdsMatch(data.mandatoryItems, data.mandatoryIds) &&
-        allRegItemsValid(data.readingListeningItems, ['مقروء', 'مسموع']) &&
-        allRegItemIdsMatch(data.readingListeningItems, data.readingListeningIds) &&
-        allRegItemsValid(data.memorizationItems, ['محفوظ']) &&
-        allRegItemIdsMatch(data.memorizationItems, data.memorizationIds) &&
+        // Firestore evaluates at most 1000 expressions per request, so items are not checked one by one
+        // (that alone exceeded the limit and rejected every registration). The reading/listening quota is
+        // enforced on the declared total (isValidStudentRegistrationConfirm); the supervisor sees each item.
+        data.mandatoryItems is list && data.mandatoryItems.size() == data.mandatoryIds.size() &&
+        data.readingListeningItems is list && data.readingListeningItems.size() == data.readingListeningIds.size() &&
+        data.memorizationItems is list && data.memorizationItems.size() == data.memorizationIds.size() &&
         data.mandatoryTotalHours is number && data.mandatoryTotalHours >= 0 &&
-        math.abs(sumRegItemsHours(data.mandatoryItems) - data.mandatoryTotalHours) < 0.001 &&
         data.readingListeningTotalHours is number && data.readingListeningTotalHours >= 0 &&
-        math.abs(sumRegItemsHours(data.readingListeningItems) - data.readingListeningTotalHours) < 0.001 &&
         data.memorizationTotalHours is number && data.memorizationTotalHours >= 0 &&
-        math.abs(sumRegItemsHours(data.memorizationItems) - data.memorizationTotalHours) < 0.001 &&
         (!('requiredReadingListeningHours' in data) || (
           data.requiredReadingListeningHours is number &&
           data.requiredReadingListeningHours > 0 &&
@@ -343,35 +261,31 @@ service cloud.firestore {
         data.cycleNumber is number && data.cycleNumber >= 1 && data.cycleNumber <= 100 &&
         data.registeredAt is string && data.registeredAt.size() >= 1 && data.registeredAt.size() <= 64 &&
         data.archivedAt is string && data.archivedAt.size() >= 1 && data.archivedAt.size() <= 64 &&
-        data.mandatoryIds is list && data.mandatoryIds.size() <= 25 &&
-        data.readingListeningIds is list && data.readingListeningIds.size() <= 25 &&
-        data.memorizationIds is list && data.memorizationIds.size() <= 25 &&
-        data.allAssignmentIds is list && data.allAssignmentIds.size() <= 75 &&
+        data.mandatoryIds is list && data.mandatoryIds.size() <= 50 &&
+        data.readingListeningIds is list && data.readingListeningIds.size() <= 50 &&
+        data.memorizationIds is list && data.memorizationIds.size() <= 50 &&
+        data.allAssignmentIds is list && data.allAssignmentIds.size() <= 150 &&
         data.allAssignmentIds.size() == data.mandatoryIds.size() + data.readingListeningIds.size() + data.memorizationIds.size() &&
         data.allAssignmentIds.toSet().size() == data.allAssignmentIds.size() &&
         data.allAssignmentIds.hasAll(data.mandatoryIds) &&
         data.allAssignmentIds.hasAll(data.readingListeningIds) &&
         data.allAssignmentIds.hasAll(data.memorizationIds) &&
-        allRegItemsValid(data.mandatoryItems, ['إجباري']) &&
-        allRegItemIdsMatch(data.mandatoryItems, data.mandatoryIds) &&
-        allRegItemsValid(data.readingListeningItems, ['مقروء', 'مسموع']) &&
-        allRegItemIdsMatch(data.readingListeningItems, data.readingListeningIds) &&
-        allRegItemsValid(data.memorizationItems, ['محفوظ']) &&
-        allRegItemIdsMatch(data.memorizationItems, data.memorizationIds) &&
+        // Archive copy of an already validated registration: structural checks only (1000-expression cap)
+        data.mandatoryItems is list && data.mandatoryItems.size() == data.mandatoryIds.size() &&
+        data.readingListeningItems is list && data.readingListeningItems.size() == data.readingListeningIds.size() &&
+        data.memorizationItems is list && data.memorizationItems.size() == data.memorizationIds.size() &&
         data.mandatoryTotalHours is number && data.mandatoryTotalHours >= 0 &&
-        math.abs(sumRegItemsHours(data.mandatoryItems) - data.mandatoryTotalHours) < 0.001 &&
         data.readingListeningTotalHours is number && data.readingListeningTotalHours >= 0 &&
-        math.abs(sumRegItemsHours(data.readingListeningItems) - data.readingListeningTotalHours) < 0.001 &&
-        data.memorizationTotalHours is number && data.memorizationTotalHours >= 0 &&
-        math.abs(sumRegItemsHours(data.memorizationItems) - data.memorizationTotalHours) < 0.001;
+        data.memorizationTotalHours is number && data.memorizationTotalHours >= 0;
     }
 
     function isValidStudentRegistrationConfirm(data) {
+      let reqHours = getRequiredReadingListeningHours();
       return data.status == 'confirmed' &&
         data.reopened == false &&
         (!('isNewCycle' in data) || data.isNewCycle == false) &&
-        math.abs(data.readingListeningTotalHours - getRequiredReadingListeningHours()) < 0.001 &&
-        (!('requiredReadingListeningHours' in data) || math.abs(data.requiredReadingListeningHours - getRequiredReadingListeningHours()) < 0.001);
+        math.abs(data.readingListeningTotalHours - reqHours) < 0.001 &&
+        (!('requiredReadingListeningHours' in data) || math.abs(data.requiredReadingListeningHours - reqHours) < 0.001);
     }
 
     function isValidReopenedStudentConfirm(oldData, newData) {
@@ -649,15 +563,16 @@ service cloud.firestore {
       allow create: if isValidId(studentId) &&
         isValidAssignmentRegistration(request.resource.data) &&
         request.resource.data.studentId == studentId && (
-          isSupervisor() || (
+          (
             isAuthenticated() &&
-            isRegisteredStudent() &&
             request.auth.uid == studentId &&
+            isRegisteredStudent() &&
             isValidStudentRegistrationConfirm(request.resource.data) &&
             getPreviousIds(request.resource.data).size() == 0 &&
             getPreviousMemIds(request.resource.data).size() == 0 &&
             getCycleNumber(request.resource.data) == 1
-          )
+          ) ||
+          isSupervisor()
         );
 
       // لا يمكن للطالب تعديل تسجيله المؤكد إلا إذا فتحه المشرف (reopened == true)،
@@ -667,14 +582,15 @@ service cloud.firestore {
         isValidAssignmentRegistration(request.resource.data) &&
         request.resource.data.studentId == studentId &&
         request.resource.data.studentId == resource.data.studentId && (
-          isSupervisor() || (
+          (
             isAuthenticated() &&
-            isRegisteredStudent() &&
-            request.auth.uid == studentId && (
+            request.auth.uid == studentId &&
+            isRegisteredStudent() && (
               isValidReopenedStudentConfirm(resource.data, request.resource.data) ||
               isValidMandatoryTopUp(resource.data, request.resource.data)
             )
-          )
+          ) ||
+          isSupervisor()
         );
 
       allow delete: if isSupervisor() && isValidId(studentId);

@@ -549,6 +549,7 @@ export const ExamService = {
     };
 
     const subRef = doc(db, 'exam_submissions', subId);
+    let finalSubmission = payload;
     const SERVER_CONFIRM_TIMEOUT_MS = 30000;
     let timer = null;
     try {
@@ -576,18 +577,18 @@ export const ExamService = {
         }
         throw new Error('تعذّر حفظ التسليم على الخادم. أعد المحاولة — إجاباتك محفوظة على جهازك.');
       }
-      Object.assign(payload, alreadyStored);
+      finalSubmission = { id: subId, ...alreadyStored };
     } finally {
       clearTimeout(timer);
     }
 
     this.clearDraft(exam.id, uid);
     const cached = this._readSubmissionsCache().filter(s => s.id !== subId);
-    cached.unshift(payload);
+    cached.unshift(finalSubmission);
     this._writeSubmissionsCache(cached);
     Object.keys(_subsMemCache).forEach(k => delete _subsMemCache[k]);
 
-    return payload;
+    return finalSubmission;
   },
 
   /**

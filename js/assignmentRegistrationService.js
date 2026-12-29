@@ -515,8 +515,8 @@ export const AssignmentRegistrationService = {
    */
   _toSnapshotItem(asg) {
     return {
-      id: String(asg.id),
-      title: String(asg.title || '').trim(),
+      id: String(asg.id).slice(0, 128),
+      title: String(asg.title || '').trim().slice(0, 300),
       type: AssignmentService.getAssignmentType(asg),
       hours: AssignmentService.roundHours(asg.hours)
     };
@@ -666,11 +666,53 @@ export const AssignmentRegistrationService = {
     };
 
     // Confirmed server write to assignment_registrations/{uid}
-    await withTimeout(
+    const writeRegistrationDoc = () => withTimeout(
       setDoc(doc(db, 'assignment_registrations', uid), payload),
       WRITE_TIMEOUT_MS,
       'انقطع الاتصال قبل تأكيد الحفظ في الخادم. اختياراتك محفوظة محلياً ويمكنك إعادة المحاولة الآن.'
     );
+
+    try {
+      await writeRegistrationDoc();
+    } catch (err) {
+      if (err?.code === 'permission-denied') {
+        let retriedAndSucceeded = false;
+        try {
+          const userDocRef = doc(db, 'users', uid);
+          const userSnap = await getDoc(userDocRef);
+          if (!userSnap.exists()) {
+            const healPayload = {
+              id: uid,
+              name: String(student?.name || '').trim().slice(0, 120),
+              email: String(auth.currentUser?.email || student?.email || '').trim().slice(0, 120),
+              role: 'student',
+              mahadId: String(student?.mahadId || '').trim().slice(0, 80),
+              mahadName: String(student?.mahadName || '').trim().slice(0, 120),
+              createdAt: String(student?.createdAt || nowIso).slice(0, 64),
+              updatedAt: nowIso
+            };
+            await setDoc(userDocRef, healPayload, { merge: true });
+            await writeRegistrationDoc();
+            retriedAndSucceeded = true;
+          }
+        } catch (_) {}
+
+        if (!retriedAndSucceeded) {
+          try {
+            const freshCfg = await this.getConfig({ forceRefresh: true });
+            const serverReqRL = this.getRequiredReadingListeningHours(freshCfg);
+            if (Math.abs(serverReqRL - reqRL) >= 0.001) {
+              throw new Error(`تم تحديث نصاب ساعات المقروء والمسموع إلى ${AssignmentService.formatHoursNumber(serverReqRL)} ساعة. يرجى تحديث الصفحة ومراجعة اختياراتك.`);
+            }
+          } catch (cfgErr) {
+            if (cfgErr?.message && cfgErr.message.includes('نصاب ساعات')) throw cfgErr;
+          }
+          throw new Error('تعذّر اعتماد التسجيل في الخادم بسبب صلاحيات الحفظ أو وجود تسجيل سابق مؤكد. يرجى تحديث الصفحة والمحاولة مجدداً (اختياراتك محفوظة محلياً).');
+        }
+      } else {
+        throw err;
+      }
+    }
 
     // Save permanent per-cycle archive snapshot to assignment_registrations/{uid}/history/cycle_{cycleNumber}
     try {

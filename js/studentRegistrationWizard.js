@@ -1548,6 +1548,12 @@ export const StudentRegistrationWizard = {
             </button>
           ` : ''}
 
+          ${st.inReviewMode && st.errorMessage ? `
+            <div class="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 text-xs font-bold leading-relaxed" role="alert">
+              ${Utils.escapeHtml(st.errorMessage)}
+            </div>
+          ` : ''}
+
           ${st.inReviewMode ? `
             <div class="grid grid-cols-3 items-center gap-2.5">
               <!-- Secondary Back Button (1/3 width, Right in RTL) -->
@@ -2392,6 +2398,7 @@ export const StudentRegistrationWizard = {
         console.error('Registration confirm error:', err);
         st.submitting = false;
         st.errorMessage = err?.message || 'تعذّر حفظ التسجيل في الخادم. اختياراتك محفوظة محلياً ويمكنك إعادة المحاولة.';
+        Utils.showToast(st.errorMessage, 'error', 5500);
         this._renderInline(container);
       }
     });
