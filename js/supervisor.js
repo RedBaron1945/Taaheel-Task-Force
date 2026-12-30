@@ -746,6 +746,11 @@ export const SupervisorView = {
    * all service calls resolve instantaneously from cache with 0 extra Firestore reads.
    */
   async loadAll({ forceRefresh = false } = {}) {
+    const didOneTimeReset = await AssignmentRegistrationService.runOneTimeBasilResetIfNeeded();
+    if (didOneTimeReset) {
+      forceRefresh = true;
+    }
+
     // Phase 1: Fast Cache First (0ms instant render for command room)
     const localUsers = Storage.getUsers() || [];
     const cachedStudents = localUsers.filter(u => u && u.role === 'student' && !UserService.isDeletedStudent?.(u));
@@ -5261,16 +5266,21 @@ export const SupervisorView = {
                 </span>
               ` : ''}
             </div>
-            ${canManageEnrollment && (isEnrolled || isConfirmedReg) ? `
+            ${canManageEnrollment && (isEnrolled || isConfirmedReg || prevArchivedCount > 0 || Boolean(studentReg)) ? `
               <div class="flex items-center gap-1.5 flex-wrap">
-                <button type="button" id="sup-reset-student-enrollment-btn" class="px-2.5 py-1 rounded-lg text-[11px] font-bold border border-stone-300 bg-white hover:bg-stone-100 text-slate-700 transition-colors cursor-pointer">
-                  إعادة فتح لتعديل الدورة الحالية
-                </button>
+                ${(isEnrolled || isConfirmedReg) ? `
+                  <button type="button" id="sup-reset-student-enrollment-btn" class="px-2.5 py-1 rounded-lg text-[11px] font-bold border border-stone-300 bg-white hover:bg-stone-100 text-slate-700 transition-colors cursor-pointer">
+                    إعادة فتح لتعديل الدورة الحالية
+                  </button>
+                ` : ''}
                 ${isConfirmedReg ? `
                   <button type="button" id="sup-new-cycle-student-btn" class="px-2.5 py-1 rounded-lg text-[11px] font-bold border border-blue-300 bg-blue-50 hover:bg-blue-100 text-blue-950 transition-colors cursor-pointer">
                     أرشفة وبدء دورة جديدة للطالب
                   </button>
                 ` : ''}
+                <button type="button" id="sup-hard-reset-student-btn" class="px-2.5 py-1 rounded-lg text-[11px] font-bold border border-rose-300 bg-rose-50 hover:bg-rose-100 text-rose-900 transition-colors cursor-pointer">
+                  محو كامل والبدء من الصفر
+                </button>
               </div>
             ` : ''}
           </div>
@@ -5550,6 +5560,23 @@ export const SupervisorView = {
         await this.openStudentDetailModal(student.id);
       } catch (err) {
         Utils.showToast(err?.message || 'تعذّر بدء دورة جديدة للطالب', 'error');
+      }
+    });
+
+    // Hook Supervisor Full From-Scratch Reset Button (wipes registration, archived history, and task progress)
+    modalContent.querySelector('#sup-hard-reset-student-btn')?.addEventListener('click', async () => {
+      const ok = await Utils.confirm(
+        `سيتم محو جميع اختيارات الطالب «${student.name}» السابقة والحالية، وسجل الدورات المؤرشفة، وإنجاز المهام والمرفقات نهائياً لإعادته من الصفر تماماً (الدورة الأولى). هل أنت متأكد؟`,
+        'محو كامل والبدء من الصفر'
+      );
+      if (!ok) return;
+      try {
+        await AssignmentRegistrationService.resetStudentRegistrationFromScratch(student.id);
+        Utils.showToast(`تم محو اختيارات «${student.name}» وإعادته من الصفر بنجاح ✓`, 'success');
+        await this.loadAll({ forceRefresh: true });
+        await this.openStudentDetailModal(student.id);
+      } catch (err) {
+        Utils.showToast(err?.message || 'تعذّر محو اختيارات الطالب', 'error');
       }
     });
 
@@ -6491,6 +6518,16 @@ export const SupervisorView = {
       });
     });
     categoryInputEl?.addEventListener('input', syncQuickCategoryButtons);
+    const titleInputEl = body.querySelector('#asg-input-title');
+    titleInputEl?.addEventListener('input', () => {
+      const curType = (typeInputEl?.value || '').trim();
+      if (curType !== 'مسموع' || !categoryInputEl) return;
+      const curCat = (categoryInputEl.value || '').trim();
+      if (!curCat || AssignmentService.LISTENING_DEFAULT_FOLDERS.includes(curCat)) {
+        categoryInputEl.value = AssignmentService.getDefaultListeningCategory(titleInputEl.value);
+        syncQuickCategoryButtons();
+      }
+    });
     clearCategoryBtn?.addEventListener('click', () => {
       if (categoryInputEl) categoryInputEl.value = '';
       syncQuickCategoryButtons();

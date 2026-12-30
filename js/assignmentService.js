@@ -297,13 +297,32 @@ export const AssignmentService = {
   LISTENING_DEFAULT_FOLDERS: ['مسموعات فردية', 'السلاسل'],
 
   /**
+   * Normalize Arabic prefix for reliable listening folder detection:
+   * strips invisible bidi/zero-width marks, diacritics, tatweel, and leading quotes/punctuation/numbering.
+   */
+  _normalizeListeningTitlePrefix(title = '') {
+    return String(title || '')
+      .replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF\u00A0]/g, ' ')
+      .replace(/[\u064B-\u065F\u0670\u0640]/g, '')
+      .replace(/^[\s"'«»“”‘’()\[\]{}•·\-–—_.:/\\0-9٠-٩]+/, '')
+      .replace(/ة/g, 'ه')
+      .replace(/[أإآ]/g, 'ا')
+      .trim();
+  },
+
+  /**
    * Derive the default folder for a «مسموع» assignment based on its title:
-   * - Starts with «سلسلة» -> «السلاسل»
+   * - Starts with «سلسلة» (incl. «سلسله» / «السلسلة» / «سلاسل» / «السلاسل», ignoring diacritics or leading marks) -> «السلاسل»
    * - Otherwise -> «مسموعات فردية»
    */
   getDefaultListeningCategory(title = '') {
-    const cleanTitle = String(title || '').trim();
-    if (cleanTitle.startsWith('سلسلة') || cleanTitle.startsWith('سلسله')) {
+    const normalized = this._normalizeListeningTitlePrefix(title);
+    if (
+      normalized.startsWith('سلسله') ||
+      normalized.startsWith('السلسله') ||
+      normalized.startsWith('سلاسل') ||
+      normalized.startsWith('السلاسل')
+    ) {
       return 'السلاسل';
     }
     return 'مسموعات فردية';
@@ -335,11 +354,19 @@ export const AssignmentService = {
     const type = this.getAssignmentType(asg);
     if (!this.supportsCategory(type)) return '';
     const explicit = String(asg.category || '').trim().slice(0, 80);
-    if (explicit) return explicit;
     if (type === 'مسموع') {
-      return this.getDefaultListeningCategory(asg.title);
+      const titleDefault = this.getDefaultListeningCategory(asg.title);
+      if (!explicit) return titleDefault;
+      const normExplicit = this._normalizeListeningTitlePrefix(explicit);
+      if (normExplicit === 'سلاسل' || normExplicit === 'السلاسل' || normExplicit === 'سلسله' || normExplicit === 'السلسله') {
+        return 'السلاسل';
+      }
+      if (explicit === 'مسموعات فردية' && titleDefault === 'السلاسل') {
+        return 'السلاسل';
+      }
+      return explicit;
     }
-    return '';
+    return explicit;
   },
 
   /**
@@ -372,17 +399,22 @@ export const AssignmentService = {
   },
 
   /**
-   * Return folder/category suggestions strictly from existing assignments in the site for the requested type
+   * Return folder/category suggestions from existing assignments (plus canonical listening defaults for «مسموع»)
    */
   getCategorySuggestions(assignments = [], targetType = 'مقروء') {
-    return this.getUsedCategoriesForType(assignments, targetType);
+    const used = this.getUsedCategoriesForType(assignments, targetType);
+    if (String(targetType || '').trim() === 'مسموع') {
+      const merged = Array.from(new Set([...this.LISTENING_DEFAULT_FOLDERS, ...used]));
+      return this.sortFolderEntries('مسموع', merged.map(name => [name, null])).map(([name]) => name);
+    }
+    return used;
   },
 
   /**
    * Backward-compatible alias returning existing categories for «مقروء» (or requested type)
    */
   getReadingCategorySuggestions(assignments = [], targetType = 'مقروء') {
-    return this.getUsedCategoriesForType(assignments, targetType);
+    return this.getCategorySuggestions(assignments, targetType);
   },
 
   /**

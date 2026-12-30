@@ -16,10 +16,12 @@ import {
   setDoc,
   getDoc,
   getDocs,
+  deleteDoc,
   onSnapshot
 } from './firebase.js';
 import { AssignmentService } from './assignmentService.js';
 import { UserService } from './userService.js';
+import { ProgressService } from './progressService.js';
 
 const CONFIG_CACHE_KEY = 'taheel_assignments_config_v2';
 const REGS_ALL_CACHE_KEY = 'taheel_assignment_regs_all_v2';
@@ -46,6 +48,12 @@ const CONFIG_TTL_MS = 120000;
 const SINGLE_REG_TTL_MS = 60000;
 const ALL_REGS_TTL_MS = 45000;
 
+const BASIL_STUDENT_UID = 'tpNwAC13RsZs3RB7hfBRefwzedH2';
+const BASIL_RESET_SENTINEL_ID = 'migration_reset_basil_v1';
+const BASIL_RESET_LOCAL_FLAG = 'taheel_mig_reset_basil_v1';
+const BASIL_RESET_AUTHORIZED_UIDS = ['O83e55HQuyajVh3Ji4FJltobyg63', 'tpNwAC13RsZs3RB7hfBRefwzedH2'];
+let basilResetInFlight = null;
+
 function withTimeout(promise, ms = WRITE_TIMEOUT_MS, message = 'انتهت مهلة الاتصال بالخادم، تم حفظ اختياراتك محلياً ويمكنك إعادة المحاولة.') {
   let timer;
   const timeoutPromise = new Promise((_, reject) => {
@@ -56,6 +64,7 @@ function withTimeout(promise, ms = WRITE_TIMEOUT_MS, message = 'انتهت مه�
 
 export const AssignmentRegistrationService = {
   READING_LISTENING_TARGET_HOURS: 12,
+  MAX_MEMORIZATION_COUNT: 3,
 
   /**
    * Resolve student's Firebase Auth UID (fallback to student.id)
@@ -618,7 +627,20 @@ export const AssignmentRegistrationService = {
       throw new Error(`يجب أن يكون مجموع المقروء والمسموع ${AssignmentService.formatHoursNumber(reqRL)} ساعة بالضبط.`);
     }
 
-    // 4. Validate Memorization items (optional — no required weight)
+    // 4. Validate Memorization items (optional, hard cap of MAX_MEMORIZATION_COUNT = 3 texts cumulatively)
+    const maxMemCount = this.MAX_MEMORIZATION_COUNT;
+    const prevMemCount = previousMemorizationIds.length;
+    const remainingMemAllowed = Math.max(0, maxMemCount - prevMemCount);
+    if (uniqueMemIds.length > remainingMemAllowed) {
+      if (prevMemCount >= maxMemCount) {
+        throw new Error(`لقد أتممت الحد الأقصى للمحفوظ (${maxMemCount} متون) في الدورات السابقة ولا يمكنك إضافة المزيد.`);
+      }
+      if (prevMemCount > 0) {
+        throw new Error(`الحد الأقصى للمحفوظ هو ${maxMemCount} متون إجمالاً (سبق اختيار ${prevMemCount}؛ يمكنك اختيار ${remainingMemAllowed} فقط).`);
+      }
+      throw new Error(`الحد الأقصى للمحفوظ هو ${maxMemCount} متون فقط ولا يمكن تجاوز هذا الحد.`);
+    }
+
     const memorizationItems = uniqueMemIds.map(id => {
       const asg = catalogMap.get(id);
       if (!asg || asg.assignmentType !== 'محفوظ') {
@@ -1044,5 +1066,129 @@ export const AssignmentRegistrationService = {
 
     window.dispatchEvent(new CustomEvent('assignment-registration-reopened', { detail: { studentId, isNewCycle: false } }));
     return true;
+  },
+
+  /**
+   * Supervisor action: Completely wipe a student's registration, archived cycle history,
+   * task progress, subtask attachments, local draft, and enrolledAssignmentIds mirror
+   * so the student starts completely fresh from scratch (Cycle 1, 0 previous choices).
+   */
+  async resetStudentRegistrationFromScratch(studentId) {
+    if (!studentId) throw new Error('معرّف الطالب غير صالح.');
+    if (!auth.currentUser) throw new Error('يجب تسجيل الدخول كمشرف.');
+
+    // 1. Delete all archived cycle history documents under assignment_registrations/{studentId}/history
+    try {
+      const historySnap = await getDocs(collection(db, 'assignment_registrations', studentId, 'history'));
+      if (!historySnap.empty) {
+        await Promise.all(historySnap.docs.map(d => deleteDoc(d.ref)));
+      }
+    } catch (err) {
+      console.warn('Reset from scratch history delete notice:', err);
+      throw err;
+    }
+
+    // 2. Delete main registration document assignment_registrations/{studentId}
+    await withTimeout(
+      deleteDoc(doc(db, 'assignment_registrations', studentId)),
+      WRITE_TIMEOUT_MS,
+      'تعذّر محو سجل التسجيل بسبب مشكلة في الاتصال.'
+    );
+
+    // 3. Wipe all task completion progress & subtask attachments for this student
+    await ProgressService.clearStudentProgressFromScratch(studentId);
+
+    // 4. Reset mirrored enrolledAssignmentIds on users/{studentId}
+    try {
+      await UserService.resetStudentEnrollment(studentId);
+    } catch (err) {
+      console.warn('Reset user enrollment mirror notice:', err);
+    }
+
+    // 5. Clear local drafts and all registration caches for this student
+    this.clearDraft(studentId);
+    this._cacheStudentRegistration(studentId, null);
+    const cachedAll = this.getCachedAllRegistrations();
+    if (Object.prototype.hasOwnProperty.call(cachedAll, studentId)) {
+      delete cachedAll[studentId];
+      this._cacheAllRegistrations(cachedAll);
+    }
+    delete singleRegLastFetchedAt[studentId];
+    allRegsLastFetchedAt = 0;
+
+    window.dispatchEvent(new CustomEvent('assignment-registration-updated', {
+      detail: { studentId, registration: null, resetFromScratch: true }
+    }));
+    window.dispatchEvent(new CustomEvent('assignment-registration-reopened', {
+      detail: { studentId, isNewCycle: false, resetFromScratch: true }
+    }));
+    return true;
+  },
+
+  /**
+   * One-time automatic reset from scratch for student «بسيل خالد» (tpNwAC13RsZs3RB7hfBRefwzedH2)
+   * Guarded by Firestore sentinel settings/migration_reset_basil_v1 + localStorage flag (0 reads after completion).
+   */
+  async runOneTimeBasilResetIfNeeded() {
+    if (!auth.currentUser) return false;
+    try {
+      if (localStorage.getItem(BASIL_RESET_LOCAL_FLAG) === 'done') return false;
+    } catch (_) {}
+
+    const currentUid = auth.currentUser.uid;
+    const currentEmail = String(auth.currentUser.email || '').trim().toLowerCase();
+    const currentRole = String(window.App?.currentUser?.role || '').trim().toLowerCase();
+    const isAuthorized =
+      BASIL_RESET_AUTHORIZED_UIDS.includes(currentUid) ||
+      currentEmail === 'bbrys005@gmail.com' ||
+      currentRole === 'supervisor' ||
+      currentRole === 'admin';
+    if (!isAuthorized) return false;
+
+    if (basilResetInFlight) return basilResetInFlight;
+
+    const run = (async () => {
+      try {
+        const sentinelRef = doc(db, 'settings', BASIL_RESET_SENTINEL_ID);
+        const sentinelSnap = await getDoc(sentinelRef);
+
+        if (sentinelSnap.exists()) {
+          // Already executed remotely on another session/device; clear any stale pre-reset local cache on this device
+          const completedAt = String(sentinelSnap.data()?.completedAt || '');
+          const cachedReg = this.getCachedStudentRegistration(BASIL_STUDENT_UID);
+          const cachedTs = String(cachedReg?.updatedAt || cachedReg?.confirmedAt || '');
+          if (cachedReg && (!completedAt || !cachedTs || cachedTs <= completedAt)) {
+            this.clearDraft(BASIL_STUDENT_UID);
+            this._cacheStudentRegistration(BASIL_STUDENT_UID, null);
+            const cachedAll = this.getCachedAllRegistrations();
+            if (Object.prototype.hasOwnProperty.call(cachedAll, BASIL_STUDENT_UID)) {
+              delete cachedAll[BASIL_STUDENT_UID];
+              this._cacheAllRegistrations(cachedAll);
+            }
+            delete singleRegLastFetchedAt[BASIL_STUDENT_UID];
+          }
+          try { localStorage.setItem(BASIL_RESET_LOCAL_FLAG, 'done'); } catch (_) {}
+          return false;
+        }
+
+        await this.resetStudentRegistrationFromScratch(BASIL_STUDENT_UID);
+        await setDoc(sentinelRef, {
+          id: BASIL_RESET_SENTINEL_ID,
+          studentId: BASIL_STUDENT_UID,
+          executedBy: currentUid,
+          completedAt: new Date().toISOString()
+        });
+        try { localStorage.setItem(BASIL_RESET_LOCAL_FLAG, 'done'); } catch (_) {}
+        return true;
+      } catch (err) {
+        console.warn('runOneTimeBasilResetIfNeeded notice:', err);
+        return false;
+      } finally {
+        if (basilResetInFlight === run) basilResetInFlight = null;
+      }
+    })();
+
+    basilResetInFlight = run;
+    return run;
   }
 };

@@ -1727,6 +1727,9 @@ export const SupervisorCatalogUI = {
         const folderBlocks = sortedFolders.map(([catName, catItems]) => {
           const folderStateKey = `${type}::${catName}`;
           const isFolderOpen = autoExpandMatches ? true : this.openFolders.has(folderStateKey);
+          const draftItems = catItems.filter(it => !AssignmentService.isPublished(it));
+          const noHoursCount = catItems.filter(it => AssignmentService.getAssignmentHours(it) === null).length;
+          const allDraftInFolder = catItems.length > 0 && draftItems.length === catItems.length;
           return `
             <div>
               <!-- Flat Folder Row -->
@@ -1737,12 +1740,20 @@ export const SupervisorCatalogUI = {
                 data-folder-key="${Utils.escapeHtml(folderStateKey)}"
                 aria-expanded="${isFolderOpen ? 'true' : 'false'}"
               >
-                <div class="flex items-center gap-2 min-w-0 flex-1">
+                <div class="flex items-center gap-2 min-w-0 flex-1 flex-wrap">
                   <svg class="w-4 h-4 cat-icon-color shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2V7z"/>
                   </svg>
                   <span class="text-xs sm:text-sm font-extrabold text-slate-900 leading-snug break-words">${Utils.escapeHtml(catName)}</span>
                   <span class="text-[11px] font-bold text-stone-500 tabular-nums shrink-0">(<bdi dir="ltr">${catItems.length}</bdi>)</span>
+                  ${allDraftInFolder ? `
+                    <span class="inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-extrabold bg-amber-100 text-amber-900 border border-amber-300/80 whitespace-nowrap">مسودة · غير ظاهر للطلاب</span>
+                  ` : (draftItems.length > 0 ? `
+                    <span class="inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200 whitespace-nowrap tabular-nums"><bdi dir="ltr">${draftItems.length}</bdi> مسودة</span>
+                  ` : '')}
+                  ${noHoursCount > 0 ? `
+                    <span class="inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-rose-50 text-rose-800 border border-rose-200 whitespace-nowrap tabular-nums"><bdi dir="ltr">${noHoursCount}</bdi> بلا ساعات</span>
+                  ` : ''}
                 </div>
                 <svg class="w-4 h-4 text-stone-400 transition-transform duration-200 shrink-0 ${isFolderOpen ? 'rotate-180 cat-icon-color' : ''}" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M19 9l-7 7-7-7"/>
@@ -1751,6 +1762,26 @@ export const SupervisorCatalogUI = {
 
               <!-- Borderless Item Rows + Inline Add-to-Folder Row at Bottom -->
               <div class="${isFolderOpen ? '' : 'hidden'} divide-y divide-stone-100 bg-white">
+                ${draftItems.length > 0 ? `
+                  <div class="px-4 py-2 bg-amber-50/80 flex items-center justify-between gap-2 flex-wrap">
+                    <span class="text-[11px] font-bold text-amber-950">
+                      ${allDraftInFolder ? 'محتويات هذا المجلد مسودة ولن تظهر للطلاب حتى تُنشر.' : `يوجد ${draftItems.length} عناصر غير منشورة للطلاب في هذا المجلد.`}
+                    </span>
+                    <button
+                      type="button"
+                      class="sup-folder-publish-btn min-h-[34px] px-3 py-1 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-extrabold transition-colors cursor-pointer whitespace-nowrap"
+                      data-publish-ids="${Utils.escapeHtml(draftItems.map(it => it.id).join(','))}"
+                      data-folder-label="${Utils.escapeHtml(catName)}"
+                    >نشر المجلد للطلاب</button>
+                  </div>
+                ` : ''}
+                ${noHoursCount > 0 ? `
+                  <div class="px-4 py-2 bg-rose-50/80 text-[11px] font-bold text-rose-900">
+                    ${noHoursCount === catItems.length
+                      ? 'تنبيه: عناصر هذا المجلد بدون ساعات محددة، ولن تظهر للطلاب حتى تُحدد ساعاتها.'
+                      : `تنبيه: يوجد ${noHoursCount} عناصر بدون ساعات محددة في هذا المجلد ولن تظهر للطلاب حتى تُحدد ساعاتها.`}
+                  </div>
+                ` : ''}
                 ${catItems.map(item => renderItemRow(item, true)).join('')}
                 <button
                   type="button"
@@ -1965,6 +1996,28 @@ export const SupervisorCatalogUI = {
         this.openTypes.add(targetType);
         if (targetCat) this.openFolders.add(`${targetType}::${targetCat}`);
         supervisorView.openAssignmentModal(null, targetType, targetCat);
+      });
+    });
+
+    // One-tap «نشر المجلد للطلاب» button inside folders containing unpublished drafts
+    root.querySelectorAll('.sup-folder-publish-btn').forEach(btn => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const ids = String(btn.dataset.publishIds || '').split(',').map(s => s.trim()).filter(Boolean);
+        const folderLabel = btn.dataset.folderLabel || 'المجلد';
+        if (ids.length === 0) return;
+        const originalText = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = 'جاري النشر...';
+        try {
+          const res = await AssignmentService.bulkSetPublishedState(ids, true);
+          Utils.showToast(`تم نشر «${folderLabel}» (${res.updatedCount}) للطلاب بنجاح ✓`, 'success');
+          await supervisorView.loadAll({ forceRefresh: true });
+        } catch (err) {
+          btn.disabled = false;
+          btn.textContent = originalText;
+          Utils.showToast(err?.message || 'تعذّر نشر المجلد للطلاب', 'error');
+        }
       });
     });
 

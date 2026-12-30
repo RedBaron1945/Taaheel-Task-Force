@@ -295,8 +295,14 @@ export const StudentRegistrationWizard = {
     const initialRL = new Set(
       (draft?.readingListeningIds || []).filter(id => validRLIds.has(id) && !previousAssignmentIds.has(id))
     );
+    const maxMemAllowed = Math.max(
+      0,
+      AssignmentRegistrationService.MAX_MEMORIZATION_COUNT - previousMemorizationIds.size
+    );
     const initialMem = new Set(
-      (draft?.memorizationIds || []).filter(id => validMemIds.has(id) && !previousAssignmentIds.has(id) && !previousMemorizationIds.has(id))
+      (draft?.memorizationIds || [])
+        .filter(id => validMemIds.has(id) && !previousAssignmentIds.has(id) && !previousMemorizationIds.has(id))
+        .slice(0, maxMemAllowed)
     );
 
     // Trim restored draft if supervisor lowered the required RL hours
@@ -503,8 +509,15 @@ export const StudentRegistrationWizard = {
     return this._sumUnits(st.rlSelected, st.catalog.readingListening) === st.requiredRLUnits;
   },
 
+  _isMemWithinLimit(st) {
+    const selectedCount = st?.memSelected ? st.memSelected.size : 0;
+    if (selectedCount === 0) return true;
+    const prevCount = st?.previousMemorizationIds ? st.previousMemorizationIds.size : 0;
+    return prevCount + selectedCount <= AssignmentRegistrationService.MAX_MEMORIZATION_COUNT;
+  },
+
   _isReadyToConfirm(st) {
-    return this._isMandatorySatisfied(st) && this._isRLSatisfied(st);
+    return this._isMandatorySatisfied(st) && this._isRLSatisfied(st) && this._isMemWithinLimit(st);
   },
 
   _getFirstIncompleteStepIndex(st) {
@@ -514,6 +527,10 @@ export const StudentRegistrationWizard = {
     }
     if (!this._isRLSatisfied(st)) {
       const idx = st.steps.findIndex(s => s.id === 'rl');
+      if (idx >= 0) return idx;
+    }
+    if (!this._isMemWithinLimit(st)) {
+      const idx = st.steps.findIndex(s => s.id === 'mem');
       if (idx >= 0) return idx;
     }
     return -1;
@@ -767,6 +784,11 @@ export const StudentRegistrationWizard = {
     const uniqueWeights = new Set(memList.map(a => AssignmentService.toHourUnits(a.hours)));
     const uniformWeight = memList.length > 0 && uniqueWeights.size === 1;
     const uniformHoursLabel = uniformWeight ? AssignmentService.formatHoursLabel(memList[0].hours) : '';
+    const maxMem = AssignmentRegistrationService.MAX_MEMORIZATION_COUNT;
+    const prevMemCount = st.previousMemorizationIds ? st.previousMemorizationIds.size : 0;
+    const cumulativeMemCount = prevMemCount + memSelectedCount;
+    const displayMemCount = Math.min(cumulativeMemCount, maxMem);
+    const reachedMemLimit = cumulativeMemCount >= maxMem;
 
     return `
       <section class="cat-theme-memorize cat-accent-rail bg-white">
@@ -778,11 +800,18 @@ export const StudentRegistrationWizard = {
               </span>
               <h4 class="text-sm sm:text-base font-black text-slate-900">${stepNumber}. المحفوظ (المتون)</h4>
             </div>
-            ${uniformWeight ? `
-              <span class="inline-flex items-center px-2 py-0.5 rounded-md text-xs font-extrabold cat-hours-badge tabular-nums">لكل متن ${uniformHoursLabel}</span>
-            ` : (memSelectedCount > 0 ? `
-              <span class="inline-flex items-center px-2 py-0.5 rounded-md text-xs font-extrabold cat-hours-badge tabular-nums">${memCountLabel} · ${AssignmentService.formatHoursLabel(memSelectedHours)}</span>
-            ` : '')}
+            <div class="flex items-center gap-1.5 flex-wrap">
+              <span class="inline-flex items-center px-2 py-0.5 rounded-md text-xs font-extrabold tabular-nums ${
+                reachedMemLimit
+                  ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                  : 'cat-hours-badge'
+              }"><bdi dir="rtl">${displayMemCount} من ${maxMem} متون${reachedMemLimit ? ' ✓' : ''}</bdi></span>
+              ${uniformWeight ? `
+                <span class="inline-flex items-center px-2 py-0.5 rounded-md text-xs font-extrabold cat-hours-badge tabular-nums">لكل متن ${uniformHoursLabel}</span>
+              ` : (memSelectedCount > 0 ? `
+                <span class="inline-flex items-center px-2 py-0.5 rounded-md text-xs font-extrabold cat-hours-badge tabular-nums">${memCountLabel} · ${AssignmentService.formatHoursLabel(memSelectedHours)}</span>
+              ` : '')}
+            </div>
           </div>
 
           <!-- Red Structured Requirement Notice -->
@@ -792,16 +821,24 @@ export const StudentRegistrationWizard = {
             </svg>
             <div class="flex-1 min-w-0 space-y-1">
               <div class="text-xs sm:text-sm font-black text-red-900 leading-snug">
-                المطلوب: اختيار 3 متون
+                المطلوب: اختيار ${maxMem} متون (الحد الأقصى ${maxMem} متون)
               </div>
               <div class="text-xs font-bold text-red-700 leading-relaxed">
                 لزامًا عليك إنجازها قبل نهاية مرحلة التأهيل
               </div>
               <div class="text-xs font-medium text-red-800/80 leading-relaxed pt-1 border-t border-red-200/70">
-                توزّعها شهرياً كما تشاء.
+                توزّعها شهرياً كما تشاء، ولا يمكن تجاوز ${maxMem} متون.
               </div>
             </div>
           </div>
+
+          ${reachedMemLimit ? `
+            <div class="rounded-xl px-3.5 py-2.5 bg-emerald-50/90 border border-emerald-200 text-xs font-bold text-emerald-900 leading-relaxed">
+              ${prevMemCount >= maxMem
+                ? `أتممت الحد الأقصى للمحفوظ (${maxMem} متون) في الدورات السابقة — لا يمكن اختيار متون إضافية.`
+                : `اكتمل الحد الأقصى للمحفوظ (${maxMem} من ${maxMem} متون) — لاختيار متن آخر، ألغِ تحديد أحد المتون المختارة أولاً.`}
+            </div>
+          ` : ''}
         </div>
 
         <div class="p-3 sm:p-4 bg-[#f8fafc] border-t border-[#e6e9f2] space-y-[6px]">
@@ -814,11 +851,13 @@ export const StudentRegistrationWizard = {
             .map(asg => {
             const isPrevDone = Boolean(st.previousAssignmentIds?.has(asg.id) || st.previousMemorizationIds?.has(asg.id));
             const isSelected = !isPrevDone && st.memSelected.has(asg.id);
+            const isLimitLocked = !isPrevDone && !isSelected && reachedMemLimit;
+            const isLocked = isPrevDone || isLimitLocked;
             const isExpanded = st.expandedTitleIds.has(asg.id);
             const justChecked = isSelected && st._justCheckedMemId === asg.id;
             const hoursShort = `${AssignmentService.formatHoursNumber(asg.hours)} س`;
             const hoursFullLabel = AssignmentService.formatHoursLabel(asg.hours);
-            const extraHtml = !isPrevDone
+            const extraHtml = !isLocked
               ? `${this._renderCollapsibleDescriptionHtml(asg, st)}${this._renderSourceActionHtml(asg)}`
               : '';
             const hasExtra = Boolean(extraHtml.trim());
@@ -830,24 +869,27 @@ export const StudentRegistrationWizard = {
                     ? 'bg-emerald-50/45 border-emerald-200/80 opacity-80'
                     : (isSelected
                         ? 'cat-box-selected shadow-[0_1px_4px_rgba(109,40,217,0.10)]'
-                        : 'bg-white border-[#e6e9f2] hover:border-[var(--cat-color)]/45')
+                        : (isLimitLocked
+                            ? 'bg-white border-[#e6e9f2] opacity-45'
+                            : 'bg-white border-[#e6e9f2] hover:border-[var(--cat-color)]/45'))
                 }"
                 data-row-id="${asg.id}"
+                data-disabled="${isLocked ? 'true' : 'false'}"
                 data-prev-done="${isPrevDone ? 'true' : 'false'}"
                 aria-expanded="${isExpanded ? 'true' : 'false'}"
-                ${isPrevDone ? 'title="سبق اختياره في دورة سابقة"' : ''}
+                ${isPrevDone ? 'title="سبق اختياره في دورة سابقة"' : (isLimitLocked ? `title="تم بلوغ الحد الأقصى (${maxMem} متون)"` : '')}
               >
                 <!-- 44x44px Tap Area housing 22px Custom Checkbox -->
                 <button
                   type="button"
                   role="checkbox"
                   aria-checked="${isSelected || isPrevDone ? 'true' : 'false'}"
-                  aria-disabled="${isPrevDone ? 'true' : 'false'}"
+                  aria-disabled="${isLocked ? 'true' : 'false'}"
                   aria-label="${Utils.escapeHtml(asg.title)}"
                   data-id="${asg.id}"
-                  ${isPrevDone ? 'disabled' : ''}
+                  ${isLocked ? 'disabled' : ''}
                   class="inline-mem-chk-btn flex-none w-[44px] h-[44px] -my-[10px] -mr-[10px] -ml-[4px] flex items-center justify-center ${
-                    isPrevDone ? 'cursor-not-allowed' : 'cursor-pointer'
+                    isLocked ? 'cursor-not-allowed' : 'cursor-pointer'
                   }"
                 >
                   <span
@@ -857,7 +899,7 @@ export const StudentRegistrationWizard = {
                         ? 'bg-emerald-600 border-emerald-600 text-white'
                         : (isSelected
                             ? 'cat-check-selected'
-                            : 'bg-white border-slate-300')
+                            : (isLimitLocked ? 'bg-slate-100 border-slate-200' : 'bg-white border-slate-300'))
                     }"
                   >
                     ${isSelected || isPrevDone ? `
@@ -871,11 +913,13 @@ export const StudentRegistrationWizard = {
                 <!-- Single-line Title (expands on row tap) + Optional Extra Details -->
                 <div class="flex-1 min-w-0">
                   <div class="inline-row-title text-[clamp(13px,3.7vw,15px)] leading-[1.45] ${
-                    isPrevDone ? 'text-slate-600' : 'text-slate-900'
+                    isLocked ? 'text-slate-600' : 'text-slate-900'
                   } ${
                     isExpanded ? 'whitespace-normal break-words' : 'whitespace-nowrap overflow-hidden text-ellipsis'
                   }">${this._renderTitleWithAuthorHtml(asg.title)}</div>
-                  ${isPrevDone ? '<div class="text-[11px] font-extrabold text-emerald-700 leading-tight mt-0.5">سبق اختياره ✓</div>' : ''}
+                  ${isPrevDone
+                    ? '<div class="text-[11px] font-extrabold text-emerald-700 leading-tight mt-0.5">سبق اختياره ✓</div>'
+                    : (isLimitLocked ? `<div class="text-[11px] font-bold text-slate-500 leading-tight mt-0.5">تم بلوغ الحد الأقصى (${maxMem} متون)</div>` : '')}
                   ${hasExtra ? `<div class="inline-row-extra ${isExpanded ? '' : 'hidden'}">${extraHtml}</div>` : ''}
                 </div>
 
@@ -2343,6 +2387,17 @@ export const StudentRegistrationWizard = {
       if (!id || st.previousAssignmentIds?.has(id) || st.previousMemorizationIds?.has(id)) return;
       const willSelect = !st.memSelected.has(id);
       if (willSelect) {
+        const maxMem = AssignmentRegistrationService.MAX_MEMORIZATION_COUNT;
+        const prevMemCount = st.previousMemorizationIds ? st.previousMemorizationIds.size : 0;
+        if (prevMemCount + st.memSelected.size >= maxMem) {
+          Utils.showToast(
+            prevMemCount >= maxMem
+              ? `لقد أتممت الحد الأقصى للمحفوظ (${maxMem} متون) في الدورات السابقة.`
+              : `الحد الأقصى للمحفوظ هو ${maxMem} متون فقط — ألغِ تحديد متن أولاً لتغيير اختيارك.`,
+            'warning'
+          );
+          return;
+        }
         st.memSelected.add(id);
         st._justCheckedMemId = id;
       } else {

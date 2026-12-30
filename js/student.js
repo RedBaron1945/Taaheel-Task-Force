@@ -997,6 +997,10 @@ export const StudentView = {
    */
   async refresh(student, { forceRefresh = false } = {}) {
     const uid = AssignmentRegistrationService.getEffectiveStudentUid(student);
+    const didOneTimeReset = await AssignmentRegistrationService.runOneTimeBasilResetIfNeeded();
+    if (didOneTimeReset) {
+      forceRefresh = true;
+    }
     // Paint cached attendance counts & achievement summary immediately so UI feels instant
     this.renderAttendanceCounter(AttendanceService.getCachedStudentAttendanceSummary(uid));
     this.renderAchievementSummary(AchievementService.getCachedRecord(uid));

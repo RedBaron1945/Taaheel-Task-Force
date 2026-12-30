@@ -703,6 +703,54 @@ export const ProgressService = {
   },
 
   /**
+   * Completely wipe all task progress and subtask image attachments for a student
+   * (both in Firestore and local caches) for a clean from-scratch reset.
+   */
+  async clearStudentProgressFromScratch(studentId) {
+    if (!studentId) return;
+
+    if (auth.currentUser) {
+      try {
+        const progSnap = await getDocs(query(collection(db, 'progress'), where('studentId', '==', studentId)));
+        await Promise.all(progSnap.docs.map(d => deleteDoc(d.ref)));
+      } catch (err) {
+        console.warn('clearStudentProgressFromScratch progress delete notice:', err);
+        throw err;
+      }
+
+      try {
+        const attSnap = await getDocs(query(collection(db, 'subtask_attachments'), where('studentId', '==', studentId)));
+        await Promise.all(attSnap.docs.map(d => deleteDoc(d.ref)));
+      } catch (err) {
+        console.warn('clearStudentProgressFromScratch attachments delete notice:', err);
+      }
+    }
+
+    const local = Storage.getProgress() || {};
+    if (Object.prototype.hasOwnProperty.call(local, studentId)) {
+      delete local[studentId];
+      Storage.saveProgress(local);
+    }
+
+    if (Object.prototype.hasOwnProperty.call(attachedSubtaskIdsByStudent, studentId)) {
+      delete attachedSubtaskIdsByStudent[studentId];
+      saveLocalAttachedSubtaskIds(attachedSubtaskIdsByStudent);
+    }
+
+    const prefix = `${studentId}__`;
+    Object.keys(attachmentByDocIdCache).forEach(key => {
+      if (key.startsWith(prefix)) delete attachmentByDocIdCache[key];
+    });
+
+    delete studentProgressLastFetchedAt[studentId];
+    allProgressLastFetchedAt = 0;
+
+    window.dispatchEvent(new CustomEvent('progress-updated', {
+      detail: { studentId, cleared: true }
+    }));
+  },
+
+  /**
    * Open a clean full-screen image lightbox preview modal (shared between student & supervisor)
    */
   openImageLightbox({ imageData, title = 'معاينة الصورة المرفقة', subtitle = '', fileName = 'attachment.jpg' }) {

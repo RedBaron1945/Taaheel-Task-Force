@@ -285,7 +285,9 @@ service cloud.firestore {
         data.reopened == false &&
         (!('isNewCycle' in data) || data.isNewCycle == false) &&
         math.abs(data.readingListeningTotalHours - reqHours) < 0.001 &&
-        (!('requiredReadingListeningHours' in data) || math.abs(data.requiredReadingListeningHours - reqHours) < 0.001);
+        (!('requiredReadingListeningHours' in data) || math.abs(data.requiredReadingListeningHours - reqHours) < 0.001) &&
+        data.memorizationIds.size() <= 3 &&
+        (data.memorizationIds.size() == 0 || getPreviousMemIds(data).size() + data.memorizationIds.size() <= 3);
     }
 
     function isValidReopenedStudentConfirm(oldData, newData) {
