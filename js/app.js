@@ -495,14 +495,16 @@ export const App = {
                 <span class="text-xs font-bold text-blue-900 hidden sm:inline">تثبيت</span>
               </button>
 
-              <!-- 1. Notifications Bell Icon -->
-              <button id="btn-header-notifications" type="button" class="relative h-9 w-9 sm:h-10 sm:w-10 flex items-center justify-center rounded-xl bg-stone-100/90 hover:bg-stone-200/80 active:scale-95 text-slate-700 hover:text-slate-950 border border-stone-200/90 shadow-2xs transition-all cursor-pointer focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-blue-600 shrink-0" aria-label="صندوق الإشعارات" title="صندوق الإشعارات">
-                <svg class="w-[18px] h-[18px] sm:w-5 sm:h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9"/>
-                </svg>
-                <span id="header-notif-ping" class="hidden pointer-events-none absolute -top-1.5 -left-1.5 h-5 w-5 rounded-full bg-rose-400 opacity-75 animate-ping"></span>
-                <span id="header-notif-badge" class="hidden pointer-events-none absolute -top-1.5 -left-1.5 min-w-[20px] h-5 px-1 rounded-full bg-rose-600 text-white text-[11px] font-black items-center justify-center shadow-sm ring-2 ring-white tabular-nums leading-none">0</span>
-              </button>
+              <!-- 1. Notifications Bell Icon (Hidden for supervisor since bottom/top nav includes الإشعارات) -->
+              ${role !== 'supervisor' ? `
+                <button id="btn-header-notifications" type="button" class="relative h-9 w-9 sm:h-10 sm:w-10 flex items-center justify-center rounded-xl bg-stone-100/90 hover:bg-stone-200/80 active:scale-95 text-slate-700 hover:text-slate-950 border border-stone-200/90 shadow-2xs transition-all cursor-pointer focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-blue-600 shrink-0" aria-label="صندوق الإشعارات" title="صندوق الإشعارات">
+                  <svg class="w-[18px] h-[18px] sm:w-5 sm:h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9"/>
+                  </svg>
+                  <span id="header-notif-ping" class="hidden pointer-events-none absolute -top-1.5 -left-1.5 h-5 w-5 rounded-full bg-rose-400 opacity-75 animate-ping"></span>
+                  <span id="header-notif-badge" class="hidden pointer-events-none absolute -top-1.5 -left-1.5 min-w-[20px] h-5 px-1 rounded-full bg-rose-600 text-white text-[11px] font-black items-center justify-center shadow-sm ring-2 ring-white tabular-nums leading-none">0</span>
+                </button>
+              ` : ''}
 
               <!-- 2. More Menu (⋮) containing Logout -->
               <div class="relative shrink-0" id="header-more-wrap">
@@ -822,9 +824,9 @@ export const App = {
             <svg class="w-3.5 h-3.5 text-amber-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2V6zM14 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2V6zM4 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2v-2zM14 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2v-2z"/></svg>
             <span>الخيارات الرئيسية</span>
           </button>
-          <button data-section="dashboard" class="nav-link-btn px-2.5 py-1.5 rounded-lg transition-all font-bold text-xs ${isDashboard ? 'text-blue-900 bg-white shadow-2xs border border-stone-200/80' : 'text-stone-600 hover:text-slate-900'} cursor-pointer flex items-center gap-1.5 whitespace-nowrap" title="غرفة القيادة وبيانات الطلاب">
+          <button data-section="dashboard" class="nav-link-btn px-2.5 py-1.5 rounded-lg transition-all font-bold text-xs ${isDashboard ? 'text-blue-900 bg-white shadow-2xs border border-stone-200/80' : 'text-stone-600 hover:text-slate-900'} cursor-pointer flex items-center gap-1.5 whitespace-nowrap" title="لوحة المتابعة وبيانات الطلاب">
             <svg class="w-3.5 h-3.5 text-blue-700 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"/></svg>
-            <span>غرفة القيادة</span>
+            <span>لوحة المتابعة</span>
           </button>
           <button data-section="exams" class="nav-link-btn px-2.5 py-1.5 rounded-lg transition-all font-bold text-xs ${isExams ? 'text-blue-900 bg-white shadow-2xs border border-stone-200/80' : 'text-stone-600 hover:text-slate-900'} cursor-pointer flex items-center gap-1.5 whitespace-nowrap" title="بوابة الإختبارات والترتيب">
             <svg class="w-3.5 h-3.5 text-emerald-700 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
@@ -885,7 +887,7 @@ export const App = {
           <div class="p-1 rounded-xl ${isDashboard ? 'bg-blue-50 text-blue-900 shadow-2xs' : ''}">
             <svg class="w-5 h-5 ${isDashboard ? 'text-blue-900' : 'text-stone-400'}" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"/></svg>
           </div>
-          <span class="text-[10px] mt-0.5 whitespace-nowrap ${isDashboard ? 'font-black text-blue-950' : 'font-medium'}">القيادة</span>
+          <span class="text-[10px] mt-0.5 whitespace-nowrap ${isDashboard ? 'font-black text-blue-950' : 'font-medium'}">لوحة المتابعة</span>
         </button>
 
         <button data-section="exams" class="mobile-tab-btn min-h-[48px] flex flex-col items-center justify-center py-1 ${isExams ? 'text-emerald-900 font-extrabold' : 'text-stone-500 hover:text-slate-900'} active:scale-95 transition-transform cursor-pointer">
@@ -903,8 +905,9 @@ export const App = {
         </button>
 
         <button data-section="notifications" class="mobile-tab-btn min-h-[48px] flex flex-col items-center justify-center py-1 ${isNotifications ? 'text-blue-900 font-extrabold' : 'text-stone-500 hover:text-slate-900'} active:scale-95 transition-transform cursor-pointer">
-          <div class="p-1 rounded-xl ${isNotifications ? 'bg-blue-50 text-blue-900 shadow-2xs' : ''}">
+          <div class="relative p-1 rounded-xl ${isNotifications ? 'bg-blue-50 text-blue-900 shadow-2xs' : ''}">
             <svg class="w-5 h-5 ${isNotifications ? 'text-blue-900' : 'text-stone-400'}" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9"/></svg>
+            <span id="bottom-nav-notif-badge" class="hidden pointer-events-none absolute -top-1 -left-1 min-w-[16px] h-4 px-1 rounded-full bg-rose-600 text-white text-[10px] font-black items-center justify-center shadow-2xs ring-2 ring-white tabular-nums leading-none">0</span>
           </div>
           <span class="text-[10px] mt-0.5 whitespace-nowrap ${isNotifications ? 'font-black text-blue-950' : 'font-medium'}">الإشعارات</span>
         </button>
@@ -1173,7 +1176,7 @@ export const App = {
 
               <div>
                 <h2 class="text-xl sm:text-2xl font-black text-slate-900 group-hover:text-blue-950 transition-colors">
-                  غرفة القيادة
+                  لوحة المتابعة
                 </h2>
                 <p class="text-xs sm:text-sm text-slate-600 mt-2 leading-relaxed">
                   متابعة سجلات الطلاب، ومقارنة أداء المحاضن، ونسب إنجاز التكاليف والمهام.
@@ -1184,7 +1187,7 @@ export const App = {
             <!-- Unified Solid Royal Action Button -->
             <div class="pt-6">
               <button type="button" id="btn-hub-goto-command" class="w-full min-h-[46px] py-3.5 px-5 rounded-2xl bg-blue-900 hover:bg-blue-950 active:scale-[0.99] text-white font-bold text-sm shadow-md shadow-blue-950/15 group-hover:shadow-lg flex items-center justify-center gap-2 transition-all cursor-pointer focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2">
-                <span>الدخول إلى غرفة القيادة</span>
+                <span>الدخول إلى لوحة المتابعة</span>
                 <svg class="w-4 h-4 rotate-180 group-hover:-translate-x-1.5 transition-transform" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14 5l7 7m0 0l-7 7m7-7H3"/></svg>
               </button>
             </div>
@@ -1554,7 +1557,14 @@ export const App = {
     if (badge) {
       badge.textContent = label;
       badge.classList.toggle('hidden', !hasUnread);
-      badge.classList.toggle('flex', hasUnread);
+      badge.classList.toggle('inline-flex', hasUnread);
+    }
+
+    const bottomBadge = document.getElementById('bottom-nav-notif-badge');
+    if (bottomBadge) {
+      bottomBadge.textContent = label;
+      bottomBadge.classList.toggle('hidden', !hasUnread);
+      bottomBadge.classList.toggle('inline-flex', hasUnread);
     }
   },
 

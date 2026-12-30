@@ -1351,7 +1351,11 @@ export const NotificationService = {
       const targetList = (Array.isArray(newlyPublished) && newlyPublished.length > 0)
         ? newlyPublished
         : publishedAssignments;
-      const types = Array.from(new Set(publishedAssignments.map(a => String(a.assignmentType || '').trim() || 'عام')));
+      const types = Array.from(new Set(publishedAssignments.map(a => {
+        const raw = String(a.assignmentType || '').trim();
+        if (raw === 'إجباري' || raw === 'اجباري' || raw === 'إلزامي' || raw === 'الزامي') return 'المسار الإلزامي';
+        return raw || 'عام';
+      })));
       const assignmentTitle = targetList.length === 1
         ? String(targetList[0].title || 'تكليف جديد').trim()
         : `جدول التكاليف الجديدة (${publishedAssignments.length} تكليفات)`;

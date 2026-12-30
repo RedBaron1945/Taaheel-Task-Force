@@ -316,7 +316,7 @@ export const StudentRegistrationWizard = {
     // Build ordered list of visible steps
     const steps = [];
     if (catalog.mandatory.length > 0) {
-      steps.push({ id: 'mandatory', title: 'التكاليف الإجبارية', shortTitle: 'الإجباري' });
+      steps.push({ id: 'mandatory', title: 'المسار الإلزامي', shortTitle: 'المسار الإلزامي' });
     }
     steps.push({ id: 'rl', title: 'المقروء والمسموع معاً', shortTitle: 'المقروء والمسموع' });
     if (catalog.memorization.length > 0) {
@@ -396,8 +396,8 @@ export const StudentRegistrationWizard = {
         <section class="rounded-2xl border border-amber-300 bg-white overflow-hidden">
           <div class="px-4 sm:px-5 py-3.5 bg-amber-50/80 border-b border-amber-200 flex items-center justify-between gap-2.5 flex-wrap">
             <div class="space-y-0.5">
-              <h4 class="text-sm sm:text-base font-black text-amber-950">تكاليف إجبارية جديدة مضافة</h4>
-              <p class="text-xs font-medium text-amber-900/90">أضاف المشرف تكاليف إجبارية جديدة؛ هذه التكاليف مسجلة عليك تلقائياً — اضغط «تأكيد» لإضافتها لخطتك.</p>
+              <h4 class="text-sm sm:text-base font-black text-amber-950">تكاليف جديدة في المسار الإلزامي</h4>
+              <p class="text-xs font-medium text-amber-900/90">أضاف المشرف تكاليف جديدة ضمن المسار الإلزامي؛ هذه التكاليف مسجلة عليك تلقائياً — اضغط «تأكيد» لإضافتها لخطتك.</p>
             </div>
             <span class="text-xs font-bold text-amber-950 tabular-nums shrink-0"><bdi dir="ltr">${checkedCount}/${total}</bdi> ✓</span>
           </div>
@@ -442,7 +442,7 @@ export const StudentRegistrationWizard = {
                   ? 'bg-emerald-700 hover:bg-emerald-800 text-white cursor-pointer'
                   : 'bg-stone-200 text-stone-500 cursor-not-allowed'
               }"
-            >${submitting ? 'جارٍ التأكيد والحفظ...' : 'تأكيد إضافة التكاليف الإجبارية ✓'}</button>
+            >${submitting ? 'جارٍ التأكيد والحفظ...' : 'تأكيد إضافة المسار الإلزامي ✓'}</button>
           </div>
         </section>
       `;
@@ -458,13 +458,13 @@ export const StudentRegistrationWizard = {
             existingRegistration,
             newMandatoryAssignments: missingMandatory
           });
-          Utils.showToast('تم تسجيل التكاليف الإجبارية الجديدة بنجاح ✓', 'success');
+          Utils.showToast('تم تسجيل تكاليف المسار الإلزامي الجديدة بنجاح ✓', 'success');
           if (typeof onConfirmed === 'function') {
             await onConfirmed(updatedReg);
           }
         } catch (err) {
           submitting = false;
-          errorMessage = err?.message || 'تعذّر حفظ التكاليف الإجبارية في الخادم. يرجى إعادة المحاولة.';
+          errorMessage = err?.message || 'تعذّر حفظ تكاليف المسار الإلزامي في الخادم. يرجى إعادة المحاولة.';
           render();
         }
       });
@@ -535,30 +535,35 @@ export const StudentRegistrationWizard = {
     const totalMandatoryHours = AssignmentService.roundHours(totalMandatoryUnits / 100);
 
     return `
-      <section class="bg-white">
+      <section class="cat-theme-mandatory cat-accent-rail bg-white">
         <div class="px-4 sm:px-5 py-3.5 space-y-2.5">
-          <h4 class="text-sm sm:text-base font-black text-slate-900">${stepNumber}. التكاليف الإجبارية</h4>
+          <div class="flex items-center gap-2.5">
+            <span class="w-8 h-8 rounded-full cat-icon-circle flex items-center justify-center shrink-0" aria-hidden="true">
+              ${AssignmentService.getTypeIconSvg('إجباري', 'w-4 h-4')}
+            </span>
+            <h4 class="text-sm sm:text-base font-black text-slate-900">${stepNumber}. المسار الإلزامي</h4>
+          </div>
 
-          <div class="text-xs font-semibold text-slate-800 bg-blue-50/70 border border-blue-200/80 rounded-xl px-3.5 py-2.5 flex items-center gap-2 leading-relaxed">
-            <svg class="w-4 h-4 text-blue-800 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+          <div class="text-[11px] sm:text-xs font-semibold text-slate-800 cat-header-open border border-[var(--cat-border)] rounded-xl px-3 py-2 flex items-center gap-2">
+            <svg class="w-4 h-4 cat-icon-color shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/>
             </svg>
-            <span>مسجّلة عليك تلقائياً — للاطلاع فقط</span>
+            <span class="whitespace-nowrap truncate">تكاليف المسار الإلزامي مسجّلة عليك تلقائياً</span>
           </div>
         </div>
 
         <!-- Desktop-only column header (hidden on mobile) -->
         <div class="hidden md:grid md:grid-cols-[44px_1fr_auto] items-center gap-3 px-5 py-2 border-y border-stone-200 bg-stone-50/70 text-[11px] font-bold text-stone-500">
           <span class="text-center">مُسجّل</span>
-          <span>التكليف الإجباري</span>
+          <span>تكليف المسار الإلزامي</span>
           <span class="text-left">الوزن</span>
         </div>
 
         <div class="divide-y divide-stone-100 border-t md:border-t-0 border-stone-100">
           ${mandList.map(asg => `
-            <div class="px-4 sm:px-5 py-3.5 bg-blue-50/40 flex items-start gap-3">
+            <div class="px-4 sm:px-5 py-3.5 cat-header-open flex items-center gap-3">
               <span
-                class="inline-flex items-center justify-center w-6 h-6 rounded-md bg-blue-100 border border-blue-300 text-blue-900 shrink-0"
+                class="inline-flex items-center justify-center w-6 h-6 rounded-md cat-icon-circle border border-[var(--cat-border)] shrink-0"
                 title="مسجّل عليك تلقائياً"
                 aria-label="مسجّل تلقائياً"
               >
@@ -569,11 +574,10 @@ export const StudentRegistrationWizard = {
               <div class="flex-1 min-w-0">
                 <div class="flex items-start justify-between gap-2.5">
                   <div class="text-sm font-bold text-slate-900 leading-6">${Utils.escapeHtml(asg.title)}</div>
-                  <span class="self-start mt-[1px] inline-flex items-center text-[11px] leading-5 font-extrabold text-blue-950 bg-white border border-stone-200/90 px-2 py-0.5 rounded-md tabular-nums shrink-0 whitespace-nowrap">
+                  <span class="self-start mt-[1px] inline-flex items-center text-[11px] leading-5 font-extrabold cat-hours-badge px-2 py-0.5 rounded-md tabular-nums shrink-0 whitespace-nowrap">
                     ${AssignmentService.formatHoursLabel(asg.hours)}
                   </span>
                 </div>
-                ${this._renderMandatoryDetailsHtml(asg, st)}
               </div>
             </div>
           `).join('')}
@@ -581,7 +585,7 @@ export const StudentRegistrationWizard = {
 
         <div class="px-4 sm:px-5 py-2.5 border-t border-stone-100 bg-stone-50/50 flex items-center justify-end">
           <span class="text-xs font-bold text-slate-600 tabular-nums">
-            المجموع: <strong class="font-extrabold text-blue-950"><bdi dir="rtl">${AssignmentService.formatHoursLabel(totalMandatoryHours)}</bdi></strong>
+            المجموع: <strong class="font-extrabold cat-text"><bdi dir="rtl">${AssignmentService.formatHoursLabel(totalMandatoryHours)}</bdi></strong>
           </span>
         </div>
       </section>
@@ -664,11 +668,14 @@ export const StudentRegistrationWizard = {
               ` : `
                 <ul class="divide-y divide-stone-200/70 bg-white">
                   ${selectedItems.map(item => `
-                    <li class="px-4 py-2.5 flex items-center justify-between gap-2.5">
+                    <li class="${AssignmentService.getTypeThemeClass(item)} px-4 py-2.5 flex items-center justify-between gap-2.5">
                       <div class="min-w-0">
                         <div class="text-xs font-bold text-slate-900 truncate">${Utils.escapeHtml(item.title)}</div>
-                        <div class="text-[11px] text-stone-500 font-medium mt-0.5 tabular-nums">
-                          ${Utils.escapeHtml(item.assignmentType)} · ${AssignmentService.formatHoursLabel(item.hours)}
+                        <div class="flex items-center gap-1.5 flex-wrap mt-1">
+                          ${AssignmentService.renderTypeBadge(item.assignmentType)}
+                          <span class="cat-hours-badge inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-extrabold tabular-nums">
+                            ${AssignmentService.formatHoursLabel(item.hours)}
+                          </span>
                         </div>
                       </div>
                       <button
@@ -690,17 +697,23 @@ export const StudentRegistrationWizard = {
             <button
               type="button"
               data-rl-tab="مقروء"
-              class="inline-rl-tab-btn px-3 sm:px-4 py-2 min-h-[44px] rounded-lg text-xs font-extrabold transition-colors cursor-pointer whitespace-nowrap text-center ${
-                st.rlTab === 'مقروء' ? 'bg-[#1e3a8a] text-white shadow-xs' : 'text-slate-700 hover:bg-white/80'
+              class="inline-rl-tab-btn cat-theme-read inline-flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2 min-h-[44px] rounded-lg text-xs font-extrabold transition-colors cursor-pointer whitespace-nowrap text-center ${
+                st.rlTab === 'مقروء' ? 'cat-pill-solid shadow-xs' : 'text-slate-700 hover:bg-white/80'
               }"
-            >المقروء${st.catalog.reading.length > 0 ? ` (<span class="tabular-nums">${st.catalog.reading.length}</span>)` : ''}${readingSelectedCount > 0 ? ` · ${readingSelectedCount}` : ''}</button>
+            >
+              <span class="${st.rlTab === 'مقروء' ? 'text-white' : 'cat-icon-color'} shrink-0" aria-hidden="true">${AssignmentService.getTypeIconSvg('مقروء', 'w-3.5 h-3.5')}</span>
+              <span>المقروء${st.catalog.reading.length > 0 ? ` (<span class="tabular-nums">${st.catalog.reading.length}</span>)` : ''}${readingSelectedCount > 0 ? ` · ${readingSelectedCount}` : ''}</span>
+            </button>
             <button
               type="button"
               data-rl-tab="مسموع"
-              class="inline-rl-tab-btn px-3 sm:px-4 py-2 min-h-[44px] rounded-lg text-xs font-extrabold transition-colors cursor-pointer whitespace-nowrap text-center ${
-                st.rlTab === 'مسموع' ? 'bg-indigo-800 text-white shadow-xs' : 'text-slate-700 hover:bg-white/80'
+              class="inline-rl-tab-btn cat-theme-listen inline-flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2 min-h-[44px] rounded-lg text-xs font-extrabold transition-colors cursor-pointer whitespace-nowrap text-center ${
+                st.rlTab === 'مسموع' ? 'cat-pill-solid shadow-xs' : 'text-slate-700 hover:bg-white/80'
               }"
-            >المسموع${st.catalog.listening.length > 0 ? ` (<span class="tabular-nums">${st.catalog.listening.length}</span>)` : ''}${listeningSelectedCount > 0 ? ` · ${listeningSelectedCount}` : ''}</button>
+            >
+              <span class="${st.rlTab === 'مسموع' ? 'text-white' : 'cat-icon-color'} shrink-0" aria-hidden="true">${AssignmentService.getTypeIconSvg('مسموع', 'w-3.5 h-3.5')}</span>
+              <span>المسموع${st.catalog.listening.length > 0 ? ` (<span class="tabular-nums">${st.catalog.listening.length}</span>)` : ''}${listeningSelectedCount > 0 ? ` · ${listeningSelectedCount}` : ''}</span>
+            </button>
           </div>
 
           <div class="relative flex-1">
@@ -708,7 +721,7 @@ export const StudentRegistrationWizard = {
               type="search"
               id="inline-rl-search"
               value="${Utils.escapeHtml(st.rlSearchQuery)}"
-              placeholder="${st.rlTab === 'مقروء' ? 'ابحث باسم الكتاب أو التصنيف...' : 'ابحث باسم المادة المسموعة...'}"
+              placeholder="${st.rlTab === 'مقروء' ? 'ابحث باسم الكتاب أو التصنيف...' : 'ابحث باسم المادة المسموعة أو المجلد...'}"
               class="w-full min-h-[44px] pr-10 pl-11 py-2 text-xs sm:text-sm rounded-xl bg-[#f8fafc] border border-[#e6e9f2] focus:bg-white focus:border-[#1e3a8a] focus:ring-2 focus:ring-[#1e3a8a]/15 focus:outline-hidden text-slate-900 font-medium"
               autocomplete="off"
             />
@@ -756,16 +769,19 @@ export const StudentRegistrationWizard = {
     const uniformHoursLabel = uniformWeight ? AssignmentService.formatHoursLabel(memList[0].hours) : '';
 
     return `
-      <section class="bg-white">
+      <section class="cat-theme-memorize cat-accent-rail bg-white">
         <div class="px-4 sm:px-5 py-3.5 space-y-3">
           <div class="flex items-center justify-between gap-2 flex-wrap">
-            <div class="flex items-center gap-2 flex-wrap">
+            <div class="flex items-center gap-2.5 flex-wrap">
+              <span class="w-8 h-8 rounded-full cat-icon-circle flex items-center justify-center shrink-0" aria-hidden="true">
+                ${AssignmentService.getTypeIconSvg('محفوظ', 'w-4 h-4')}
+              </span>
               <h4 class="text-sm sm:text-base font-black text-slate-900">${stepNumber}. المحفوظ (المتون)</h4>
             </div>
             ${uniformWeight ? `
-              <span class="text-xs font-extrabold text-slate-700 tabular-nums">لكل متن ${uniformHoursLabel}</span>
+              <span class="inline-flex items-center px-2 py-0.5 rounded-md text-xs font-extrabold cat-hours-badge tabular-nums">لكل متن ${uniformHoursLabel}</span>
             ` : (memSelectedCount > 0 ? `
-              <span class="text-xs font-bold text-blue-900 tabular-nums">${memCountLabel} · ${AssignmentService.formatHoursLabel(memSelectedHours)}</span>
+              <span class="inline-flex items-center px-2 py-0.5 rounded-md text-xs font-extrabold cat-hours-badge tabular-nums">${memCountLabel} · ${AssignmentService.formatHoursLabel(memSelectedHours)}</span>
             ` : '')}
           </div>
 
@@ -809,12 +825,12 @@ export const StudentRegistrationWizard = {
 
             return `
               <div
-                class="inline-mem-row rounded-[12px] min-h-[48px] px-[12px] py-[10px] border flex ${isExpanded ? 'items-start' : 'items-center'} gap-[10px] transition-all duration-150 cursor-pointer ${
+                class="inline-mem-row cat-theme-memorize rounded-[12px] min-h-[48px] px-[12px] py-[10px] border flex ${isExpanded ? 'items-start' : 'items-center'} gap-[10px] transition-all duration-150 cursor-pointer ${
                   isPrevDone
                     ? 'bg-emerald-50/45 border-emerald-200/80 opacity-80'
                     : (isSelected
-                        ? 'bg-[#eff6ff] border-[#1e3a8a] shadow-[0_1px_4px_rgba(30,58,138,0.08)]'
-                        : 'bg-white border-[#e6e9f2] hover:border-[#1e3a8a]/40')
+                        ? 'cat-box-selected shadow-[0_1px_4px_rgba(109,40,217,0.10)]'
+                        : 'bg-white border-[#e6e9f2] hover:border-[var(--cat-color)]/45')
                 }"
                 data-row-id="${asg.id}"
                 data-prev-done="${isPrevDone ? 'true' : 'false'}"
@@ -840,7 +856,7 @@ export const StudentRegistrationWizard = {
                       isPrevDone
                         ? 'bg-emerald-600 border-emerald-600 text-white'
                         : (isSelected
-                            ? 'bg-[#1e3a8a] border-[#1e3a8a] text-white'
+                            ? 'cat-check-selected'
                             : 'bg-white border-slate-300')
                     }"
                   >
@@ -866,7 +882,7 @@ export const StudentRegistrationWizard = {
                 ${!uniformWeight ? `
                   <span
                     aria-label="${Utils.escapeHtml(hoursFullLabel)}"
-                    class="flex-none px-[8px] py-[2px] text-[12px] leading-none font-bold text-slate-500 tabular-nums whitespace-nowrap"
+                    class="flex-none px-2 py-0.5 rounded-md text-[11px] leading-4 font-extrabold cat-hours-badge tabular-nums whitespace-nowrap"
                   ><bdi dir="rtl">${hoursShort}</bdi></span>
                 ` : ''}
               </div>
@@ -930,10 +946,11 @@ export const StudentRegistrationWizard = {
     const grandTotalUnits = totalMandatoryUnits + rlTotalUnits + memTotalUnits;
     const grandTotalHours = AssignmentService.roundHours(grandTotalUnits / 100);
 
-    // Proportions for horizontal segmented bar (navy = mandatory, blue = RL, gold = mem)
+    // Proportions for horizontal segmented bar using the 4 cool category colors
     const mandPct = grandTotalUnits > 0 ? Math.round((totalMandatoryUnits / grandTotalUnits) * 1000) / 10 : 0;
-    const rlPct = grandTotalUnits > 0 ? Math.round((rlTotalUnits / grandTotalUnits) * 1000) / 10 : 0;
-    const memPct = grandTotalUnits > 0 ? Math.max(0, Math.round((100 - mandPct - rlPct) * 10) / 10) : 0;
+    const readingPct = grandTotalUnits > 0 ? Math.round((readingUnits / grandTotalUnits) * 1000) / 10 : 0;
+    const listeningPct = grandTotalUnits > 0 ? Math.round((listeningUnits / grandTotalUnits) * 1000) / 10 : 0;
+    const memPct = grandTotalUnits > 0 ? Math.max(0, Math.round((100 - mandPct - readingPct - listeningPct) * 10) / 10) : 0;
 
     // Memorization dots (●○○) + neutral remaining copy (cumulative across cycles!)
     const prevMemCount = st.previousMemorizationIds ? st.previousMemorizationIds.size : 0;
@@ -942,7 +959,7 @@ export const StudentRegistrationWizard = {
     const memRemainingCount = Math.max(0, 3 - cumulativeMemCount);
     const memDotsHtml = [0, 1, 2].map(i => (
       i < memFilledCount
-        ? '<span class="inline-block w-2.5 h-2.5 rounded-full bg-amber-400 shadow-[0_0_6px_rgba(251,191,36,0.45)]" aria-hidden="true"></span>'
+        ? '<span class="inline-block w-2.5 h-2.5 rounded-full bg-[#a78bfa] shadow-[0_0_6px_rgba(167,139,250,0.55)]" aria-hidden="true"></span>'
         : '<span class="inline-block w-2.5 h-2.5 rounded-full border border-slate-300/70 bg-transparent" aria-hidden="true"></span>'
     )).join('');
 
@@ -964,7 +981,7 @@ export const StudentRegistrationWizard = {
         </span>
       `;
     } else {
-      const missingLabel = !mandDone ? 'يلزم إكمال الإجباري' : 'يلزم إكمال المقروء والمسموع';
+      const missingLabel = !mandDone ? 'يلزم إكمال المسار الإلزامي' : 'يلزم إكمال المقروء والمسموع';
       statusBadgeHtml = `
         <span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-400/20 border border-amber-300/60 text-amber-200 text-[11px] font-extrabold whitespace-nowrap shrink-0">
           <span>${missingLabel}</span>
@@ -972,11 +989,11 @@ export const StudentRegistrationWizard = {
       `;
     }
 
-    // Row renderer: borderless rows separated by thin dividers, uniform light-navy hours badge
+    // Row renderer: borderless rows separated by thin dividers, category-tinted hours badge
     const renderReviewItemRow = (asg) => `
-      <div class="flex items-center justify-between gap-2.5 py-2.5 min-w-0">
+      <div class="${AssignmentService.getTypeThemeClass(asg)} flex items-center justify-between gap-2.5 py-2.5 min-w-0">
         <span class="text-xs sm:text-[13px] font-bold text-slate-900 leading-5 break-words min-w-0">${Utils.escapeHtml(asg.title)}</span>
-        <span class="inline-flex items-center justify-center w-[64px] text-[11px] leading-4 font-extrabold text-[#1e3a8a] bg-[#1e3a8a]/8 px-2 py-1 rounded-md tabular-nums shrink-0 whitespace-nowrap">
+        <span class="inline-flex items-center justify-center min-w-[64px] text-[11px] leading-4 font-extrabold cat-hours-badge px-2 py-1 rounded-md tabular-nums shrink-0 whitespace-nowrap">
           ${AssignmentService.formatHoursLabel(asg.hours)}
         </span>
       </div>
@@ -1056,11 +1073,12 @@ export const StudentRegistrationWizard = {
               ${statusBadgeHtml}
             </div>
 
-            <!-- Segmented Horizontal Hours Proportion Bar (Mandatory: Navy | RL: Blue | Mem: Gold) -->
+            <!-- Segmented Horizontal Hours Proportion Bar (4 Cool Category Colors) -->
             <div class="h-2 w-full rounded-full bg-white/85 p-[1.5px] flex items-center gap-[2px] overflow-hidden shadow-inner" role="img" aria-label="توزيع الساعات بين الأقسام">
-              ${totalMandatoryUnits > 0 ? `<div class="h-full rounded-full bg-[#1e3a8a] transition-all duration-300" style="width:${mandPct}%" title="إجباري: ${AssignmentService.formatHoursLabel(totalMandatoryHours)}"></div>` : ''}
-              ${rlTotalUnits > 0 ? `<div class="h-full rounded-full bg-[#2563eb] transition-all duration-300" style="width:${rlPct}%" title="مقروء ومسموع: ${AssignmentService.formatHoursLabel(rlSelectedHours)}"></div>` : ''}
-              ${memTotalUnits > 0 ? `<div class="h-full rounded-full bg-[#d97706] transition-all duration-300" style="width:${memPct}%" title="محفوظ: ${AssignmentService.formatHoursLabel(memSelectedHours)}"></div>` : ''}
+              ${totalMandatoryUnits > 0 ? `<div class="cat-theme-mandatory cat-dot h-full rounded-full transition-all duration-300" style="width:${mandPct}%" title="المسار الإلزامي: ${AssignmentService.formatHoursLabel(totalMandatoryHours)}"></div>` : ''}
+              ${readingUnits > 0 ? `<div class="cat-theme-read cat-dot h-full rounded-full transition-all duration-300" style="width:${readingPct}%" title="مقروء: ${AssignmentService.formatHoursLabel(readingHours)}"></div>` : ''}
+              ${listeningUnits > 0 ? `<div class="cat-theme-listen cat-dot h-full rounded-full transition-all duration-300" style="width:${listeningPct}%" title="مسموع: ${AssignmentService.formatHoursLabel(listeningHours)}"></div>` : ''}
+              ${memTotalUnits > 0 ? `<div class="cat-theme-memorize cat-dot h-full rounded-full transition-all duration-300" style="width:${memPct}%" title="محفوظ: ${AssignmentService.formatHoursLabel(memSelectedHours)}"></div>` : ''}
             </div>
 
             <!-- 3 Compact Clickable Boxes: Big Number on Top, Single-Line Name Underneath -> Scroll to Section -->
@@ -1069,15 +1087,15 @@ export const StudentRegistrationWizard = {
               <button
                 type="button"
                 data-scroll-review-target="review-sec-mandatory"
-                class="inline-review-scroll-box relative rounded-xl bg-white/10 hover:bg-white/15 active:scale-[0.98] border border-amber-400/20 px-2 py-2 text-center flex flex-col items-center justify-center gap-1 transition-all cursor-pointer min-h-[60px]"
+                class="inline-review-scroll-box relative rounded-xl bg-white/10 hover:bg-white/15 active:scale-[0.98] border border-white/15 px-2 py-2 text-center flex flex-col items-center justify-center gap-1 transition-all cursor-pointer min-h-[60px]"
               >
                 ${mandDone ? '<span class="absolute top-1.5 left-1.5 text-[11px] font-black text-emerald-400 leading-none" aria-label="مكتمل">✓</span>' : ''}
                 <div class="text-lg sm:text-xl font-black text-white tabular-nums leading-none">
                   ${AssignmentService.formatHoursNumber(totalMandatoryHours)}
                 </div>
                 <div class="inline-flex items-center justify-center gap-1 max-w-full">
-                  <span class="w-1.5 h-1.5 rounded-full bg-[#1e3a8a] ring-1 ring-white/80 shrink-0" aria-hidden="true"></span>
-                  <span class="text-[11px] font-bold text-blue-100/95 leading-none whitespace-nowrap truncate">إجباري</span>
+                  <span class="cat-theme-mandatory cat-dot w-2 h-2 rounded-full ring-1 ring-white/80 shrink-0" aria-hidden="true"></span>
+                  <span class="text-[11px] font-bold text-blue-100/95 leading-none whitespace-nowrap truncate">المسار الإلزامي</span>
                 </div>
               </button>
 
@@ -1085,7 +1103,7 @@ export const StudentRegistrationWizard = {
               <button
                 type="button"
                 data-scroll-review-target="review-sec-rl"
-                class="inline-review-scroll-box relative rounded-xl bg-white/10 hover:bg-white/15 active:scale-[0.98] border ${rlDone ? 'border-amber-400/20' : 'border-amber-400/65'} px-2 py-2 text-center flex flex-col items-center justify-center gap-1 transition-all cursor-pointer min-h-[60px]"
+                class="inline-review-scroll-box relative rounded-xl bg-white/10 hover:bg-white/15 active:scale-[0.98] border ${rlDone ? 'border-white/15' : 'border-amber-400/65'} px-2 py-2 text-center flex flex-col items-center justify-center gap-1 transition-all cursor-pointer min-h-[60px]"
               >
                 ${rlDone
                   ? '<span class="absolute top-1.5 left-1.5 text-[11px] font-black text-emerald-400 leading-none" aria-label="مكتمل">✓</span>'
@@ -1095,7 +1113,10 @@ export const StudentRegistrationWizard = {
                   ${AssignmentService.formatHoursNumber(rlSelectedHours)}
                 </div>
                 <div class="inline-flex items-center justify-center gap-1 max-w-full">
-                  <span class="w-1.5 h-1.5 rounded-full bg-[#3b82f6] shrink-0" aria-hidden="true"></span>
+                  <span class="inline-flex items-center -space-x-0.5 shrink-0" aria-hidden="true">
+                    <span class="cat-theme-read cat-dot w-2 h-2 rounded-full ring-1 ring-white/75"></span>
+                    <span class="cat-theme-listen cat-dot w-2 h-2 rounded-full ring-1 ring-white/75"></span>
+                  </span>
                   <span class="text-[11px] font-bold text-blue-100/95 leading-none whitespace-nowrap truncate">مقروء ومسموع</span>
                 </div>
               </button>
@@ -1104,14 +1125,14 @@ export const StudentRegistrationWizard = {
               <button
                 type="button"
                 data-scroll-review-target="review-sec-mem"
-                class="inline-review-scroll-box relative rounded-xl bg-white/10 hover:bg-white/15 active:scale-[0.98] border border-amber-400/20 px-2 py-2 text-center flex flex-col items-center justify-center gap-1 transition-all cursor-pointer min-h-[60px]"
+                class="inline-review-scroll-box relative rounded-xl bg-white/10 hover:bg-white/15 active:scale-[0.98] border border-white/15 px-2 py-2 text-center flex flex-col items-center justify-center gap-1 transition-all cursor-pointer min-h-[60px]"
               >
                 ${selectedMem.length > 0 ? '<span class="absolute top-1.5 left-1.5 text-[11px] font-black text-emerald-400 leading-none" aria-label="مختار">✓</span>' : ''}
                 <div class="text-lg sm:text-xl font-black text-white tabular-nums leading-none">
                   ${AssignmentService.formatHoursNumber(memSelectedHours)}
                 </div>
                 <div class="inline-flex items-center justify-center gap-1 max-w-full">
-                  <span class="w-1.5 h-1.5 rounded-full bg-[#f59e0b] shrink-0" aria-hidden="true"></span>
+                  <span class="cat-theme-memorize cat-dot w-2 h-2 rounded-full ring-1 ring-white/80 shrink-0" aria-hidden="true"></span>
                   <span class="text-[11px] font-bold text-blue-100/95 leading-none whitespace-nowrap truncate">محفوظ</span>
                 </div>
               </button>
@@ -1128,21 +1149,23 @@ export const StudentRegistrationWizard = {
           </div>
         </div>
 
-        <!-- 2. Section Card 1: Mandatory (3px Navy Sidebar + Thin Dividers) -->
+        <!-- 2. Section Card 1: Mandatory (4px Navy Sidebar + Category Icon Circle) -->
         ${mandList.length > 0 ? `
-          <article id="review-sec-mandatory" class="${animClass} scroll-mt-20 rounded-2xl border border-stone-200/90 border-r-[3px] border-r-[#1e3a8a] bg-white p-4 sm:p-5 shadow-[0_2px_8px_rgba(15,23,42,0.04)] space-y-2.5" ${animDelay(1)}>
-            <div class="grid grid-cols-[28px_1fr_auto] items-center gap-2.5">
-              <span class="w-7 h-7 rounded-full bg-[#1e3a8a] text-amber-300 text-xs font-black flex items-center justify-center tabular-nums">${mandNumber}</span>
+          <article id="review-sec-mandatory" class="${animClass} cat-theme-mandatory cat-accent-rail scroll-mt-20 rounded-2xl border border-stone-200/90 bg-white p-4 sm:p-5 shadow-[0_2px_8px_rgba(15,23,42,0.04)] space-y-2.5" ${animDelay(1)}>
+            <div class="grid grid-cols-[32px_1fr_auto] items-center gap-2.5">
+              <span class="w-8 h-8 rounded-full cat-icon-circle flex items-center justify-center shrink-0" aria-hidden="true">
+                ${AssignmentService.getTypeIconSvg('إجباري', 'w-4 h-4')}
+              </span>
               <div class="min-w-0">
                 <div class="flex items-center gap-1.5 flex-wrap">
-                  <h5 class="text-sm font-black text-slate-900">التكاليف الإجبارية</h5>
+                  <h5 class="text-sm font-black text-slate-900">${mandNumber}. المسار الإلزامي</h5>
                   <span class="text-xs font-black text-emerald-700" aria-label="مكتمل">✓</span>
                 </div>
                 <div class="text-[11px] font-semibold text-stone-500 tabular-nums">
-                  مسجلة تلقائياً · ${AssignmentService.formatHoursLabel(totalMandatoryHours)}
+                  تكاليف المسار الإلزامي مسجّلة تلقائياً · ${AssignmentService.formatHoursLabel(totalMandatoryHours)}
                 </div>
               </div>
-              ${renderEditBtn(mandStepIdx, 'تعديل التكاليف الإجبارية')}
+              ${renderEditBtn(mandStepIdx, 'تعديل المسار الإلزامي')}
             </div>
 
             <div class="border-t border-stone-100 divide-y divide-stone-100 md:divide-y-0 md:grid md:grid-cols-2 md:gap-x-6">
@@ -1152,17 +1175,17 @@ export const StudentRegistrationWizard = {
           </article>
         ` : ''}
 
-        <!-- 3. Section Card 2: Reading & Listening (3px Blue Sidebar + Grouped مقروء/مسموع + Thin Dividers) -->
-        <article id="review-sec-rl" class="${animClass} scroll-mt-20 rounded-2xl border ${rlDone ? 'border-stone-200/90' : 'border-amber-300'} border-r-[3px] border-r-[#2563eb] bg-white p-4 sm:p-5 shadow-[0_2px_8px_rgba(15,23,42,0.04)] space-y-3" ${animDelay(2)}>
-          <div class="grid grid-cols-[28px_1fr_auto] items-center gap-2.5">
-            <span class="w-7 h-7 rounded-full text-xs font-black flex items-center justify-center tabular-nums ${
+        <!-- 3. Section Card 2: Reading & Listening (4px Sky Sidebar + Grouped مقروء/مسموع with distinct cool hues) -->
+        <article id="review-sec-rl" class="${animClass} cat-theme-read cat-accent-rail scroll-mt-20 rounded-2xl border ${rlDone ? 'border-stone-200/90' : 'border-amber-300'} bg-white p-4 sm:p-5 shadow-[0_2px_8px_rgba(15,23,42,0.04)] space-y-3" ${animDelay(2)}>
+          <div class="grid grid-cols-[32px_1fr_auto] items-center gap-2.5">
+            <span class="w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${
               rlDone
-                ? 'bg-[#2563eb] text-white'
+                ? 'cat-icon-circle'
                 : 'bg-amber-100 text-amber-900 border border-amber-300'
-            }">${rlNumber}</span>
+            }" aria-hidden="true">${AssignmentService.getTypeIconSvg('مقروء', 'w-4 h-4')}</span>
             <div class="min-w-0">
               <div class="flex items-center gap-1.5 flex-wrap">
-                <h5 class="text-sm font-black text-slate-900">المقروء والمسموع</h5>
+                <h5 class="text-sm font-black text-slate-900">${rlNumber}. المقروء والمسموع</h5>
                 ${rlDone
                   ? '<span class="text-xs font-black text-emerald-700" aria-label="مكتمل">✓</span>'
                   : '<span class="text-xs font-black text-amber-800">يلزم إكمال</span>'
@@ -1185,9 +1208,12 @@ export const StudentRegistrationWizard = {
           ` : `
             <div class="border-t border-stone-100 pt-2.5 space-y-3">
               ${visibleReading.length > 0 ? `
-                <div class="space-y-0.5">
-                  <div class="text-[11px] font-extrabold text-[#2563eb] tabular-nums pb-0.5">
-                    مقروء · ${AssignmentService.formatHoursLabel(readingHours)}
+                <div class="space-y-1">
+                  <div class="flex items-center gap-2 pb-0.5">
+                    ${AssignmentService.renderTypeBadge('مقروء')}
+                    <span class="cat-theme-read cat-hours-badge inline-flex items-center px-1.5 py-0.5 rounded-md text-[11px] font-extrabold tabular-nums">
+                      ${AssignmentService.formatHoursLabel(readingHours)}
+                    </span>
                   </div>
                   <div class="divide-y divide-stone-100 md:divide-y-0 md:grid md:grid-cols-2 md:gap-x-6">
                     ${visibleReading.map(asg => `<div class="md:border-b md:border-stone-100">${renderReviewItemRow(asg)}</div>`).join('')}
@@ -1196,9 +1222,12 @@ export const StudentRegistrationWizard = {
               ` : ''}
 
               ${visibleListening.length > 0 ? `
-                <div class="space-y-0.5">
-                  <div class="text-[11px] font-extrabold text-[#2563eb] tabular-nums pb-0.5">
-                    مسموع · ${AssignmentService.formatHoursLabel(listeningHours)}
+                <div class="space-y-1">
+                  <div class="flex items-center gap-2 pb-0.5">
+                    ${AssignmentService.renderTypeBadge('مسموع')}
+                    <span class="cat-theme-listen cat-hours-badge inline-flex items-center px-1.5 py-0.5 rounded-md text-[11px] font-extrabold tabular-nums">
+                      ${AssignmentService.formatHoursLabel(listeningHours)}
+                    </span>
                   </div>
                   <div class="divide-y divide-stone-100 md:divide-y-0 md:grid md:grid-cols-2 md:gap-x-6">
                     ${visibleListening.map(asg => `<div class="md:border-b md:border-stone-100">${renderReviewItemRow(asg)}</div>`).join('')}
@@ -1210,14 +1239,16 @@ export const StudentRegistrationWizard = {
           `}
         </article>
 
-        <!-- 4. Section Card 3: Memorization (3px Gold Sidebar + Thin Dividers) -->
+        <!-- 4. Section Card 3: Memorization (4px Violet Sidebar + Category Icon Circle) -->
         ${memList.length > 0 ? `
-          <article id="review-sec-mem" class="${animClass} scroll-mt-20 rounded-2xl border border-stone-200/90 border-r-[3px] border-r-[#d97706] bg-white p-4 sm:p-5 shadow-[0_2px_8px_rgba(15,23,42,0.04)] space-y-2.5" ${animDelay(3)}>
-            <div class="grid grid-cols-[28px_1fr_auto] items-center gap-2.5">
-              <span class="w-7 h-7 rounded-full bg-[#d97706] text-white text-xs font-black flex items-center justify-center tabular-nums">${memNumber}</span>
+          <article id="review-sec-mem" class="${animClass} cat-theme-memorize cat-accent-rail scroll-mt-20 rounded-2xl border border-stone-200/90 bg-white p-4 sm:p-5 shadow-[0_2px_8px_rgba(15,23,42,0.04)] space-y-2.5" ${animDelay(3)}>
+            <div class="grid grid-cols-[32px_1fr_auto] items-center gap-2.5">
+              <span class="w-8 h-8 rounded-full cat-icon-circle flex items-center justify-center shrink-0" aria-hidden="true">
+                ${AssignmentService.getTypeIconSvg('محفوظ', 'w-4 h-4')}
+              </span>
               <div class="min-w-0">
                 <div class="flex items-center gap-1.5 flex-wrap">
-                  <h5 class="text-sm font-black text-slate-900">المحفوظ (المتون)</h5>
+                  <h5 class="text-sm font-black text-slate-900">${memNumber}. المحفوظ (المتون)</h5>
                   ${selectedMem.length > 0 ? '<span class="text-xs font-black text-emerald-700" aria-label="مختار">✓</span>' : ''}
                 </div>
                 <div class="text-[11px] font-semibold text-stone-500 tabular-nums">
@@ -1461,7 +1492,7 @@ export const StudentRegistrationWizard = {
     let firstMissing = null;
     if (!mandDone) {
       firstMissing = {
-        label: 'التكاليف الإجبارية',
+        label: 'المسار الإلزامي',
         stepIndex: steps.findIndex(s => s.id === 'mandatory')
       };
     } else if (!rlDone) {
@@ -1702,16 +1733,18 @@ export const StudentRegistrationWizard = {
       : '';
     const hasExtra = Boolean(extraHtml.trim());
 
+    const themeClass = AssignmentService.getTypeThemeClass(asg);
+
     return `
       <div
-        class="inline-rl-row rounded-[12px] min-h-[48px] px-[12px] py-[10px] border flex ${isExpanded ? 'items-start' : 'items-center'} gap-[10px] transition-all duration-150 cursor-pointer ${
+        class="inline-rl-row ${themeClass} rounded-[12px] min-h-[48px] px-[12px] py-[10px] border flex ${isExpanded ? 'items-start' : 'items-center'} gap-[10px] transition-all duration-150 cursor-pointer ${
           isPrevDone
             ? 'bg-emerald-50/45 border-emerald-200/80 opacity-80'
             : (isSelected
-                ? 'bg-[#eff6ff] border-[#1e3a8a] shadow-[0_1px_4px_rgba(30,58,138,0.08)]'
+                ? 'cat-box-selected shadow-[0_1px_4px_rgba(15,23,42,0.06)]'
                 : (wouldExceed
                   ? 'bg-white border-[#e6e9f2] opacity-45'
-                  : 'bg-white border-[#e6e9f2] hover:border-[#1e3a8a]/40'))
+                  : 'bg-white border-[#e6e9f2] hover:border-[var(--cat-color)]/45'))
         }"
         data-row-id="${asg.id}"
         data-disabled="${isLocked ? 'true' : 'false'}"
@@ -1738,7 +1771,7 @@ export const StudentRegistrationWizard = {
               isPrevDone
                 ? 'bg-emerald-600 border-emerald-600 text-white'
                 : (isSelected
-                    ? 'bg-[#1e3a8a] border-[#1e3a8a] text-white'
+                    ? 'cat-check-selected'
                     : (wouldExceed ? 'bg-slate-100 border-slate-200' : 'bg-white border-slate-300'))
             }"
           >
@@ -1764,10 +1797,10 @@ export const StudentRegistrationWizard = {
           ${hasExtra ? `<div class="inline-row-extra ${isExpanded ? '' : 'hidden'}">${extraHtml}</div>` : ''}
         </div>
 
-        <!-- Minimal 12px Gray Hours Text («N س», padding 2px 8px, flex:none) -->
+        <!-- Category-Colored Hours Badge («N س») -->
         <span
           aria-label="${Utils.escapeHtml(hoursFullLabel)}"
-          class="flex-none px-[8px] py-[2px] text-[12px] leading-none font-bold text-slate-500 tabular-nums whitespace-nowrap"
+          class="flex-none px-2 py-0.5 rounded-md text-[11px] leading-4 font-extrabold cat-hours-badge tabular-nums whitespace-nowrap"
         ><bdi dir="rtl">${hoursShort}</bdi></span>
       </div>
     `;
@@ -1805,26 +1838,10 @@ export const StudentRegistrationWizard = {
       return aDone - bDone;
     });
 
-    // Listening -> modern card rows on #f8fafc
-    if (st.rlTab !== 'مقروء') {
-      const filteredList = sortFreshFirst(rawList.filter(asg => matchesQuery(asg)));
-      if (filteredList.length === 0) {
-        return `
-          <div class="px-4 py-8 text-center space-y-2.5">
-            <div class="text-xs font-semibold text-slate-500">لا توجد مواد مسموعة تطابق «${Utils.escapeHtml(st.rlSearchQuery)}».</div>
-            <button type="button" class="inline-rl-clear-search-btn min-h-[44px] px-4 py-2 rounded-xl border border-stone-300 bg-white hover:bg-stone-100 text-xs font-bold text-slate-700 cursor-pointer">مسح البحث</button>
-          </div>
-        `;
-      }
+    const isReadingTab = st.rlTab === 'مقروء';
+    const tabThemeClass = AssignmentService.getTypeThemeClass(st.rlTab);
 
-      return `
-        <div class="p-3 sm:p-4 bg-[#f8fafc] space-y-[6px]">
-          ${filteredList.map(asg => this._renderRLCardRow(asg, st, rlSelectedUnits, rlTargetUnits, rlTargetHours, rlRemainingHours)).join('')}
-        </div>
-      `;
-    }
-
-    // Reading: check if categorized into folders
+    // Check if items in the active tab (مقروء or مسموع) are categorized into folders
     const folderMap = new Map();
     const uncategorized = [];
     for (const asg of rawList) {
@@ -1838,11 +1855,11 @@ export const StudentRegistrationWizard = {
     }
 
     if (folderMap.size === 0) {
-      const filteredList = rawList.filter(asg => matchesQuery(asg));
+      const filteredList = sortFreshFirst(rawList.filter(asg => matchesQuery(asg)));
       if (filteredList.length === 0) {
         return `
           <div class="px-4 py-8 text-center space-y-2.5">
-            <div class="text-xs font-semibold text-slate-500">لا توجد كتب تطابق «${Utils.escapeHtml(st.rlSearchQuery)}».</div>
+            <div class="text-xs font-semibold text-slate-500">${isReadingTab ? 'لا توجد كتب تطابق' : 'لا توجد مواد مسموعة تطابق'} «${Utils.escapeHtml(st.rlSearchQuery)}».</div>
             <button type="button" class="inline-rl-clear-search-btn min-h-[44px] px-4 py-2 rounded-xl border border-stone-300 bg-white hover:bg-stone-100 text-xs font-bold text-slate-700 cursor-pointer">مسح البحث</button>
           </div>
         `;
@@ -1850,24 +1867,26 @@ export const StudentRegistrationWizard = {
 
       return `
         <div class="p-3 sm:p-4 bg-[#f8fafc] space-y-[6px]">
-          ${sortFreshFirst(filteredList).map(asg => this._renderRLCardRow(asg, st, rlSelectedUnits, rlTargetUnits, rlTargetHours, rlRemainingHours)).join('')}
+          ${filteredList.map(asg => this._renderRLCardRow(asg, st, rlSelectedUnits, rlTargetUnits, rlTargetHours, rlRemainingHours)).join('')}
         </div>
       `;
     }
 
-    // Categorized Reading: modern single-open accordion folder cards
-    const folders = Array.from(folderMap.entries()).map(([name, items]) => ({
-      key: name,
+    // Categorized Reading/Listening: modern single-open accordion folder cards
+    const uncatLabel = isReadingTab ? 'كتب عامة / أخرى' : 'مواد مسموعة عامة / أخرى';
+    const sortedFolders = AssignmentService.sortFolderEntries(st.rlTab, Array.from(folderMap.entries()));
+    const folders = sortedFolders.map(([name, items]) => ({
+      key: `${st.rlTab}::${name}`,
       label: name,
       allItems: items,
       visibleItems: sortFreshFirst(isSearching ? items.filter(a => matchesQuery(a, name)) : items)
     }));
     if (uncategorized.length > 0) {
       folders.push({
-        key: '__uncategorized__',
-        label: 'كتب عامة / أخرى',
+        key: `${st.rlTab}::__uncategorized__`,
+        label: uncatLabel,
         allItems: uncategorized,
-        visibleItems: sortFreshFirst(isSearching ? uncategorized.filter(a => matchesQuery(a, 'كتب عامة / أخرى')) : uncategorized)
+        visibleItems: sortFreshFirst(isSearching ? uncategorized.filter(a => matchesQuery(a, uncatLabel)) : uncategorized)
       });
     }
 
@@ -1875,13 +1894,18 @@ export const StudentRegistrationWizard = {
     if (visibleFolders.length === 0) {
       return `
         <div class="px-4 py-8 text-center space-y-2.5">
-          <div class="text-xs font-semibold text-slate-500">لا توجد كتب أو مجلدات تطابق «${Utils.escapeHtml(st.rlSearchQuery)}».</div>
+          <div class="text-xs font-semibold text-slate-500">${isReadingTab ? 'لا توجد كتب أو مجلدات تطابق' : 'لا توجد مواد مسموعة أو مجلدات تطابق'} «${Utils.escapeHtml(st.rlSearchQuery)}».</div>
           <button type="button" class="inline-rl-clear-search-btn min-h-[44px] px-4 py-2 rounded-xl border border-stone-300 bg-white hover:bg-stone-100 text-xs font-bold text-slate-700 cursor-pointer">مسح البحث</button>
         </div>
       `;
     }
 
-    const formatBooksCount = (n) => n === 1 ? 'كتاب واحد' : (n === 2 ? 'كتابان' : (n >= 3 && n <= 10 ? `${n} كتب` : `${n} كتاباً`));
+    const formatItemsCount = (n) => {
+      if (isReadingTab) {
+        return n === 1 ? 'كتاب واحد' : (n === 2 ? 'كتابان' : (n >= 3 && n <= 10 ? `${n} كتب` : `${n} كتاباً`));
+      }
+      return n === 1 ? 'مادة واحدة' : (n === 2 ? 'مادتان' : (n >= 3 && n <= 10 ? `${n} مواد` : `${n} مادة`));
+    };
 
     const foldersHtml = visibleFolders.map(folder => {
       const isOpen = isSearching || st.openFolderKey === folder.key;
@@ -1892,32 +1916,32 @@ export const StudentRegistrationWizard = {
       const prevDoneCount = folder.allItems.filter(a => st.previousAssignmentIds?.has(a.id)).length;
 
       return `
-        <div class="rl-folder-card ${isOpen ? 'is-open' : ''}" data-folder-card="${Utils.escapeHtml(folder.key)}">
+        <div class="rl-folder-card ${tabThemeClass} cat-accent-rail ${isOpen ? 'is-open' : ''}" data-folder-card="${Utils.escapeHtml(folder.key)}">
           <button
             type="button"
-            class="inline-folder-toggle-row w-full px-3.5 py-3 min-h-[62px] flex items-center justify-between gap-2.5 text-right cursor-pointer select-none"
+            class="inline-folder-toggle-row w-full px-3.5 py-3 min-h-[62px] flex items-center justify-between gap-2.5 text-right cursor-pointer select-none transition-colors ${isOpen ? 'cat-header-open' : ''}"
             data-folder-key="${Utils.escapeHtml(folder.key)}"
             aria-expanded="${isOpen ? 'true' : 'false'}"
           >
             <div class="flex items-center gap-3 min-w-0 flex-1">
-              <!-- 40px Folder Icon Box (12px radius, 8% navy background) -->
-              <span class="w-10 h-10 rounded-[12px] bg-[#1e3a8a]/[0.08] text-[#1e3a8a] flex items-center justify-center shrink-0" aria-hidden="true">
+              <!-- 40px Folder Icon Box (category-bg + category-color icon) -->
+              <span class="w-10 h-10 rounded-[12px] cat-icon-circle flex items-center justify-center shrink-0" aria-hidden="true">
                 <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" d="M3 7a2 2 0 012-2h4.2a2 2 0 011.4.58l1.2 1.2a2 2 0 001.4.58H19a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2V7z"/>
                 </svg>
               </span>
 
-              <!-- Folder Title + Small Gray Book Count -->
+              <!-- Folder Title (dark) + Small Gray Item Count + Cool Category Selection Pill -->
               <div class="min-w-0 flex-1 space-y-0.5">
                 <div class="text-sm sm:text-[15px] font-black text-slate-900 leading-snug break-words">
                   ${Utils.escapeHtml(folder.label)}
                 </div>
                 <div class="flex items-center gap-2 flex-wrap">
                   <span class="text-[11px] font-semibold text-slate-500 tabular-nums">
-                    ${formatBooksCount(folder.visibleItems.length)}${prevDoneCount > 0 ? ` · أُنجز ${prevDoneCount}` : ''}
+                    ${formatItemsCount(folder.visibleItems.length)}${prevDoneCount > 0 ? ` · أُنجز ${prevDoneCount}` : ''}
                   </span>
                   ${selCount > 0 ? `
-                    <span class="inline-flex items-center px-2 py-0.5 rounded-full bg-amber-50 border border-amber-300/90 text-amber-900 text-[11px] font-extrabold tabular-nums whitespace-nowrap">
+                    <span class="inline-flex items-center px-2 py-0.5 rounded-full cat-pill text-[11px] font-extrabold tabular-nums whitespace-nowrap">
                       <bdi dir="rtl">اخترت ${selCount} · ${AssignmentService.formatHoursNumber(selHours)} س</bdi>
                     </span>
                   ` : ''}
@@ -1926,7 +1950,7 @@ export const StudentRegistrationWizard = {
             </div>
 
             <!-- 28px Chevron Circle (rotates 180° in 200ms) -->
-            <span class="rl-folder-chevron-circle" aria-hidden="true">
+            <span class="rl-folder-chevron-circle ${isOpen ? 'cat-icon-color' : ''}" aria-hidden="true">
               <svg class="rl-folder-chevron-svg w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M19 9l-7 7-7-7"/>
               </svg>
@@ -1995,6 +2019,11 @@ export const StudentRegistrationWizard = {
           const toggleBtn = card.querySelector('.inline-folder-toggle-row');
           if (toggleBtn) {
             toggleBtn.setAttribute('aria-expanded', isThisOpen ? 'true' : 'false');
+            toggleBtn.classList.toggle('cat-header-open', isThisOpen);
+          }
+          const chevron = card.querySelector('.rl-folder-chevron-circle');
+          if (chevron) {
+            chevron.classList.toggle('cat-icon-color', isThisOpen);
           }
         });
       });

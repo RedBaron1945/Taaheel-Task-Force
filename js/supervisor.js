@@ -36,10 +36,12 @@ export const SupervisorView = {
   _achievementRecordsFetchedAt: 0,
   _achievementRecordsLoading: false,
   selectedMahadFilter: 'all', // 'all' or mahadId
-  assignmentsBreakdownMahadFilter: 'all', // 'all' or mahadId for التكاليف في أرقام
-  memorizationLogFilter: 'all', // 'all' | 'passed' | 'not_passed'
+  assignmentsBreakdownMahadFilter: 'all', // 'all' or mahadId for أرشيف التكاليف
   memorizationLogSearch: '',
   memorizationLogItemFilter: 'all', // 'all' or AchievementService item.id
+  memorizationSortOrder: 'least_missing', // 'least_missing' | 'most_missing'
+  memorizationExpandedStudentIds: new Set(),
+  memorizationOpenCards: { passed: false, failed: false, pending: false },
   manageAssignmentsTypeFilter: 'all', // 'all' or assignmentType
   followUpSubFilter: 'all', // 'all' | 'absent' | 'low_progress'
   lowProgressThreshold: 20, // default 20%
@@ -119,11 +121,11 @@ export const SupervisorView = {
     if (totalCatalogCount > 0 && enabledCount < totalCatalogCount) {
       return `من أصل <bdi dir="ltr" class="font-mono">${totalCatalogCount}</bdi> في القائمة`;
     }
-    if (enabledCount === 1) return 'مقرّر مفعّل';
-    if (enabledCount === 2) return 'مقرّران مفعّلان';
-    if (enabledCount >= 3 && enabledCount <= 10) return 'مقرّرات مفعّلة';
-    if (enabledCount >= 11) return 'مقرّراً مفعّلاً';
-    return 'مقرّرات مفعّلة';
+    if (enabledCount === 1) return 'مقرّر منشور';
+    if (enabledCount === 2) return 'مقرّران منشوران';
+    if (enabledCount >= 3 && enabledCount <= 10) return 'مقرّرات منشورة';
+    if (enabledCount >= 11) return 'مقرّراً منشوراً';
+    return 'مقرّرات منشورة';
   },
 
   /**
@@ -262,13 +264,13 @@ export const SupervisorView = {
                 </span>
                 <div class="min-w-0 flex-1">
                   <h3 class="text-[13px] font-extrabold text-slate-900 leading-tight truncate">التكاليف المقررة</h3>
-                  <p class="text-[11px] font-medium text-stone-500 leading-snug truncate mt-0.5">مقررات مفعّلة لهذه الدفعة</p>
+                  <p class="text-[11px] font-medium text-stone-500 leading-snug truncate mt-0.5">مقررات منشورة لهذه الدفعة</p>
                 </div>
               </div>
 
               <div class="flex items-baseline flex-wrap gap-2">
                 <div class="text-2xl sm:text-3xl font-black tabular-nums text-stone-400 font-mono tracking-tight leading-none" id="kpi-active-asg">—</div>
-                <span id="kpi-active-asg-unit" class="text-xs font-semibold text-stone-500">مقرّرات مفعّلة</span>
+                <span id="kpi-active-asg-unit" class="text-xs font-semibold text-stone-500">مقرّرات منشورة</span>
               </div>
             </div>
 
@@ -286,7 +288,7 @@ export const SupervisorView = {
   _renderGeneralKpiGridHtml() {
     return `
         <!-- Compact Side-by-Side KPI Cards: الحضور والإنجاز -->
-        <section class="grid grid-cols-2 gap-3" id="sup-kpi-grid">
+        <section class="grid grid-cols-2 items-start gap-3" id="sup-kpi-grid">
 
           <!-- 1. Attendance KPI -->
           <div class="card p-3.5 sm:p-4 rounded-2xl border border-stone-200 bg-white flex flex-col justify-between gap-2.5 shadow-2xs" id="kpi-card-attendance">
@@ -308,25 +310,20 @@ export const SupervisorView = {
             </div>
           </div>
 
-          <!-- 2. Progress KPI (links directly to «إنجاز التكاليف» when data exists) -->
-          <div class="card p-3.5 sm:p-4 rounded-2xl border border-stone-200 bg-white flex flex-col justify-between gap-2.5 shadow-2xs transition-colors" id="kpi-card-progress">
-            <div class="flex items-center justify-between gap-1.5 min-w-0">
-              <div class="flex items-center gap-2 min-w-0">
-                <span class="w-7 h-7 rounded-full bg-blue-950/[0.06] text-blue-900 flex items-center justify-center shrink-0" aria-hidden="true">
-                  <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/>
-                  </svg>
-                </span>
-                <h3 class="text-xs sm:text-sm font-extrabold text-slate-900 leading-tight truncate">الإنجاز</h3>
-              </div>
-              <svg id="kpi-progress-chevron" class="hidden" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"/>
-              </svg>
+          <!-- 2. Progress KPI (display-only percentage, auto height when empty) -->
+          <div class="card p-3.5 sm:p-4 rounded-2xl border border-stone-200 bg-white flex flex-col gap-2 shadow-2xs" id="kpi-card-progress">
+            <div class="flex items-center gap-2 min-w-0">
+              <span class="w-7 h-7 rounded-full bg-blue-950/[0.06] text-blue-900 flex items-center justify-center shrink-0" aria-hidden="true">
+                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/>
+                </svg>
+              </span>
+              <h3 class="text-xs sm:text-sm font-extrabold text-slate-900 leading-tight truncate">الإنجاز</h3>
             </div>
 
-            <div class="flex items-center flex-wrap gap-1.5 sm:gap-2">
-              <div class="text-2xl sm:text-3xl font-black tabular-nums text-stone-400 font-mono tracking-tight leading-none" id="kpi-avg-progress">—</div>
-              <span id="kpi-avg-progress-sub" class="hidden"></span>
+            <div class="space-y-0.5">
+              <div class="text-xs sm:text-sm font-semibold text-stone-400 leading-snug" id="kpi-avg-progress">لا بيانات بعد</div>
+              <p id="kpi-avg-progress-hint" class="text-[11px] font-medium text-stone-400/90 leading-snug">تظهر بعد أول تسجيل</p>
             </div>
           </div>
 
@@ -370,31 +367,31 @@ export const SupervisorView = {
       if (!hasData) {
         tile.setAttribute('aria-disabled', 'true');
         tile.setAttribute('aria-expanded', 'false');
-        tile.className = 'sup-analysis-tile min-h-[68px] p-3.5 rounded-2xl border border-stone-200/80 bg-stone-50/90 flex items-center justify-between gap-2 text-right transition-colors cursor-not-allowed select-none';
+        tile.className = 'sup-analysis-tile min-h-[60px] px-3 py-3 sm:p-3.5 rounded-2xl border border-stone-200/80 bg-stone-50/90 flex items-center justify-between gap-2 text-right transition-colors cursor-not-allowed select-none';
       } else {
         tile.removeAttribute('aria-disabled');
         tile.setAttribute('aria-expanded', isActive ? 'true' : 'false');
         tile.className = isActive
-          ? 'sup-analysis-tile group min-h-[68px] p-3.5 rounded-2xl border border-blue-900 bg-blue-950/[0.03] ring-1 ring-blue-900/15 shadow-2xs flex items-center justify-between gap-2 text-right transition-all cursor-pointer'
-          : 'sup-analysis-tile group min-h-[68px] p-3.5 rounded-2xl border border-stone-200 bg-white hover:border-blue-900/35 hover:shadow-xs shadow-2xs flex items-center justify-between gap-2 text-right transition-all cursor-pointer';
+          ? 'sup-analysis-tile group min-h-[60px] px-3 py-3 sm:p-3.5 rounded-2xl border border-blue-900 bg-blue-950/[0.03] ring-1 ring-blue-900/15 shadow-2xs flex items-center justify-between gap-2 text-right transition-all cursor-pointer'
+          : 'sup-analysis-tile group min-h-[60px] px-3 py-3 sm:p-3.5 rounded-2xl border border-stone-200 bg-white hover:border-blue-900/35 hover:shadow-xs shadow-2xs flex items-center justify-between gap-2 text-right transition-all cursor-pointer';
       }
 
       const iconWrap = tile.querySelector('.tile-icon-wrap');
       if (iconWrap) {
         if (!hasData) {
-          iconWrap.className = 'tile-icon-wrap w-9 h-9 rounded-full bg-stone-200/70 text-stone-400 flex items-center justify-center shrink-0 transition-colors';
+          iconWrap.className = 'tile-icon-wrap w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-stone-200/70 text-stone-400 flex items-center justify-center shrink-0 transition-colors';
         } else {
           iconWrap.className = isActive
-            ? 'tile-icon-wrap w-9 h-9 rounded-full bg-blue-900 text-white flex items-center justify-center shrink-0 transition-colors'
-            : 'tile-icon-wrap w-9 h-9 rounded-full bg-blue-950/[0.06] text-blue-900 flex items-center justify-center shrink-0 transition-colors';
+            ? 'tile-icon-wrap w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-blue-900 text-white flex items-center justify-center shrink-0 transition-colors'
+            : 'tile-icon-wrap w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-blue-950/[0.06] text-blue-900 flex items-center justify-center shrink-0 transition-colors';
         }
       }
 
       const titleEl = tile.querySelector('.tile-title');
       if (titleEl) {
         titleEl.className = !hasData
-          ? 'tile-title block text-xs sm:text-sm font-bold text-stone-500 leading-snug'
-          : 'tile-title block text-xs sm:text-sm font-extrabold text-slate-900 leading-snug';
+          ? 'tile-title block text-xs sm:text-sm font-bold text-stone-500 leading-snug truncate'
+          : 'tile-title block text-xs sm:text-sm font-extrabold text-slate-900 leading-snug truncate';
       }
 
       const emptySub = tile.querySelector('.tile-empty-sub');
@@ -416,26 +413,6 @@ export const SupervisorView = {
         );
       }
     });
-
-    // Sync Progress KPI card clickability with «إنجاز التكاليف» availability
-    const kpiProgress = document.getElementById('kpi-card-progress');
-    const kpiProgressChevron = document.getElementById('kpi-progress-chevron');
-    const hasProgressData = Boolean(avail.assignments_breakdown);
-    if (kpiProgress && !this.isMahadPortalMode) {
-      if (hasProgressData) {
-        kpiProgress.classList.add('cursor-pointer', 'hover:border-blue-900/35');
-        kpiProgress.setAttribute('title', 'انقر لعرض تفاصيل إنجاز التكاليف');
-      } else {
-        kpiProgress.classList.remove('cursor-pointer', 'hover:border-blue-900/35');
-        kpiProgress.removeAttribute('title');
-      }
-    }
-    if (kpiProgressChevron) {
-      kpiProgressChevron.setAttribute(
-        'class',
-        hasProgressData ? 'w-3.5 h-3.5 text-stone-400 shrink-0' : 'hidden'
-      );
-    }
   },
 
   /**
@@ -454,20 +431,20 @@ export const SupervisorView = {
 
     container.innerHTML = `
       <div class="space-y-4 sm:space-y-5">
-        <!-- 1. Hero Banner -->
-        <section id="sup-hero-banner" class="card bg-gradient-to-l from-slate-950 via-slate-900 to-blue-950 text-white p-5 sm:p-6 rounded-2xl shadow-md border border-amber-500/30 relative overflow-hidden">
-          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div class="space-y-1">
-              <h2 class="text-2xl sm:text-3xl font-black tracking-tight text-white leading-tight">
+        <!-- 1. Hero Banner (Softer navy surface & compact mobile height) -->
+        <section id="sup-hero-banner" class="card bg-gradient-to-l from-slate-800 via-blue-950/90 to-blue-900 text-white px-4 py-3.5 sm:px-5 sm:py-4 rounded-2xl shadow-sm border border-amber-400/25 relative overflow-hidden">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div class="space-y-0.5">
+              <h2 class="text-xl sm:text-2xl font-black tracking-tight text-white leading-tight">
                 لوحة المتابعة
               </h2>
-              <p class="text-xs sm:text-sm font-semibold text-blue-100/85 tabular-nums">
-                الدفعة <bdi dir="ltr" class="font-mono font-bold text-amber-300">48</bdi> · <bdi dir="ltr" id="sup-hero-student-count" class="font-mono font-bold text-white">—</bdi> طالباً
+              <p class="text-xs sm:text-sm font-semibold text-blue-100/90 tabular-nums">
+                الدفعة <bdi dir="ltr" class="font-mono font-bold text-amber-300">48</bdi> - <bdi dir="ltr" id="sup-hero-student-count" class="font-mono font-bold text-white">—</bdi> طالبًا نشطًا
               </p>
             </div>
 
             <div class="flex items-center shrink-0">
-              <button id="sup-btn-new-asg" type="button" class="w-full sm:w-auto min-h-[44px] px-4 py-2.5 text-xs sm:text-sm font-extrabold text-blue-950 bg-white hover:bg-blue-50 rounded-xl transition-colors shadow-xs flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap">
+              <button id="sup-btn-new-asg" type="button" class="w-full sm:w-auto min-h-[40px] px-3.5 py-2 text-xs sm:text-sm font-extrabold text-blue-950 bg-white hover:bg-blue-50 rounded-xl transition-colors shadow-xs flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap">
                 <span>+ إضافة تكليف جديد</span>
               </button>
             </div>
@@ -492,54 +469,54 @@ export const SupervisorView = {
         <!-- 3. Attendance & Progress Side-by-Side KPI Cards -->
         ${this._renderGeneralKpiGridHtml()}
 
-        <!-- 4. Analysis Tiles (2x2 Grid — all closed by default; open independent bottom sheet) -->
+        <!-- 4. Analysis Tiles (2x2 Grid — single-line crisp titles; open independent bottom sheet) -->
         <section class="grid grid-cols-2 gap-2.5 sm:gap-3" id="sup-analysis-tiles" aria-label="التحليلات والتقارير">
-          <button type="button" data-tab="leaderboard" class="sup-analysis-tile group min-h-[68px] p-3.5 rounded-2xl border border-stone-200 bg-white hover:border-blue-900/35 shadow-2xs flex items-center justify-between gap-2 text-right transition-all cursor-pointer">
-            <div class="flex items-center gap-2.5 min-w-0">
-              <span class="tile-icon-wrap w-9 h-9 rounded-full bg-blue-950/[0.06] text-blue-900 flex items-center justify-center shrink-0 transition-colors" aria-hidden="true">
+          <button type="button" data-tab="leaderboard" class="sup-analysis-tile group min-h-[60px] px-3 py-3 sm:p-3.5 rounded-2xl border border-stone-200 bg-white hover:border-blue-900/35 shadow-2xs flex items-center justify-between gap-2 text-right transition-all cursor-pointer">
+            <div class="flex items-center gap-2 min-w-0">
+              <span class="tile-icon-wrap w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-blue-950/[0.06] text-blue-900 flex items-center justify-center shrink-0 transition-colors" aria-hidden="true">
                 <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 3v4M3 5h4M6 17v4m-2-2h4m5-16l2.286 6.857L21 12l-5.714 2.143L13 21l-2.286-6.857L5 12l5.714-2.143L13 3z"/></svg>
               </span>
               <div class="min-w-0">
-                <span class="tile-title block text-xs sm:text-sm font-extrabold text-slate-900 leading-snug">الترتيب العام</span>
+                <span class="tile-title block text-xs sm:text-sm font-extrabold text-slate-900 leading-snug truncate">الترتيب العام</span>
                 <span class="tile-empty-sub hidden">لا بيانات بعد</span>
               </div>
             </div>
             <svg class="tile-arrow w-4 h-4 text-stone-400 group-hover:text-blue-900 shrink-0 transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"/></svg>
           </button>
 
-          <button type="button" data-tab="mahaden_comparison" class="sup-analysis-tile group min-h-[68px] p-3.5 rounded-2xl border border-stone-200 bg-white hover:border-blue-900/35 shadow-2xs flex items-center justify-between gap-2 text-right transition-all cursor-pointer">
-            <div class="flex items-center gap-2.5 min-w-0">
-              <span class="tile-icon-wrap w-9 h-9 rounded-full bg-blue-950/[0.06] text-blue-900 flex items-center justify-center shrink-0 transition-colors" aria-hidden="true">
+          <button type="button" data-tab="mahaden_comparison" class="sup-analysis-tile group min-h-[60px] px-3 py-3 sm:p-3.5 rounded-2xl border border-stone-200 bg-white hover:border-blue-900/35 shadow-2xs flex items-center justify-between gap-2 text-right transition-all cursor-pointer">
+            <div class="flex items-center gap-2 min-w-0">
+              <span class="tile-icon-wrap w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-blue-950/[0.06] text-blue-900 flex items-center justify-center shrink-0 transition-colors" aria-hidden="true">
                 <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4"/></svg>
               </span>
               <div class="min-w-0">
-                <span class="tile-title block text-xs sm:text-sm font-extrabold text-slate-900 leading-snug">مقارنة المحاضن (<bdi dir="ltr">${mahadenCount}</bdi>)</span>
+                <span class="tile-title block text-xs sm:text-sm font-extrabold text-slate-900 leading-snug truncate">المحاضن (<bdi dir="ltr">${mahadenCount}</bdi>)</span>
                 <span class="tile-empty-sub hidden">لا بيانات بعد</span>
               </div>
             </div>
             <svg class="tile-arrow w-4 h-4 text-stone-400 group-hover:text-blue-900 shrink-0 transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"/></svg>
           </button>
 
-          <button type="button" data-tab="assignments_breakdown" class="sup-analysis-tile group min-h-[68px] p-3.5 rounded-2xl border border-stone-200 bg-white hover:border-blue-900/35 shadow-2xs flex items-center justify-between gap-2 text-right transition-all cursor-pointer">
-            <div class="flex items-center gap-2.5 min-w-0">
-              <span class="tile-icon-wrap w-9 h-9 rounded-full bg-blue-950/[0.06] text-blue-900 flex items-center justify-center shrink-0 transition-colors" aria-hidden="true">
+          <button type="button" data-tab="assignments_breakdown" class="sup-analysis-tile group min-h-[60px] px-3 py-3 sm:p-3.5 rounded-2xl border border-stone-200 bg-white hover:border-blue-900/35 shadow-2xs flex items-center justify-between gap-2 text-right transition-all cursor-pointer">
+            <div class="flex items-center gap-2 min-w-0">
+              <span class="tile-icon-wrap w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-blue-950/[0.06] text-blue-900 flex items-center justify-center shrink-0 transition-colors" aria-hidden="true">
                 <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
               </span>
               <div class="min-w-0">
-                <span class="tile-title block text-xs sm:text-sm font-extrabold text-slate-900 leading-snug">إنجاز التكاليف</span>
+                <span class="tile-title block text-xs sm:text-sm font-extrabold text-slate-900 leading-snug truncate">الأرشيف</span>
                 <span class="tile-empty-sub hidden">لا بيانات بعد</span>
               </div>
             </div>
             <svg class="tile-arrow w-4 h-4 text-stone-400 group-hover:text-blue-900 shrink-0 transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"/></svg>
           </button>
 
-          <button type="button" data-tab="statistics" class="sup-analysis-tile group min-h-[68px] p-3.5 rounded-2xl border border-stone-200 bg-white hover:border-blue-900/35 shadow-2xs flex items-center justify-between gap-2 text-right transition-all cursor-pointer">
-            <div class="flex items-center gap-2.5 min-w-0">
-              <span class="tile-icon-wrap w-9 h-9 rounded-full bg-blue-950/[0.06] text-blue-900 flex items-center justify-center shrink-0 transition-colors" aria-hidden="true">
+          <button type="button" data-tab="statistics" class="sup-analysis-tile group min-h-[60px] px-3 py-3 sm:p-3.5 rounded-2xl border border-stone-200 bg-white hover:border-blue-900/35 shadow-2xs flex items-center justify-between gap-2 text-right transition-all cursor-pointer">
+            <div class="flex items-center gap-2 min-w-0">
+              <span class="tile-icon-wrap w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-blue-950/[0.06] text-blue-900 flex items-center justify-center shrink-0 transition-colors" aria-hidden="true">
                 <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M16 8v8m-4-5v5m-4-2v2m-2 4h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
               </span>
               <div class="min-w-0">
-                <span class="tile-title block text-xs sm:text-sm font-extrabold text-slate-900 leading-snug">إحصائيات الحضور</span>
+                <span class="tile-title block text-xs sm:text-sm font-extrabold text-slate-900 leading-snug truncate">الحضور</span>
                 <span class="tile-empty-sub hidden">لا بيانات بعد</span>
               </div>
             </div>
@@ -634,16 +611,6 @@ export const SupervisorView = {
       });
     }
 
-    // Hook Progress KPI Card click to open «إنجاز التكاليف» independent sheet when data exists
-    const kpiProgress = container.querySelector('#kpi-card-progress');
-    if (kpiProgress) {
-      kpiProgress.addEventListener('click', () => {
-        if (!this.cachedSectionAvailability?.assignments_breakdown) return;
-        this.activeTab = 'assignments_breakdown';
-        this.renderActiveSection(true, { sheetOnly: true });
-      });
-    }
-
     await this.loadAll({ forceRefresh });
   },
 
@@ -699,7 +666,7 @@ export const SupervisorView = {
 
           <button data-tab="assignments_breakdown" class="sup-nav-tab group px-3.5 py-2 text-xs sm:text-sm font-bold rounded-xl transition-all ${this.activeTab === 'assignments_breakdown' ? 'active-tab bg-white text-blue-950 shadow-2xs' : 'text-stone-600 hover:text-slate-900 hover:bg-white/60'} whitespace-nowrap flex items-center gap-1.5 cursor-pointer">
             <svg class="tab-icon w-4 h-4 ${this.activeTab === 'assignments_breakdown' ? 'text-amber-600' : 'text-stone-400 group-hover:text-stone-600'} transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
-            <span>إنجاز التكاليف</span>
+            <span>أرشيف التكاليف</span>
           </button>
 
           <button data-tab="mahaden_comparison" class="sup-nav-tab group px-3.5 py-2 text-xs sm:text-sm font-bold rounded-xl transition-all ${this.activeTab === 'mahaden_comparison' ? 'active-tab bg-white text-blue-950 shadow-2xs' : 'text-stone-600 hover:text-slate-900 hover:bg-white/60'} whitespace-nowrap flex items-center gap-1.5 cursor-pointer">
@@ -1119,11 +1086,17 @@ export const SupervisorView = {
             attDelta.textContent = '';
             attDelta.className = 'hidden';
           } else if (weeklyAttendanceDelta > 0) {
-            attDelta.innerHTML = `<bdi dir="ltr" class="font-mono">+${weeklyAttendanceDelta}%</bdi> عن الأسبوع الماضي`;
+            attDelta.innerHTML = `↑ <bdi dir="ltr" class="font-mono">${weeklyAttendanceDelta}%</bdi> عن الأسبوع الماضي`;
             attDelta.className = 'text-[11px] font-semibold tabular-nums leading-tight text-emerald-700';
           } else if (weeklyAttendanceDelta < 0) {
-            attDelta.innerHTML = `<bdi dir="ltr" class="font-mono">${weeklyAttendanceDelta}%</bdi> عن الأسبوع الماضي`;
-            attDelta.className = 'text-[11px] font-semibold tabular-nums leading-tight text-rose-600';
+            const absDrop = Math.abs(weeklyAttendanceDelta);
+            const isSevereIssue = attendanceRate < this.ATTENDANCE_THRESHOLDS.warning || weeklyAttendanceDelta <= -10;
+            const isAmberNotice = !isSevereIssue && (attendanceRate < this.ATTENDANCE_THRESHOLDS.stable || weeklyAttendanceDelta <= -5);
+            const deltaColor = isSevereIssue
+              ? 'text-rose-600'
+              : (isAmberNotice ? 'text-amber-700' : 'text-stone-500');
+            attDelta.innerHTML = `↓ <bdi dir="ltr" class="font-mono">${absDrop}%</bdi> عن الأسبوع الماضي`;
+            attDelta.className = `text-[11px] font-semibold tabular-nums leading-tight ${deltaColor}`;
           } else {
             attDelta.textContent = 'ثابت عن الأسبوع الماضي';
             attDelta.className = 'text-[11px] font-medium tabular-nums leading-tight text-stone-500';
@@ -1166,14 +1139,21 @@ export const SupervisorView = {
 
     // 3. Average progress with clean 8px bar and calm empty state when tracking hasn't started
     const avgProgEl = document.getElementById('kpi-avg-progress');
+    const avgProgHint = document.getElementById('kpi-avg-progress-hint');
+    const kpiGridEl = document.getElementById('sup-kpi-grid');
     const avgProgSub = document.getElementById('kpi-avg-progress-sub');
     const avgProgBarWrap = document.getElementById('kpi-avg-progress-bar-wrap');
     const avgProgBar = document.getElementById('kpi-avg-progress-bar');
     const avgProgEmpty = document.getElementById('kpi-avg-progress-empty');
     if (avgProgEl) {
       if (!hasProgressData) {
-        avgProgEl.textContent = '—';
-        avgProgEl.className = 'text-2xl sm:text-3xl font-black text-stone-400 font-mono tabular-nums tracking-tight leading-none';
+        avgProgEl.textContent = 'لا بيانات بعد';
+        avgProgEl.className = 'text-xs sm:text-sm font-semibold text-stone-400 leading-snug';
+        if (avgProgHint) avgProgHint.classList.remove('hidden');
+        if (kpiGridEl) {
+          kpiGridEl.classList.add('items-start');
+          kpiGridEl.classList.remove('items-stretch');
+        }
         if (avgProgSub) {
           avgProgSub.textContent = '';
           avgProgSub.className = 'hidden';
@@ -1183,6 +1163,11 @@ export const SupervisorView = {
       } else {
         avgProgEl.textContent = `${avgProgress}%`;
         avgProgEl.className = 'text-2xl sm:text-3xl font-black text-slate-900 font-mono tabular-nums tracking-tight leading-none';
+        if (avgProgHint) avgProgHint.classList.add('hidden');
+        if (kpiGridEl) {
+          kpiGridEl.classList.remove('items-start');
+          kpiGridEl.classList.add('items-stretch');
+        }
 
         if (avgProgBarWrap) avgProgBarWrap.classList.remove('hidden');
         if (avgProgEmpty) avgProgEmpty.classList.add('hidden');
@@ -1310,7 +1295,7 @@ export const SupervisorView = {
     const sheetTitles = {
       leaderboard: 'الترتيب العام',
       mahaden_comparison: `مقارنة المحاضن (${mahadenCount})`,
-      assignments_breakdown: 'إنجاز التكاليف',
+      assignments_breakdown: 'أرشيف التكاليف',
       statistics: 'إحصائيات الحضور'
     };
 
@@ -3552,9 +3537,11 @@ export const SupervisorView = {
                   const maxPossible = applicableCount * (Number(asg.points) || 0);
                   const completionRate = maxPossible > 0 ? Math.round((totalPtsAchieved / maxPossible) * 100) : 0;
 
+                  const catHex = AssignmentService.getTypeHex(asg);
+
                   return `
                     <tr style="border-bottom: 1px solid #e2e8f0;">
-                      <td style="padding: 6px 8px; border: 1px solid #e2e8f0; font-weight: 700; color: #0f172a; text-align: right;">${Utils.escapeHtml(asg.title)} <span style="font-size: 8.5px; color: #475569;">(${Utils.escapeHtml(AssignmentService.getAssignmentType(asg))})</span></td>
+                      <td style="padding: 6px 8px; border: 1px solid #e2e8f0; font-weight: 700; color: #0f172a; text-align: right;">${Utils.escapeHtml(asg.title)} <span style="display:inline-block; padding: 1px 6px; border-radius: 4px; font-size: 8.5px; font-weight: 800; color: ${catHex.color}; background: ${catHex.bg}; margin-right: 4px;">${Utils.escapeHtml(AssignmentService.getTypeLabel(asg))}</span></td>
                       <td style="padding: 6px 8px; border: 1px solid #e2e8f0; text-align: center; font-weight: bold; color: #059669; font-family: monospace;">${compCount} طلاب</td>
                       <td style="padding: 6px 8px; border: 1px solid #e2e8f0; text-align: center; font-weight: bold; color: #b45309; font-family: monospace;">${partCount} طلاب</td>
                       <td style="padding: 6px 8px; border: 1px solid #e2e8f0; text-align: center; color: #94a3b8; font-family: monospace;">${notCount} طلاب</td>
@@ -3688,7 +3675,15 @@ export const SupervisorView = {
   },
 
   /**
-   * Build «سجل انجاز المحفوظ» dataset (fully passed vs non-passed with missing items)
+   * Build «سجل إنجاز المحفوظ» dataset based on 3 consistent per-matn states:
+   * - passed (✓ green)
+   * - failed (✕ red)
+   * - pending / unrecorded (○ gray)
+   *
+   * Student classification:
+   * - failedStudents (غير مجتاز): failedCount > 0 (at least 1 matn explicitly failed)
+   * - pendingStudents (لم يُرصد): failedCount === 0 && pendingCount > 0 (no failures, remaining unrecorded)
+   * - passedStudents (مجتاز كاملاً): totalItems > 0 && passedCount === totalItems
    */
   getMemorizationAchievementData(mahadId = this.assignmentsBreakdownMahadFilter) {
     const rawAggregates = this.cachedAggregates || [];
@@ -3708,8 +3703,9 @@ export const SupervisorView = {
       ? this.cachedAchievementRecordsMap
       : new Map();
 
+    const failedStudents = [];
+    const pendingStudents = [];
     const passedStudents = [];
-    const notPassedStudents = [];
     const missingCountByItemId = {};
     items.forEach(it => { missingCountByItemId[it.id] = 0; });
 
@@ -3720,73 +3716,117 @@ export const SupervisorView = {
       const summary = AchievementService.summarize(record);
       const statuses = summary.statuses || {};
 
+      const itemStates = [];
       const missingItems = [];
+      const failedItems = [];
+      const pendingItems = [];
+
       for (const item of items) {
-        const st = statuses[item.id] || null;
-        if (st !== 'passed') {
-          missingItems.push({
-            id: item.id,
-            title: item.title,
-            status: st === 'failed' ? 'failed' : 'pending'
-          });
+        const rawSt = statuses[item.id] || null;
+        const status = rawSt === 'passed' ? 'passed' : (rawSt === 'failed' ? 'failed' : 'pending');
+        const stateObj = { id: item.id, title: item.title, status };
+        itemStates.push(stateObj);
+
+        if (status !== 'passed') {
+          missingItems.push(stateObj);
           missingCountByItemId[item.id] = (missingCountByItemId[item.id] || 0) + 1;
+          if (status === 'failed') {
+            failedItems.push(stateObj);
+          } else {
+            pendingItems.push(stateObj);
+          }
         }
       }
+
+      const isFullyPassed = totalItems > 0 && missingItems.length === 0;
+      const hasFailure = failedItems.length > 0;
+      const category = isFullyPassed ? 'passed' : (hasFailure ? 'failed' : 'pending');
 
       const entry = {
         student,
         record,
         passedCount: summary.passedCount,
-        failedCount: summary.failedCount,
-        pendingCount: summary.pendingCount,
+        failedCount: failedItems.length,
+        pendingCount: pendingItems.length,
         totalItems,
+        itemStates,
         missingItems,
-        isFullyPassed: totalItems > 0 && missingItems.length === 0
+        failedItems,
+        pendingItems,
+        category,
+        isFullyPassed
       };
 
-      if (entry.isFullyPassed) {
+      if (category === 'passed') {
         passedStudents.push(entry);
+      } else if (category === 'failed') {
+        failedStudents.push(entry);
       } else {
-        notPassedStudents.push(entry);
+        pendingStudents.push(entry);
       }
     }
 
     const byNameAr = (a, b) => String(a.student?.name || '').localeCompare(String(b.student?.name || ''), 'ar');
-    passedStudents.sort(byNameAr);
-    notPassedStudents.sort((a, b) => {
+    const isMostMissing = this.memorizationSortOrder === 'most_missing';
+    const byMissingOrder = (a, b) => {
       if (a.missingItems.length !== b.missingItems.length) {
-        return a.missingItems.length - b.missingItems.length;
+        return isMostMissing
+          ? (b.missingItems.length - a.missingItems.length)
+          : (a.missingItems.length - b.missingItems.length);
+      }
+      if (a.failedCount !== b.failedCount) {
+        return b.failedCount - a.failedCount;
       }
       return byNameAr(a, b);
-    });
+    };
 
-    const totalStudents = passedStudents.length + notPassedStudents.length;
+    failedStudents.sort(byMissingOrder);
+    pendingStudents.sort(byMissingOrder);
+    passedStudents.sort(byNameAr);
+
+    const totalStudents = failedStudents.length + pendingStudents.length + passedStudents.length;
     const completionPct = totalStudents > 0
       ? Math.round((passedStudents.length / totalStudents) * 100)
       : 0;
+    const barPassedPct = totalStudents > 0 ? (passedStudents.length / totalStudents) * 100 : 0;
+    const barFailedPct = totalStudents > 0 ? (failedStudents.length / totalStudents) * 100 : 0;
+    const barPendingPct = totalStudents > 0 ? Math.max(0, 100 - barPassedPct - barFailedPct) : 0;
 
     return {
       items,
       totalItems,
       totalStudents,
+      failedStudents,
+      pendingStudents,
       passedStudents,
-      notPassedStudents,
+      failedCount: failedStudents.length,
+      pendingCount: pendingStudents.length,
       passedCount: passedStudents.length,
-      notPassedCount: notPassedStudents.length,
       completionPct,
+      barPassedPct,
+      barFailedPct,
+      barPendingPct,
       missingCountByItemId
     };
   },
 
   /**
-   * Render rows body for «سجل انجاز المحفوظ» (re-rendered smoothly on search/filter without losing input focus)
+   * Render 3 collapsible cards body for «سجل إنجاز المحفوظ»:
+   * 1) مجتاز كاملاً (green ✓)
+   * 2) غير مجتاز (light red ✕ — lists ONLY the failed matn(s), first 2 + "+N" when collapsed)
+   * 3) لم يُرصد (gray dashed ○ — lists unrecorded matn(s), first 2 + "+N" when collapsed)
    */
   getMemorizationAchievementBodyHtml(memData) {
     const q = String(this.memorizationLogSearch || '').trim().toLowerCase();
-    const filterMode = this.memorizationLogFilter || 'all';
     const itemFilter = this.memorizationLogItemFilter || 'all';
     const hasItemFilter = itemFilter !== 'all' && memData.items.some(it => it.id === itemFilter);
-    const activeItemObj = hasItemFilter ? memData.items.find(it => it.id === itemFilter) : null;
+    const expandedSet = this.memorizationExpandedStudentIds instanceof Set
+      ? this.memorizationExpandedStudentIds
+      : (this.memorizationExpandedStudentIds = new Set());
+    if (!this.memorizationOpenCards || typeof this.memorizationOpenCards !== 'object') {
+      this.memorizationOpenCards = { passed: false, failed: false, pending: false };
+    }
+    const canEdit = !this.isMahadPortalMode;
 
     const matchesQuery = (entry) => {
       if (!q) return true;
@@ -3800,13 +3840,15 @@ export const SupervisorView = {
       ? []
       : memData.passedStudents.filter(matchesQuery);
 
-    const filteredNotPassed = memData.notPassedStudents.filter(entry => {
+    const filteredFailed = memData.failedStudents.filter(entry => {
       if (hasItemFilter && !entry.missingItems.some(m => m.id === itemFilter)) return false;
       return matchesQuery(entry);
     });
 
-    const showPassedGroup = !hasItemFilter && (filterMode === 'all' || filterMode === 'passed');
-    const showNotPassedGroup = filterMode === 'all' || filterMode === 'not_passed';
+    const filteredPending = memData.pendingStudents.filter(entry => {
+      if (hasItemFilter && !entry.missingItems.some(m => m.id === itemFilter)) return false;
+      return matchesQuery(entry);
+    });
 
     if (memData.totalStudents === 0) {
       return `
@@ -3816,222 +3858,283 @@ export const SupervisorView = {
       `;
     }
 
-    if ((showPassedGroup ? filteredPassed.length : 0) === 0 && (showNotPassedGroup ? filteredNotPassed.length : 0) === 0) {
+    const hasActiveFilter = Boolean(q || hasItemFilter);
+    const totalMatches = filteredPassed.length + filteredFailed.length + filteredPending.length;
+
+    if (hasActiveFilter && totalMatches === 0) {
       return `
         <div class="py-10 px-4 text-center space-y-1">
           <div class="text-sm font-bold text-slate-700">لا توجد نتائج مطابقة</div>
-          <p class="text-xs text-stone-500">جرّب تعديل نص البحث أو إلغاء التصفية لعرض جميع الطلاب.</p>
+          <p class="text-xs text-stone-500">جرّب تعديل نص البحث أو إلغاء فلتر المتن.</p>
         </div>
       `;
     }
 
-    const renderPassedRows = () => {
-      if (filteredPassed.length === 0) {
+    const statusLabelAr = {
+      passed: 'مجتاز',
+      failed: 'غير مجتاز',
+      pending: 'لم يُرصد'
+    };
+
+    const renderDots = (itemStates) => itemStates.map(st => {
+      const dotColor = st.status === 'passed'
+        ? 'bg-emerald-500'
+        : (st.status === 'failed' ? 'bg-rose-500' : 'bg-stone-300');
+      return `<span class="w-2 h-2 rounded-full ${dotColor} shrink-0" title="${Utils.escapeHtml(st.title)}: ${statusLabelAr[st.status]}"></span>`;
+    }).join('');
+
+    const renderMatnBadge = (st) => {
+      const titleEsc = Utils.escapeHtml(st.title);
+      if (st.status === 'failed') {
         return `
-          <div class="px-4 py-5 text-center text-xs font-medium text-stone-500">
-            لا يوجد طلاب مجتازون كاملاً في هذه القائمة بعد.
-          </div>
+          <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-bold bg-white text-rose-700 border border-rose-300 leading-snug">
+            <span aria-hidden="true">✕</span>
+            <span>${titleEsc}</span>
+          </span>
+        `;
+      }
+      if (st.status === 'pending') {
+        return `
+          <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-semibold bg-white text-stone-600 border border-dashed border-stone-300 leading-snug">
+            <span class="text-stone-400" aria-hidden="true">○</span>
+            <span>${titleEsc}</span>
+          </span>
         `;
       }
       return `
-        <div class="divide-y divide-stone-100">
-          ${filteredPassed.map((entry, idx) => `
-            <button
-              type="button"
-              class="btn-mem-log-student w-full px-4 py-3 min-h-[54px] flex items-center justify-between gap-3 text-right hover:bg-stone-50/90 active:bg-stone-100/70 transition-colors cursor-pointer"
-              data-student-id="${Utils.escapeHtml(entry.student.id)}"
-              title="انقر لعرض أو تعديل سجل انجاز المحفوظ للطالب"
-            >
-              <div class="flex items-center gap-2.5 min-w-0">
-                <span class="text-[11px] font-mono font-bold text-stone-400 tabular-nums w-5 text-center shrink-0">${idx + 1}</span>
-                <div class="min-w-0">
-                  <div class="text-xs sm:text-sm font-bold text-slate-900 truncate">${Utils.escapeHtml(entry.student.name || '')}</div>
-                  <div class="text-[11px] text-stone-500 font-medium truncate tabular-nums">
-                    ${Utils.escapeHtml(entry.student.mahadName || 'غير محدد')}
-                    <span aria-hidden="true"> · </span>
-                    <span>${entry.passedCount} من ${entry.totalItems} متون</span>
-                  </div>
-                </div>
-              </div>
-              <div class="flex items-center gap-1.5 shrink-0">
-                <span class="text-xs font-extrabold text-emerald-700 whitespace-nowrap">مجتاز كاملاً ✓</span>
-                <svg class="w-3.5 h-3.5 text-stone-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"/></svg>
-              </div>
-            </button>
-          `).join('')}
-        </div>
+        <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-semibold bg-emerald-50/80 text-emerald-700 border border-emerald-200/80 leading-snug">
+          <span aria-hidden="true">✓</span>
+          <span>${titleEsc}</span>
+        </span>
       `;
     };
 
-    const renderNotPassedRows = () => {
-      if (filteredNotPassed.length === 0) {
-        return `
-          <div class="px-4 py-5 text-center text-xs font-semibold text-emerald-700">
-            ${hasItemFilter
-              ? `لا يوجد طلاب ينقصهم «${Utils.escapeHtml(activeItemObj?.title || '')}» ✓`
-              : 'جميع الطلاب في هذه القائمة مجتازون كاملاً ✓'}
-          </div>
-        `;
+    // Unified 2-line student rows across all 3 cards (no name or mahad truncation)
+    const renderGroupRows = (entries, groupType, emptyText) => {
+      if (entries.length === 0) {
+        return `<div class="px-4 py-5 text-center text-xs font-medium text-stone-500">${emptyText}</div>`;
       }
       return `
         <div class="divide-y divide-stone-100">
-          ${filteredNotPassed.map((entry, idx) => {
-            const missingCount = entry.missingItems.length;
-            const statusTone = entry.passedCount === 0 ? 'text-rose-700' : 'text-amber-800';
-            const missingHtml = entry.missingItems.map(m => {
-              const label = Utils.escapeHtml(m.title);
-              if (m.status === 'failed') {
-                return `<span class="text-rose-700 font-bold">${label} <span class="text-[11px] font-semibold">(غير مجتاز)</span></span>`;
-              }
-              return `<span class="text-slate-700 font-semibold">${label}</span>`;
-            }).join('<span class="text-stone-400">، </span>');
+          ${entries.map(entry => {
+            const sid = String(entry.student.id);
+            const isExpanded = expandedSet.has(sid);
+
+            // Preview badges for collapsed state: max 2 + "+N"
+            const previewItems = groupType === 'failed'
+              ? entry.failedItems
+              : (groupType === 'pending' ? entry.pendingItems : []);
+            const visiblePreviewItems = previewItems.slice(0, 2);
+            const extraPreviewCount = Math.max(0, previewItems.length - 2);
+
+            // Full badges shown when row is expanded
+            const expandedItems = groupType === 'failed'
+              ? entry.failedItems
+              : (groupType === 'pending' ? entry.pendingItems : entry.itemStates);
 
             return `
-              <button
-                type="button"
-                class="btn-mem-log-student w-full px-4 py-3.5 min-h-[64px] text-right hover:bg-stone-50/90 active:bg-stone-100/70 transition-colors cursor-pointer block"
-                data-student-id="${Utils.escapeHtml(entry.student.id)}"
-                title="انقر لعرض أو تعديل سجل انجاز المحفوظ للطالب"
-              >
-                <div class="flex items-start justify-between gap-2.5">
-                  <div class="flex items-start gap-2.5 min-w-0">
-                    <span class="text-[11px] font-mono font-bold text-stone-400 tabular-nums w-5 text-center shrink-0 mt-0.5">${idx + 1}</span>
-                    <div class="min-w-0">
-                      <div class="text-xs sm:text-sm font-bold text-slate-900 truncate">${Utils.escapeHtml(entry.student.name || '')}</div>
-                      <div class="text-[11px] text-stone-500 font-medium truncate">
-                        ${Utils.escapeHtml(entry.student.mahadName || 'غير محدد')}
-                      </div>
+              <div class="mem-student-row-wrap ${isExpanded ? 'bg-stone-50/60' : ''}">
+                <button
+                  type="button"
+                  class="btn-mem-log-row w-full px-3.5 sm:px-4 py-3 text-right hover:bg-stone-50/90 active:bg-stone-100/70 transition-colors cursor-pointer block space-y-1.5"
+                  data-student-id="${Utils.escapeHtml(sid)}"
+                  aria-expanded="${isExpanded ? 'true' : 'false'}"
+                  title="انقر لعرض تفاصيل المتون"
+                >
+                  <!-- Line 1: Full Student Name (wraps if needed) + "6/7" & chevron -->
+                  <div class="flex items-start justify-between gap-2.5">
+                    <span class="text-xs sm:text-sm font-bold text-slate-900 leading-snug break-words flex-1 min-w-0">
+                      ${Utils.escapeHtml(entry.student.name || '')}
+                    </span>
+                    <div class="flex items-center gap-1.5 shrink-0 pt-0.5">
+                      <span class="text-xs font-extrabold text-slate-700 tabular-nums">
+                        <bdi dir="ltr">${entry.passedCount}/${entry.totalItems}</bdi>
+                      </span>
+                      <svg class="w-3.5 h-3.5 text-stone-400 shrink-0 transition-transform duration-150 ${isExpanded ? 'rotate-180' : ''}" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/>
+                      </svg>
                     </div>
                   </div>
-                  <div class="flex items-center gap-1.5 shrink-0 pt-0.5">
-                    <span class="text-[11px] sm:text-xs font-extrabold ${statusTone} tabular-nums whitespace-nowrap">
-                      <bdi dir="ltr">${entry.passedCount}/${entry.totalItems}</bdi> · ينقصه <bdi dir="ltr">${missingCount}</bdi>
+
+                  <!-- Line 2: Full Mahad Name + 7 Colored Dots -->
+                  <div class="flex items-center justify-between gap-2.5">
+                    <span class="text-[11px] font-medium text-stone-500 leading-snug break-words flex-1 min-w-0">
+                      ${Utils.escapeHtml(entry.student.mahadName || 'غير محدد')}
                     </span>
-                    <svg class="w-3.5 h-3.5 text-stone-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"/></svg>
+                    <div class="flex items-center gap-1 shrink-0" aria-label="حالة المتون السبعة">
+                      ${renderDots(entry.itemStates)}
+                    </div>
                   </div>
-                </div>
-                <div class="mt-2 pr-7 text-xs leading-relaxed break-words">
-                  <span class="text-stone-500 font-bold">ينقصه: </span>${missingHtml}
-                </div>
-              </button>
+
+                  <!-- Collapsed Badges Preview (first 2 + "+N") -->
+                  ${!isExpanded && visiblePreviewItems.length > 0 ? `
+                    <div class="flex flex-wrap items-center gap-1.5 pt-0.5">
+                      ${visiblePreviewItems.map(renderMatnBadge).join('')}
+                      ${extraPreviewCount > 0 ? `
+                        <span class="inline-flex items-center px-2 py-0.5 rounded-lg text-[11px] font-bold bg-stone-100 text-stone-600 border border-stone-200 tabular-nums leading-snug">
+                          +<bdi dir="ltr">${extraPreviewCount}</bdi>
+                        </span>
+                      ` : ''}
+                    </div>
+                  ` : ''}
+                </button>
+
+                ${isExpanded ? `
+                  <div class="px-3.5 sm:px-4 pb-3 pt-2 bg-stone-50/80 border-t border-stone-100 space-y-2.5">
+                    <div class="flex flex-wrap items-center gap-1.5">
+                      ${expandedItems.map(renderMatnBadge).join('')}
+                    </div>
+                    <div class="flex items-center justify-end pt-1 border-t border-stone-200/60">
+                      <button
+                        type="button"
+                        class="btn-mem-log-edit-student inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-blue-900 bg-white border border-stone-200 hover:bg-blue-50/60 hover:border-blue-300 transition-colors cursor-pointer shrink-0"
+                        data-student-id="${Utils.escapeHtml(sid)}"
+                      >
+                        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>
+                        <span>${canEdit ? 'تعديل السجل' : 'عرض السجل'}</span>
+                      </button>
+                    </div>
+                  </div>
+                ` : ''}
+              </div>
             `;
           }).join('')}
         </div>
       `;
     };
 
-    return `
-      <div class="divide-y divide-stone-200/80">
-        ${showPassedGroup ? `
-          <div>
-            <div class="px-4 py-2.5 bg-emerald-50/45 border-b border-stone-100 flex items-center justify-between gap-2">
-              <div class="text-xs sm:text-sm font-black text-emerald-950 tabular-nums">
-                المجتازون كاملاً (<bdi dir="ltr">${filteredPassed.length}</bdi>)
-              </div>
-              <div class="text-[11px] font-semibold text-emerald-800/85 tabular-nums">
-                اجتازوا جميع المتون الـ <bdi dir="ltr">${memData.totalItems}</bdi>
-              </div>
-            </div>
-            ${renderPassedRows()}
-          </div>
-        ` : ''}
+    const cards = [
+      {
+        key: 'passed',
+        title: 'مجتاز كاملاً',
+        symbol: '✓',
+        entries: filteredPassed,
+        borderCls: 'border-emerald-200/90',
+        headerBgCls: 'bg-emerald-50/60 hover:bg-emerald-50/95',
+        iconCls: 'bg-emerald-100 text-emerald-700',
+        titleCls: 'text-emerald-950',
+        countCls: 'text-emerald-800 bg-emerald-100/80',
+        chevronCls: 'text-emerald-700',
+        bodyHtml: () => renderGroupRows(filteredPassed, 'passed', 'لا يوجد طلاب مجتازون كاملاً حالياً.')
+      },
+      {
+        key: 'failed',
+        title: 'غير مجتاز',
+        symbol: '✕',
+        entries: filteredFailed,
+        borderCls: 'border-rose-200/90',
+        headerBgCls: 'bg-rose-50/55 hover:bg-rose-50/90',
+        iconCls: 'bg-rose-100 text-rose-700',
+        titleCls: 'text-rose-950',
+        countCls: 'text-rose-800 bg-rose-100/80',
+        chevronCls: 'text-rose-700',
+        bodyHtml: () => renderGroupRows(filteredFailed, 'failed', 'لا يوجد طلاب غير مجتازين حالياً.')
+      },
+      {
+        key: 'pending',
+        title: 'لم يُرصد',
+        symbol: '○',
+        entries: filteredPending,
+        borderCls: 'border-stone-200',
+        headerBgCls: 'bg-stone-100/70 hover:bg-stone-100',
+        iconCls: 'bg-white border border-dashed border-stone-300 text-stone-500',
+        titleCls: 'text-slate-900',
+        countCls: 'text-slate-700 bg-white border border-stone-200',
+        chevronCls: 'text-stone-500',
+        bodyHtml: () => renderGroupRows(filteredPending, 'pending', 'لا يوجد طلاب بانتظار الرصد حالياً.')
+      }
+    ];
 
-        ${showNotPassedGroup ? `
-          <div>
-            <div class="px-4 py-2.5 bg-amber-50/45 border-b border-stone-100 flex items-center justify-between gap-2">
-              <div class="text-xs sm:text-sm font-black text-slate-900 tabular-nums">
-                غير المجتازين (<bdi dir="ltr">${filteredNotPassed.length}</bdi>)
-              </div>
-              <div class="text-[11px] font-semibold text-stone-600">
-                ${hasItemFilter ? `ينقصهم: ${Utils.escapeHtml(activeItemObj?.title || '')}` : 'مرتّبون حسب الأقل نقصاً'}
-              </div>
+    const visibleCards = hasActiveFilter
+      ? cards.filter(c => c.entries.length > 0)
+      : cards;
+
+    return `
+      <div class="p-3 sm:p-4 bg-stone-50/45 space-y-2.5">
+        ${visibleCards.map(card => {
+          const isOpen = hasActiveFilter ? true : Boolean(this.memorizationOpenCards[card.key]);
+          return `
+            <div class="rounded-2xl border ${card.borderCls} bg-white overflow-hidden shadow-2xs">
+              <button
+                type="button"
+                class="btn-mem-card-toggle w-full px-3.5 sm:px-4 py-3 min-h-[52px] ${card.headerBgCls} transition-colors flex items-center justify-between gap-2.5 text-right cursor-pointer"
+                data-mem-card="${card.key}"
+                aria-expanded="${isOpen ? 'true' : 'false'}"
+              >
+                <div class="flex items-center gap-2.5 min-w-0">
+                  <span class="w-7 h-7 rounded-full ${card.iconCls} flex items-center justify-center text-xs font-black shrink-0" aria-hidden="true">${card.symbol}</span>
+                  <span class="text-xs sm:text-sm font-black ${card.titleCls} truncate">${card.title}</span>
+                </div>
+                <div class="flex items-center gap-2 shrink-0">
+                  <span class="px-2 py-0.5 rounded-lg text-xs font-black tabular-nums ${card.countCls}">
+                    <bdi dir="ltr">${card.entries.length}</bdi>
+                  </span>
+                  <svg class="w-4 h-4 ${card.chevronCls} shrink-0 transition-transform duration-150 ${isOpen ? 'rotate-180' : ''}" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/>
+                  </svg>
+                </div>
+              </button>
+
+              ${isOpen ? `
+                <div class="border-t border-stone-100">
+                  ${card.bodyHtml()}
+                </div>
+              ` : ''}
             </div>
-            ${renderNotPassedRows()}
-          </div>
-        ` : ''}
+          `;
+        }).join('')}
       </div>
     `;
   },
 
   /**
-   * Render full «سجل انجاز المحفوظ» card inside «إنجاز التكاليف»
+   * Render full «سجل إنجاز المحفوظ» card inside «أرشيف التكاليف»
    */
   getMemorizationAchievementHtml() {
     const memData = this.getMemorizationAchievementData(this.assignmentsBreakdownMahadFilter);
-    const filterMode = this.memorizationLogFilter || 'all';
     const itemFilter = this.memorizationLogItemFilter || 'all';
+    const hasItemFilter = itemFilter !== 'all' && memData.items.some(it => it.id === itemFilter);
     const searchVal = String(this.memorizationLogSearch || '');
-    const isLoading = Boolean(this._achievementRecordsLoading && memData.passedCount === 0);
+    const isMostMissing = this.memorizationSortOrder === 'most_missing';
+    const isLoading = Boolean(this._achievementRecordsLoading && memData.passedCount === 0 && memData.failedCount === 0);
 
     return `
       <section id="section-memorization-achievement-log" class="rounded-2xl border border-stone-200 bg-white overflow-hidden shadow-2xs">
-        <!-- Header & Compact Summary -->
+        <!-- Header, Pass Percentage & 3-Color Progress Bar -->
         <div class="p-4 sm:p-5 space-y-3">
-          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-            <div class="space-y-1 min-w-0">
-              <h4 class="text-base sm:text-lg font-black text-slate-900 tracking-tight">سجل انجاز المحفوظ</h4>
-              <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs font-semibold text-stone-500 tabular-nums">
-                <span>المجتازون كاملاً: <strong class="font-extrabold text-emerald-700"><bdi dir="ltr">${memData.passedCount}</bdi></strong></span>
-                <span aria-hidden="true">·</span>
-                <span>غير المجتازين: <strong class="font-extrabold text-amber-800"><bdi dir="ltr">${memData.notPassedCount}</bdi></strong></span>
-                <span aria-hidden="true">·</span>
-                <span>نسبة الاجتياز الكامل: <strong class="font-extrabold text-slate-800"><bdi dir="ltr">${memData.completionPct}%</bdi></strong></span>
-              </div>
+          <div class="flex items-center justify-between gap-3">
+            <div class="flex items-center gap-2.5 min-w-0">
+              <span class="w-8 h-8 rounded-full bg-slate-100 text-blue-950 flex items-center justify-center shrink-0" aria-hidden="true">
+                ${AssignmentService.getTypeIconSvg('محفوظ', 'w-4 h-4')}
+              </span>
+              <h4 class="text-sm sm:text-base font-black text-slate-900 tracking-tight truncate">سجل إنجاز المحفوظ</h4>
             </div>
-            ${isLoading ? `<span class="text-xs font-semibold text-stone-400 whitespace-nowrap">جارٍ تحديث السجل...</span>` : ''}
+            <div class="flex items-center gap-2 shrink-0">
+              ${isLoading ? `<span class="text-[11px] font-semibold text-stone-400 whitespace-nowrap">جارٍ التحديث...</span>` : ''}
+              <span class="text-xs font-semibold text-stone-500 tabular-nums whitespace-nowrap">
+                نسبة الاجتياز <strong class="font-black text-slate-900"><bdi dir="ltr">${memData.completionPct}%</bdi></strong>
+              </span>
+            </div>
           </div>
 
-          <div class="w-full h-1.5 bg-stone-100 rounded-full overflow-hidden">
-            <div class="h-full bg-emerald-600 rounded-full transition-all duration-300" style="width: ${memData.completionPct}%"></div>
+          <!-- 3-Color Progress Bar (Green: Passed / Red: Failed / Gray: Pending) -->
+          <div class="w-full h-2 bg-stone-100 rounded-full overflow-hidden flex" role="img" aria-label="توزيع الطلاب: ${memData.passedCount} مجتاز كاملاً، ${memData.failedCount} غير مجتاز، ${memData.pendingCount} لم يُرصد">
+            ${memData.barPassedPct > 0 ? `<div class="h-full bg-emerald-500 transition-all duration-300" style="width: ${memData.barPassedPct}%" title="مجتاز كاملاً: ${memData.passedCount}"></div>` : ''}
+            ${memData.barFailedPct > 0 ? `<div class="h-full bg-rose-500 transition-all duration-300" style="width: ${memData.barFailedPct}%" title="غير مجتاز: ${memData.failedCount}"></div>` : ''}
+            ${memData.barPendingPct > 0 ? `<div class="h-full bg-stone-300 transition-all duration-300" style="width: ${memData.barPendingPct}%" title="لم يُرصد: ${memData.pendingCount}"></div>` : ''}
           </div>
         </div>
 
-        <!-- Interactive Segmented Filter Tabs + Search + Missing Matn Filter -->
-        <div class="px-4 sm:px-5 py-3 bg-stone-50/70 border-y border-stone-200/80 space-y-2.5">
-          <div class="flex items-center gap-1 p-1 rounded-xl bg-stone-200/60 overflow-x-auto no-scrollbar" role="tablist" aria-label="تصفية سجل انجاز المحفوظ">
-            <button
-              type="button"
-              role="tab"
-              aria-selected="${filterMode === 'all' ? 'true' : 'false'}"
-              data-mem-filter="all"
-              class="btn-mem-log-filter flex-1 min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-extrabold transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
-                filterMode === 'all'
-                  ? 'bg-white text-blue-950 shadow-2xs'
-                  : 'text-stone-600 hover:text-slate-900'
-              }"
-            >الكل (<bdi dir="ltr">${memData.totalStudents}</bdi>)</button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected="${filterMode === 'passed' ? 'true' : 'false'}"
-              data-mem-filter="passed"
-              class="btn-mem-log-filter flex-1 min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-extrabold transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
-                filterMode === 'passed'
-                  ? 'bg-white text-emerald-800 shadow-2xs'
-                  : 'text-stone-600 hover:text-slate-900'
-              }"
-            >المجتازون كاملاً (<bdi dir="ltr">${memData.passedCount}</bdi>)</button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected="${filterMode === 'not_passed' ? 'true' : 'false'}"
-              data-mem-filter="not_passed"
-              class="btn-mem-log-filter flex-1 min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-extrabold transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
-                filterMode === 'not_passed'
-                  ? 'bg-white text-amber-900 shadow-2xs'
-                  : 'text-stone-600 hover:text-slate-900'
-              }"
-            >غير المجتازين (<bdi dir="ltr">${memData.notPassedCount}</bdi>)</button>
-          </div>
-
-          <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-            <div class="relative flex-1 min-w-0">
+        <!-- Search + 7 Horizontal Scrollable Matn Filter Chips -->
+        <div class="py-3 bg-stone-50/70 border-y border-stone-200/80 space-y-2.5">
+          <div class="px-3.5 sm:px-5">
+            <div class="relative">
               <input
                 type="search"
                 id="mem-log-search"
                 value="${Utils.escapeHtml(searchVal)}"
-                placeholder="ابحث باسم الطالب أو المتن الناقص..."
-                class="w-full min-h-[40px] pr-9 pl-8 py-1.5 text-xs sm:text-sm rounded-xl bg-white border border-stone-200 focus:border-blue-900 focus:ring-2 focus:ring-blue-900/15 focus:outline-hidden text-slate-900 font-medium"
+                placeholder="ابحث باسم الطالب أو المتن..."
+                class="w-full min-h-[38px] pr-9 pl-8 py-1.5 text-xs sm:text-sm rounded-xl bg-white border border-stone-200 focus:border-blue-900 focus:ring-2 focus:ring-blue-900/15 focus:outline-hidden text-slate-900 font-medium"
               />
               <span class="absolute right-3 top-1/2 -translate-y-1/2 text-stone-400 pointer-events-none" aria-hidden="true">
                 <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-4.35-4.35M10.5 18a7.5 7.5 0 110-15 7.5 7.5 0 010 15z"/></svg>
@@ -4043,20 +4146,83 @@ export const SupervisorView = {
                 aria-label="مسح البحث"
               >✕</button>
             </div>
+          </div>
 
-            <div class="flex items-center gap-1.5 bg-white border border-stone-200 rounded-xl px-2.5 min-h-[40px] shrink-0">
-              <label for="mem-log-item-filter" class="text-xs font-semibold text-stone-500 whitespace-nowrap shrink-0">المتن الناقص:</label>
-              <select id="mem-log-item-filter" class="bg-transparent text-xs font-bold text-slate-800 focus:outline-hidden cursor-pointer max-w-[190px] sm:max-w-[220px]">
-                <option value="all" ${itemFilter === 'all' ? 'selected' : ''}>كل المتون (${memData.totalItems})</option>
-                ${memData.items.map(it => `
-                  <option value="${it.id}" ${itemFilter === it.id ? 'selected' : ''}>${Utils.escapeHtml(it.title)} (${memData.missingCountByItemId[it.id] || 0})</option>
-                `).join('')}
-              </select>
+          <!-- 7 Horizontal Scrollable Matn Filter Chips (RTL start-aligned with padding-inline-start) -->
+          <div class="space-y-1.5">
+            <div class="flex items-center justify-between gap-2 px-4 sm:px-5">
+              <span class="text-[11px] font-semibold text-stone-500">تصفية بالمتن الناقص</span>
+              ${hasItemFilter ? `
+                <button
+                  type="button"
+                  id="btn-mem-clear-item-filter"
+                  class="text-[11px] font-extrabold text-blue-900 hover:underline cursor-pointer"
+                >إلغاء الفلتر</button>
+              ` : ''}
+            </div>
+
+            <div
+              id="mem-item-chips-strip"
+              dir="rtl"
+              class="flex items-center gap-1.5 overflow-x-auto no-scrollbar ps-4 pe-4 sm:ps-5 sm:pe-5 pb-0.5 scroll-ps-4"
+              role="group"
+              aria-label="تصفية بالمتن الناقص"
+            >
+              ${memData.items.map(it => {
+                const isSelected = itemFilter === it.id;
+                const count = memData.missingCountByItemId[it.id] || 0;
+                return `
+                  <button
+                    type="button"
+                    data-item-id="${Utils.escapeHtml(it.id)}"
+                    aria-pressed="${isSelected ? 'true' : 'false'}"
+                    class="btn-mem-item-chip inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-[34px] rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                      isSelected
+                        ? 'bg-blue-950 text-white border border-blue-950 shadow-2xs'
+                        : 'bg-white text-slate-700 border border-stone-200 hover:border-stone-300'
+                    }"
+                  >
+                    <span>${Utils.escapeHtml(it.title)}</span>
+                    <span class="text-[11px] font-extrabold tabular-nums px-1.5 py-0.5 rounded-md leading-none ${
+                      isSelected
+                        ? 'bg-white/20 text-white'
+                        : 'bg-stone-100 text-stone-600'
+                    }"><bdi dir="ltr">${count}</bdi></span>
+                  </button>
+                `;
+              }).join('')}
             </div>
           </div>
         </div>
 
-        <!-- Students Lists Body -->
+        <!-- Separated Legend Row & Sort Toggle Row -->
+        <div class="px-3.5 sm:px-5 py-2.5 bg-white border-b border-stone-100 space-y-2">
+          <!-- Row 1: Color Legend -->
+          <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] font-semibold text-stone-500">
+            <span class="inline-flex items-center gap-1 text-emerald-700 font-bold"><span aria-hidden="true">✓</span> مجتاز</span>
+            <span class="text-stone-300" aria-hidden="true">·</span>
+            <span class="inline-flex items-center gap-1 text-rose-700 font-bold"><span aria-hidden="true">✕</span> غير مجتاز</span>
+            <span class="text-stone-300" aria-hidden="true">·</span>
+            <span class="inline-flex items-center gap-1 text-stone-500 font-bold"><span aria-hidden="true">○</span> لم يُرصد</span>
+          </div>
+
+          <!-- Row 2: Interactive Sort Toggle Button -->
+          <div class="flex items-center justify-start">
+            <button
+              type="button"
+              id="btn-mem-sort-toggle"
+              class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-stone-50 hover:bg-stone-100 border border-stone-200 text-[11px] font-bold text-slate-700 transition-colors cursor-pointer"
+              title="انقر لتبديل الترتيب بين الأقل نقصاً والأكثر نقصاً"
+            >
+              <svg class="w-3.5 h-3.5 text-stone-500 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 16V4m0 0L3 8m4-4l4 4m6 0v12m0 0l4-4m-4 4l-4-4"/>
+              </svg>
+              <span>الترتيب: <strong id="mem-sort-toggle-label" class="font-extrabold text-slate-900">${isMostMissing ? 'الأكثر نقصاً' : 'الأقل نقصاً'}</strong></span>
+            </button>
+          </div>
+        </div>
+
+        <!-- 3 Collapsible Cards Body -->
         <div id="mem-log-body-slot">
           ${this.getMemorizationAchievementBodyHtml(memData)}
         </div>
@@ -4065,175 +4231,90 @@ export const SupervisorView = {
   },
 
   /**
-   * Render HTML cards for Assignments In Numbers section (Mobile optimized, no total count)
+   * Render Archive view («أرشيف التكاليف») — Mahad filter + «سجل إنجاز المحفوظ»
    */
   getAssignmentsBreakdownHtml() {
-    const assignments = AssignmentService.getPublishedAssignments(this.cachedAssignments || []);
     const mahaden = this.cachedMahaden || [];
     const selectedMahadId = this.assignmentsBreakdownMahadFilter || 'all';
     const isMahadFiltered = selectedMahadId !== 'all' && mahaden.some(m => m.id === selectedMahadId);
     const activeMahad = isMahadFiltered ? mahaden.find(m => m.id === selectedMahadId) : null;
-    const assignmentsBreakdown = this.getAssignmentsBreakdownData(selectedMahadId);
     const filteredStudentCount = (this.cachedAggregates || []).filter(a => !isMahadFiltered || a?.student?.mahadId === selectedMahadId).length;
 
     return `
-      <!-- القسم: إنجاز التكاليف -->
-      <div id="section-assignments-in-numbers" class="space-y-5">
-        <!-- Header Strip with Mahad Filter -->
-        <div class="card p-4 sm:p-5 rounded-2xl border border-stone-200 bg-white flex flex-col lg:flex-row lg:items-center justify-between gap-3 shadow-2xs">
-          <div class="flex flex-wrap items-center gap-2.5">
+      <div id="section-assignments-in-numbers" class="space-y-3.5">
+        <!-- Mahad Filter Bar -->
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-1.5 bg-white border border-stone-200 rounded-xl px-3 min-h-[40px] shadow-2xs flex-1 sm:flex-initial">
+            <label for="asg-breakdown-mahad-filter" class="text-xs font-semibold text-stone-500 shrink-0">المحضن:</label>
+            <select id="asg-breakdown-mahad-filter" class="bg-transparent text-xs font-bold text-slate-800 focus:outline-hidden cursor-pointer flex-1 sm:flex-initial">
+              <option value="all" ${!isMahadFiltered ? 'selected' : ''}>كافة المحاضن (الكل)</option>
+              ${mahaden.map(m => `
+                <option value="${m.id}" ${selectedMahadId === m.id ? 'selected' : ''}>${Utils.escapeHtml(m.name)}</option>
+              `).join('')}
+            </select>
+          </div>
+
+          ${isMahadFiltered ? `
             <div class="flex items-center gap-2">
-              <div class="w-8 h-8 rounded-xl bg-blue-100 text-blue-900 flex items-center justify-center font-bold text-sm shadow-2xs shrink-0">
-                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"/></svg>
-              </div>
-              <h3 class="text-base sm:text-lg font-black text-slate-900 tracking-tight">إنجاز التكاليف</h3>
-              <span class="text-xs font-semibold text-stone-500 tabular-nums">
-                (${assignments.length} تكليفات)
-              </span>
-            </div>
-
-            <!-- Mahad Filter Selector -->
-            <div class="flex items-center gap-1.5 bg-stone-50 border border-stone-200 rounded-xl px-2.5 py-1.5 shadow-2xs">
-              <label for="asg-breakdown-mahad-filter" class="text-xs font-semibold text-stone-600 shrink-0">المحضن:</label>
-              <select id="asg-breakdown-mahad-filter" class="bg-transparent text-xs font-bold text-slate-800 focus:outline-hidden cursor-pointer">
-                <option value="all" ${!isMahadFiltered ? 'selected' : ''}>كافة المحاضن (الكل)</option>
-                ${mahaden.map(m => `
-                  <option value="${m.id}" ${selectedMahadId === m.id ? 'selected' : ''}>${Utils.escapeHtml(m.name)}</option>
-                `).join('')}
-              </select>
-            </div>
-
-            ${isMahadFiltered ? `
-              <span class="text-xs font-bold text-blue-900 tabular-nums">
+              <span class="text-xs font-bold text-blue-900 tabular-nums whitespace-nowrap">
                 ${Utils.escapeHtml(activeMahad?.name || '')} · ${filteredStudentCount} طالب
               </span>
-              <button id="btn-asg-breakdown-clear-filter" type="button" class="text-xs text-blue-700 hover:text-blue-950 font-bold underline cursor-pointer px-1">
+              <button id="btn-asg-breakdown-clear-filter" type="button" class="text-xs text-blue-700 hover:text-blue-950 font-bold underline cursor-pointer px-1 whitespace-nowrap">
                 إلغاء التصفية
               </button>
-            ` : ''}
-          </div>
+            </div>
+          ` : ''}
         </div>
 
-        <!-- سجل انجاز المحفوظ (المجتازون كاملاً وغير المجتازين وما ينقصهم) -->
         ${this.getMemorizationAchievementHtml()}
-
-        <!-- Assignments Cards Grid (Optimized for Mobile and Desktop) -->
-        <div class="space-y-3">
-          <div class="flex items-center justify-between gap-2 px-1">
-            <h4 class="text-sm sm:text-base font-black text-slate-900">تفصيل تكاليف الدورة</h4>
-            <span class="text-xs font-semibold text-stone-500 tabular-nums">${assignmentsBreakdown.length} تكليف</span>
-          </div>
-
-          ${assignmentsBreakdown.length === 0 ? `
-            <div class="py-10 text-center text-stone-400 bg-stone-50 rounded-2xl border border-stone-200">
-              <div class="text-sm font-bold text-stone-600">لا توجد تكاليف منشورة في الدورة الحالية بعد</div>
-            </div>
-          ` : `
-            <div class="grid grid-cols-1 md:grid-cols-2 gap-3 sm:gap-4">
-              ${assignmentsBreakdown.map(item => `
-                <div class="card p-4 sm:p-5 rounded-2xl border border-stone-200 bg-white shadow-2xs hover:shadow-xs transition-shadow flex flex-col justify-between gap-3.5">
-                  <!-- Top Section: Assignment Info & Progress -->
-                  <div>
-                    <div class="flex items-start justify-between gap-3">
-                      <div class="flex items-start gap-2.5 min-w-0">
-                        <span class="w-7 h-7 rounded-xl bg-stone-100 text-stone-700 font-mono font-bold text-xs flex items-center justify-center shrink-0 border border-stone-200/80 mt-0.5">
-                          ${item.index}
-                        </span>
-                        <div class="min-w-0 space-y-1">
-                          <h4 class="font-bold text-slate-900 text-sm sm:text-base leading-snug break-words">
-                            ${Utils.escapeHtml(item.assignment.title)}
-                          </h4>
-                          <div class="flex items-center gap-1.5 flex-wrap text-[11px] font-semibold text-stone-500">
-                            <span class="text-blue-950 font-bold">${Utils.escapeHtml(AssignmentService.getAssignmentType(item.assignment))}</span>
-                            ${AssignmentService.getAssignmentLevel(item.assignment) !== '-' ? `<span aria-hidden="true">·</span><span>${Utils.escapeHtml(AssignmentService.getAssignmentLevel(item.assignment))}</span>` : ''}
-                            <span aria-hidden="true">·</span>
-                            <span class="tabular-nums">${item.totalCohortCount} طالب مسجّل</span>
-                          </div>
-                        </div>
-                      </div>
-
-                      <!-- Completion Percentage -->
-                      <div class="shrink-0 text-left tabular-nums">
-                        <span class="text-xs font-mono font-black ${item.fullPct >= 70 ? 'text-emerald-700' : (item.fullPct >= 40 ? 'text-blue-900' : 'text-amber-800')}">
-                          ${item.fullPct}% <span class="text-[11px] font-sans font-bold">منجز</span>
-                        </span>
-                      </div>
-                    </div>
-
-                    <!-- Visual Progress Bar -->
-                    <div class="mt-3">
-                      <div class="w-full bg-stone-100 rounded-full h-1.5 overflow-hidden">
-                        <div class="h-full rounded-full transition-all duration-500 ${item.fullPct >= 70 ? 'bg-emerald-600' : (item.fullPct >= 40 ? 'bg-blue-600' : 'bg-amber-500')}" style="width: ${item.fullPct}%"></div>
-                      </div>
-                    </div>
-                  </div>
-
-                  <!-- Bottom Section: 3 Touch-Friendly Interactive Status Buttons -->
-                  <div class="grid grid-cols-3 gap-2 pt-3 border-t border-stone-100">
-                    <!-- 1. المنجزون بالكامل -->
-                    <button type="button" 
-                      class="btn-asg-breakdown-cell flex flex-col items-center justify-center p-2.5 sm:p-3 rounded-xl bg-emerald-50 hover:bg-emerald-100 active:scale-[0.97] border border-emerald-200 text-emerald-950 transition-all cursor-pointer shadow-2xs group text-center"
-                      data-asg-id="${item.assignment.id}" 
-                      data-status="completed" 
-                      title="انقر لعرض قائمة الطلاب المنجزين بالكامل (${item.fullCount} طالب)">
-                      <div class="text-[11px] font-bold text-emerald-800">منجز</div>
-                      <div class="text-base sm:text-lg font-black text-emerald-900 font-mono mt-1 leading-none">
-                        ${item.fullCount}
-                      </div>
-                      <div class="text-[10px] text-emerald-700/80 mt-1 font-medium group-hover:underline flex items-center gap-0.5">
-                        <span>طالب</span>
-                        <span class="text-emerald-600 font-bold">←</span>
-                      </div>
-                    </button>
-
-                    <!-- 2. المنجزون جزئياً -->
-                    <button type="button" 
-                      class="btn-asg-breakdown-cell flex flex-col items-center justify-center p-2.5 sm:p-3 rounded-xl bg-amber-50 hover:bg-amber-100 active:scale-[0.97] border border-amber-200 text-amber-950 transition-all cursor-pointer shadow-2xs group text-center"
-                      data-asg-id="${item.assignment.id}" 
-                      data-status="partial" 
-                      title="انقر لعرض قائمة الطلاب المنجزين جزئياً (${item.partialCount} طالب)">
-                      <div class="text-[11px] font-bold text-amber-900">جزئي</div>
-                      <div class="text-base sm:text-lg font-black text-amber-950 font-mono mt-1 leading-none">
-                        ${item.partialCount}
-                      </div>
-                      <div class="text-[10px] text-amber-800/80 mt-1 font-medium group-hover:underline flex items-center gap-0.5">
-                        <span>طالب</span>
-                        <span class="text-amber-600 font-bold">←</span>
-                      </div>
-                    </button>
-
-                    <!-- 3. غير المنجزين (0%) -->
-                    <button type="button" 
-                      class="btn-asg-breakdown-cell flex flex-col items-center justify-center p-2.5 sm:p-3 rounded-xl bg-rose-50 hover:bg-rose-100 active:scale-[0.97] border border-rose-200 text-rose-950 transition-all cursor-pointer shadow-2xs group text-center"
-                      data-asg-id="${item.assignment.id}" 
-                      data-status="not_started" 
-                      title="انقر لعرض قائمة الطلاب الذين لم ينجزوا (${item.zeroCount} طالب)">
-                      <div class="text-[11px] font-bold text-rose-800">غير منجز</div>
-                      <div class="text-base sm:text-lg font-black text-rose-950 font-mono mt-1 leading-none">
-                        ${item.zeroCount}
-                      </div>
-                      <div class="text-[10px] text-rose-700/80 mt-1 font-medium group-hover:underline flex items-center gap-0.5">
-                        <span>طالب</span>
-                        <span class="text-rose-600 font-bold">←</span>
-                      </div>
-                    </button>
-                  </div>
-                </div>
-              `).join('')}
-            </div>
-          `}
-        </div>
       </div>
     `;
   },
 
   /**
-   * Wire student row click handlers inside «سجل انجاز المحفوظ»
+   * Wire interactive handlers inside «سجل إنجاز المحفوظ» body:
+   * - Collapsible card headers (مجتاز كاملاً / غير مجتاز / لم يُرصد)
+   * - Expandable student rows (مجتاز كاملاً / لم يُرصد)
+   * - Edit/view student achievement modal buttons
    */
-  _wireMemorizationLogRows(content) {
+  _wireMemorizationLogRows(scopeEl, rootContent, onRefreshBody) {
     const canEdit = !this.isMahadPortalMode;
-    content.querySelectorAll('.btn-mem-log-student').forEach(btn => {
+    const expandedSet = this.memorizationExpandedStudentIds instanceof Set
+      ? this.memorizationExpandedStudentIds
+      : (this.memorizationExpandedStudentIds = new Set());
+    if (!this.memorizationOpenCards || typeof this.memorizationOpenCards !== 'object') {
+      this.memorizationOpenCards = { passed: false, failed: false, pending: false };
+    }
+
+    scopeEl.querySelectorAll('.btn-mem-card-toggle').forEach(btn => {
       btn.addEventListener('click', () => {
+        const cardKey = btn.dataset.memCard;
+        if (!cardKey) return;
+        this.memorizationOpenCards[cardKey] = !this.memorizationOpenCards[cardKey];
+        if (typeof onRefreshBody === 'function') {
+          onRefreshBody();
+        }
+      });
+    });
+
+    scopeEl.querySelectorAll('.btn-mem-log-row').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const studentId = btn.dataset.studentId;
+        if (!studentId) return;
+        if (expandedSet.has(studentId)) {
+          expandedSet.delete(studentId);
+        } else {
+          expandedSet.add(studentId);
+        }
+        if (typeof onRefreshBody === 'function') {
+          onRefreshBody();
+        }
+      });
+    });
+
+    scopeEl.querySelectorAll('.btn-mem-log-edit-student').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
         const studentId = btn.dataset.studentId;
         if (!studentId) return;
         const agg = (this.cachedAggregates || []).find(a => a?.student?.id === studentId);
@@ -4246,18 +4327,18 @@ export const SupervisorView = {
             this.cachedAchievementRecordsMap = new Map();
           }
           this.cachedAchievementRecordsMap.set(studentId, updatedRec);
-          this.renderAssignmentsBreakdown(content);
+          this.renderAssignmentsBreakdown(rootContent || scopeEl);
         });
       });
     });
   },
 
   /**
-   * Standalone view for Assignments In Numbers tab («إنجاز التكاليف»)
+   * Standalone view for Archive tab («أرشيف التكاليف»)
    */
   renderAssignmentsBreakdown(content) {
     content.innerHTML = `
-      <div class="space-y-6">
+      <div class="space-y-4">
         ${this.getAssignmentsBreakdownHtml()}
       </div>
     `;
@@ -4292,20 +4373,7 @@ export const SupervisorView = {
       this.renderAssignmentsBreakdown(content);
     });
 
-    // Hook «سجل انجاز المحفوظ» Segmented Filter Tabs
-    content.querySelectorAll('.btn-mem-log-filter').forEach(btn => {
-      btn.addEventListener('click', () => {
-        const nextMode = btn.dataset.memFilter || 'all';
-        if (this.memorizationLogFilter === nextMode) return;
-        this.memorizationLogFilter = nextMode;
-        if (nextMode === 'passed' && this.memorizationLogItemFilter !== 'all') {
-          this.memorizationLogItemFilter = 'all';
-        }
-        this.renderAssignmentsBreakdown(content);
-      });
-    });
-
-    // Hook «سجل انجاز المحفوظ» Search Input (in-place body update to preserve focus)
+    // In-place body refresh helper (preserves search focus and scroll position)
     const searchInput = content.querySelector('#mem-log-search');
     const searchClearBtn = content.querySelector('#mem-log-search-clear');
     const bodySlot = content.querySelector('#mem-log-body-slot');
@@ -4313,7 +4381,7 @@ export const SupervisorView = {
       if (!bodySlot) return;
       const memData = this.getMemorizationAchievementData(this.assignmentsBreakdownMahadFilter);
       bodySlot.innerHTML = this.getMemorizationAchievementBodyHtml(memData);
-      this._wireMemorizationLogRows(bodySlot);
+      this._wireMemorizationLogRows(bodySlot, content, refreshMemBodyOnly);
     };
 
     searchInput?.addEventListener('input', (e) => {
@@ -4334,26 +4402,60 @@ export const SupervisorView = {
       refreshMemBodyOnly();
     });
 
-    // Hook «سجل انجاز المحفوظ» Missing Matn Dropdown
-    content.querySelector('#mem-log-item-filter')?.addEventListener('change', (e) => {
-      this.memorizationLogItemFilter = e.target.value || 'all';
-      if (this.memorizationLogItemFilter !== 'all' && this.memorizationLogFilter === 'passed') {
-        this.memorizationLogFilter = 'not_passed';
-      }
+    // Hook 7 horizontal Matn filter chips + Clear filter button
+    content.querySelectorAll('.btn-mem-item-chip').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const nextItemId = btn.dataset.itemId || 'all';
+        this.memorizationLogItemFilter = (this.memorizationLogItemFilter === nextItemId) ? 'all' : nextItemId;
+        this.renderAssignmentsBreakdown(content);
+      });
+    });
+
+    content.querySelector('#btn-mem-clear-item-filter')?.addEventListener('click', () => {
+      this.memorizationLogItemFilter = 'all';
       this.renderAssignmentsBreakdown(content);
     });
 
-    // Hook Student Rows inside «سجل انجاز المحفوظ»
-    this._wireMemorizationLogRows(content);
-
-    // Hook Assignment Breakdown Buttons (المنجزين / جزئياً / غير المنجزين)
-    content.querySelectorAll('.btn-asg-breakdown-cell').forEach(btn => {
-      btn.addEventListener('click', () => {
-        const asgId = btn.dataset.asgId;
-        const status = btn.dataset.status;
-        this.openAssignmentBreakdownModal(asgId, status);
-      });
+    // Hook Sort Toggle Button («الأقل نقصاً» / «الأكثر نقصاً»)
+    content.querySelector('#btn-mem-sort-toggle')?.addEventListener('click', () => {
+      this.memorizationSortOrder = (this.memorizationSortOrder === 'most_missing')
+        ? 'least_missing'
+        : 'most_missing';
+      const labelEl = content.querySelector('#mem-sort-toggle-label');
+      if (labelEl) {
+        labelEl.textContent = this.memorizationSortOrder === 'most_missing'
+          ? 'الأكثر نقصاً'
+          : 'الأقل نقصاً';
+      }
+      refreshMemBodyOnly();
     });
+
+    // Ensure RTL horizontal matn chips strip always starts cleanly at the first chip
+    const chipsStrip = content.querySelector('#mem-item-chips-strip');
+    if (chipsStrip) {
+      requestAnimationFrame(() => {
+        if (!chipsStrip.isConnected) return;
+        const selectedChip = chipsStrip.querySelector('.btn-mem-item-chip[aria-pressed="true"]');
+        if (selectedChip) {
+          selectedChip.scrollIntoView({ behavior: 'auto', inline: 'nearest', block: 'nearest' });
+        } else {
+          chipsStrip.scrollLeft = 0;
+          const firstChip = chipsStrip.querySelector('.btn-mem-item-chip');
+          if (firstChip) {
+            const stripRect = chipsStrip.getBoundingClientRect();
+            const firstRect = firstChip.getBoundingClientRect();
+            if (firstRect.right > stripRect.right + 1) {
+              chipsStrip.scrollLeft = chipsStrip.scrollWidth;
+            }
+          }
+        }
+      });
+    }
+
+    // Hook collapsible cards, student rows & edit buttons
+    if (bodySlot) {
+      this._wireMemorizationLogRows(bodySlot, content, refreshMemBodyOnly);
+    }
   },
 
   /**
@@ -5022,7 +5124,7 @@ export const SupervisorView = {
           <div class="space-y-1">
             <h3 class="text-base sm:text-lg font-black text-slate-900">نظام التكاليف وتسجيل الطلاب</h3>
             <p id="sup-manage-asg-summary" class="text-xs font-semibold text-stone-600 tabular-nums">
-              <bdi dir="ltr" class="font-mono font-bold text-slate-800">${enabledAsgCount}</bdi> من <bdi dir="ltr" class="font-mono font-bold text-slate-800">${assignments.length}</bdi> مفعّلة · المسجّلون <bdi dir="ltr" class="font-mono font-bold text-slate-800">${registeredStudentsCount}</bdi> من <bdi dir="ltr" class="font-mono font-bold text-slate-800">${students.length}</bdi>
+              <bdi dir="ltr" class="font-mono font-bold text-slate-800">${enabledAsgCount}</bdi> من <bdi dir="ltr" class="font-mono font-bold text-slate-800">${assignments.length}</bdi> منشورة · المسجّلون <bdi dir="ltr" class="font-mono font-bold text-slate-800">${registeredStudentsCount}</bdi> من <bdi dir="ltr" class="font-mono font-bold text-slate-800">${students.length}</bdi>
             </p>
           </div>
 
@@ -5047,7 +5149,7 @@ export const SupervisorView = {
                   : "text-slate-700 hover:bg-white/70"
               }"
             >
-              <span>المتابعة (<bdi dir="ltr">${unregisteredCount}</bdi>)</span>
+              <span>متابعة الطلاب (<bdi dir="ltr">${unregisteredCount}</bdi>)</span>
             </button>
           </div>
         </div>
@@ -5078,12 +5180,14 @@ export const SupervisorView = {
     const student = await UserService.getUserById(studentId);
     if (!student) return;
 
-    const [stats, att, achievementRecord] = await Promise.all([
+    const [stats, att, achievementRecord, attachedSubtaskIdsMap] = await Promise.all([
       ProgressService.getStudentOverallStats(studentId, null, student),
       AttendanceService.getStudentSummary(studentId),
-      AchievementService.getStudentRecord(studentId)
+      AchievementService.getStudentRecord(studentId),
+      ProgressService.getStudentAttachedSubtaskIds(studentId)
     ]);
     const achSummary = AchievementService.summarize(achievementRecord);
+    const attachedIdsByAsg = attachedSubtaskIdsMap || {};
 
     // 1. Process and categorize all assignments
     const allItems = (stats.assignmentDetails || []).map(item => {
@@ -5293,9 +5397,11 @@ export const SupervisorView = {
               const s = item.stats;
               const completed = item.completedSubtaskIds;
               const subtasks = asg.subtasks || [];
+              const attachedSubtaskSet = new Set(Array.isArray(attachedIdsByAsg[asg.id]) ? attachedIdsByAsg[asg.id] : []);
+              const attachedCount = attachedSubtaskSet.size;
 
               return `
-                <div class="student-asg-accordion rounded-xl border border-stone-200 bg-white overflow-hidden transition-all shadow-2xs hover:border-blue-300">
+                <div class="student-asg-accordion ${AssignmentService.getTypeThemeClass(asg)} cat-accent-rail rounded-xl border border-stone-200 bg-white overflow-hidden transition-all shadow-2xs hover:border-blue-300">
                   <!-- Accordion Header Button (Clickable) with generous left padding for chevron -->
                   <button type="button" class="accordion-toggle-btn w-full text-right p-3 sm:p-4 pl-4 sm:pl-5 flex items-center justify-between gap-3 sm:gap-4 cursor-pointer hover:bg-stone-50/80 transition-colors select-none" data-target="asg-body-${idx}">
                     <div class="min-w-0 flex-1">
@@ -5306,9 +5412,18 @@ export const SupervisorView = {
                         <span class="text-[11px] font-bold px-2 py-0.5 rounded-md border shrink-0 ${item.badgeClass}">
                           ${item.statusText}
                         </span>
+                        ${attachedCount > 0 ? `
+                          <span class="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-md border border-blue-200 bg-blue-50 text-blue-900 shrink-0 tabular-nums">
+                            <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z"/>
+                              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 13a3 3 0 11-6 0 3 3 0 016 0z"/>
+                            </svg>
+                            <span>مرفق (${attachedCount})</span>
+                          </span>
+                        ` : ''}
                       </div>
-                      <div class="text-[11px] text-stone-500 mt-0.5 flex items-center gap-1.5 flex-wrap">
-                        <span class="font-semibold text-blue-950">${Utils.escapeHtml(AssignmentService.getAssignmentType(asg))}</span>
+                      <div class="text-[11px] text-stone-500 mt-1 flex items-center gap-1.5 flex-wrap">
+                        ${AssignmentService.renderTypeBadge(asg)}
                         ${AssignmentService.getAssignmentLevel(asg) !== '-' ? `<span aria-hidden="true">·</span><span>${Utils.escapeHtml(AssignmentService.getAssignmentLevel(asg))}</span>` : ''}
                         ${item.note ? `<span aria-hidden="true">·</span><span>${Utils.escapeHtml(item.note)}</span>` : ''}
                       </div>
@@ -5333,15 +5448,47 @@ export const SupervisorView = {
                     <div class="text-[11px] font-semibold text-stone-500 mb-1">تفاصيل المهام الفرعية:</div>
                     ${subtasks.map(sub => {
                       const isDone = completed.includes(sub.id);
+                      const hasAttachment = attachedSubtaskSet.has(sub.id);
                       return `
-                        <div class="flex items-center justify-between text-xs py-1.5 px-3 rounded-lg ${isDone ? 'bg-emerald-50/80 text-emerald-950 border border-emerald-200/50' : 'bg-white text-stone-600 border border-stone-200/60'}">
-                          <span class="flex items-center gap-2 min-w-0 flex-1">
-                            <span class="text-sm font-bold shrink-0 ${isDone ? 'text-emerald-700' : 'text-stone-300'}">${isDone ? '✓' : '○'}</span>
-                            <span class="${isDone ? 'font-medium' : ''} break-normal whitespace-normal leading-relaxed">${Utils.escapeHtml(sub.title)}</span>
-                          </span>
-                          <span class="font-mono text-[11px] shrink-0 mr-2 ${isDone ? 'text-emerald-700 font-bold' : 'text-stone-400'}">
-                            ${sub.points} نقطة
-                          </span>
+                        <div class="rounded-lg text-xs py-2 px-3 space-y-2 ${isDone ? 'bg-emerald-50/80 text-emerald-950 border border-emerald-200/50' : 'bg-white text-stone-600 border border-stone-200/60'}">
+                          <div class="flex items-center justify-between gap-2">
+                            <span class="flex items-center gap-2 min-w-0 flex-1 flex-wrap">
+                              <span class="text-sm font-bold shrink-0 ${isDone ? 'text-emerald-700' : 'text-stone-300'}">${isDone ? '✓' : '○'}</span>
+                              <span class="${isDone ? 'font-medium' : ''} break-normal whitespace-normal leading-relaxed">${Utils.escapeHtml(sub.title)}</span>
+                              ${sub.allowImageUpload && !hasAttachment ? `
+                                <span class="text-[10px] font-semibold text-stone-500 bg-stone-100 border border-stone-200/80 px-1.5 py-0.5 rounded-md">بانتظار صورة</span>
+                              ` : ''}
+                            </span>
+                            <span class="font-mono text-[11px] shrink-0 mr-2 ${isDone ? 'text-emerald-700 font-bold' : 'text-stone-400'}">
+                              ${sub.points} نقطة
+                            </span>
+                          </div>
+                          ${hasAttachment ? `
+                            <div class="flex items-center justify-between gap-2.5 flex-wrap pt-1.5 border-t border-black/5">
+                              <div class="flex items-center gap-2 min-w-0">
+                                <span class="w-7 h-7 rounded-lg bg-blue-50 border border-blue-200/80 text-blue-900 flex items-center justify-center shrink-0" aria-hidden="true">
+                                  <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"/>
+                                  </svg>
+                                </span>
+                                <span class="text-[11px] font-bold text-blue-950">صورة مرفقة من الطالب</span>
+                              </div>
+                              <button
+                                type="button"
+                                class="sup-view-subtask-img-btn inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-blue-900 hover:bg-blue-800 text-white text-[11px] font-bold transition-colors cursor-pointer shrink-0"
+                                data-asg-id="${Utils.escapeHtml(asg.id)}"
+                                data-sub-id="${Utils.escapeHtml(sub.id)}"
+                                data-title="${Utils.escapeHtml(sub.title)}"
+                                data-subtitle="${Utils.escapeHtml(`${student.name} · ${asg.title}`)}"
+                              >
+                                <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/>
+                                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/>
+                                </svg>
+                                <span>عرض الصورة</span>
+                              </button>
+                            </div>
+                          ` : ''}
                         </div>
                       `;
                     }).join('')}
@@ -5441,6 +5588,39 @@ export const SupervisorView = {
           } else {
             targetBody.classList.add('hidden');
             chevron?.classList.remove('rotate-180', 'text-blue-900');
+          }
+        }
+      });
+    });
+
+    // Hook Subtask Image Attachment Lightbox Buttons (lazy-loaded on click = 0 reads until clicked)
+    modalContent.querySelectorAll('.sup-view-subtask-img-btn').forEach(btn => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        if (btn.disabled) return;
+        const attAsgId = btn.dataset.asgId;
+        const attSubId = btn.dataset.subId;
+        const originalHtml = btn.innerHTML;
+        btn.disabled = true;
+        btn.textContent = 'جارٍ التحميل...';
+        try {
+          const attObj = await ProgressService.getSubtaskAttachment(studentId, attAsgId, attSubId);
+          if (!attObj?.imageData) {
+            Utils.showToast('لم يتم العثور على الصورة المرفقة لهذا البند.', 'warning');
+            return;
+          }
+          ProgressService.openImageLightbox({
+            imageData: attObj.imageData,
+            title: btn.dataset.title || 'صورة المرفق',
+            subtitle: btn.dataset.subtitle || student.name,
+            fileName: attObj.fileName || 'subtask-image.jpg'
+          });
+        } catch (_) {
+          Utils.showToast('تعذّر تحميل الصورة حالياً، يرجى إعادة المحاولة.', 'error');
+        } finally {
+          if (btn.isConnected) {
+            btn.disabled = false;
+            btn.innerHTML = originalHtml;
           }
         }
       });
@@ -5887,8 +6067,8 @@ export const SupervisorView = {
       titleEl.textContent = 'تعديل التكليف';
     } else {
       titleEl.textContent = presetCategory
-        ? `إضافة كتاب جديد (${presetCategory})`
-        : (presetType ? `إضافة تكليف جديد (${initialType})` : 'إضافة تكليف جديد');
+        ? (initialType === 'مسموع' ? `إضافة مادة مسموعة (${presetCategory})` : `إضافة كتاب جديد (${presetCategory})`)
+        : (presetType ? `إضافة تكليف جديد (${AssignmentService.getTypeLabel(initialType)})` : 'إضافة تكليف جديد');
     }
 
     this.currentFormData = asg;
@@ -5897,6 +6077,19 @@ export const SupervisorView = {
     modal.classList.add('active');
     modal.style.removeProperty('display');
     modal.style.display = 'flex';
+    requestAnimationFrame(() => {
+      const desc = document.getElementById('asg-input-desc');
+      if (desc && desc.offsetParent !== null) {
+        desc.style.height = 'auto';
+        desc.style.height = `${Math.max(96, desc.scrollHeight)}px`;
+      }
+      document.querySelectorAll('#subtasks-list-container .subtask-title-input').forEach(ta => {
+        if (ta.offsetParent !== null) {
+          ta.style.height = 'auto';
+          ta.style.height = `${Math.max(54, ta.scrollHeight)}px`;
+        }
+      });
+    });
 
     const closeModal = () => {
       modal.classList.add('hidden');
@@ -5924,126 +6117,241 @@ export const SupervisorView = {
     if (!body) return;
 
     const asg = this.currentFormData;
-    const officialTypes = AssignmentService.ASSIGNMENT_TYPES;
+    const officialTypes = ['إجباري', 'مقروء', 'مسموع', 'محفوظ'];
     const currentType = officialTypes.includes(asg.assignmentType) ? asg.assignmentType : 'مقروء';
+    const supportsCat = AssignmentService.supportsCategory(currentType);
     const currentCategory = AssignmentService.sanitizeCategory(asg.category, currentType);
-    const categorySuggestions = AssignmentService.getReadingCategorySuggestions(this.cachedAssignments || []);
+    const categorySuggestions = AssignmentService.getCategorySuggestions(this.cachedAssignments || [], currentType);
     const currentHoursStr = asg.hours !== undefined && asg.hours !== null ? String(asg.hours) : '';
 
-    body.innerHTML = `
-      <form id="asg-editor-form" class="space-y-4" novalidate>
-        <div>
-          <label for="asg-input-title" class="block text-xs font-bold text-slate-800 mb-1">اسم التكليف *</label>
-          <input type="text" id="asg-input-title" required value="${Utils.escapeHtml(asg.title)}" class="w-full text-xs sm:text-sm p-2.5 rounded-xl border border-slate-300 focus:ring-2 focus:ring-blue-900 focus:outline-hidden" placeholder="مثال: مختصر الأسماء والصفات">
-        </div>
+    const regConfig = this.cachedAssignmentsConfig || AssignmentRegistrationService.getCachedConfig();
+    const rlTargetHours = AssignmentRegistrationService.getRequiredReadingListeningHours(regConfig);
+    const rlTargetLabel = AssignmentService.formatHoursNumber(rlTargetHours);
 
-        <!-- Official Type & Required Hours Weight -->
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 rounded-2xl bg-stone-50/90 border border-stone-200/90">
+    let extraDetailsOpen = false;
+
+    const buildSafeOpenHref = (rawUrl) => {
+      const trimmed = String(rawUrl || '').trim();
+      if (!trimmed) return '';
+      if (/^https?:\/\//i.test(trimmed)) return trimmed;
+      if (/^[a-z0-9.-]+\.[a-z]{2,}/i.test(trimmed)) return `https://${trimmed}`;
+      return '';
+    };
+    const initialSourceHref = buildSafeOpenHref(asg.sourceUrl || '');
+
+    body.innerHTML = `
+      <form id="asg-editor-form" class="flex flex-col flex-1 min-h-0" novalidate>
+        <div id="asg-form-scroll" class="flex-1 overflow-y-auto px-4 sm:px-6 py-4 space-y-4">
+          <!-- Title (Required) -->
           <div class="space-y-1.5">
-            <label for="asg-input-type" class="block text-xs font-bold text-slate-900">نوع التكليف *</label>
-            <select id="asg-input-type" required class="w-full text-xs sm:text-sm p-2.5 rounded-xl bg-white border border-slate-300 focus:ring-2 focus:ring-blue-900 focus:outline-hidden font-bold text-slate-900">
-              ${officialTypes.map(t => `<option value="${Utils.escapeHtml(t)}" ${currentType === t ? 'selected' : ''}>${Utils.escapeHtml(t)}</option>`).join('')}
-            </select>
-            <div class="flex items-center gap-1.5 flex-wrap pt-0.5">
-              ${officialTypes.map(t => `
-                <button type="button" data-quick-type="${Utils.escapeHtml(t)}" class="asg-quick-type-btn px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
-                  currentType === t
-                    ? 'bg-blue-900 text-white border-blue-900'
-                    : 'bg-white text-slate-700 border-stone-200 hover:bg-stone-100'
-                }">${Utils.escapeHtml(t)}</button>
+            <label for="asg-input-title" class="block text-xs font-extrabold text-slate-900">
+              اسم التكليف <span class="text-rose-600" aria-hidden="true">*</span>
+            </label>
+            <input
+              type="text"
+              id="asg-input-title"
+              required
+              value="${Utils.escapeHtml(asg.title)}"
+              class="w-full min-h-[46px] text-sm px-3.5 py-2.5 rounded-[14px] bg-white border border-slate-300 focus:ring-2 focus:ring-blue-900 focus:border-blue-900 focus:outline-hidden text-slate-950 font-semibold"
+              placeholder="مثال: مختصر الأسماء والصفات"
+            >
+          </div>
+
+          <!-- Type Selector: 2x2 Equal Grid (Fixed Order: إلزامي، مقروء، مسموع، محفوظ) -->
+          <div class="space-y-1.5">
+            <span class="block text-xs font-extrabold text-slate-900">
+              نوع التكليف <span class="text-rose-600" aria-hidden="true">*</span>
+            </span>
+            <input type="hidden" id="asg-input-type" value="${Utils.escapeHtml(currentType)}">
+            <div class="grid grid-cols-2 gap-2" role="radiogroup" aria-label="نوع التكليف">
+              ${officialTypes.map(t => {
+                const themeCls = AssignmentService.getTypeThemeClass(t);
+                const selected = currentType === t;
+                return `
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked="${selected ? 'true' : 'false'}"
+                    data-quick-type="${Utils.escapeHtml(t)}"
+                    class="asg-quick-type-btn ${themeCls} w-full min-h-[46px] inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-[14px] text-xs font-extrabold border transition-all cursor-pointer active:scale-[0.99] ${
+                      selected
+                        ? 'cat-pill-solid shadow-xs'
+                        : 'bg-white text-slate-800 border-slate-200 hover:bg-slate-50'
+                    }"
+                  >
+                    <span class="${selected ? 'text-white' : 'cat-icon-color'} shrink-0" aria-hidden="true">${AssignmentService.getTypeIconSvg(t, 'w-4 h-4')}</span>
+                    <span class="truncate">${Utils.escapeHtml(AssignmentService.getTypeLabel(t))}</span>
+                  </button>
+                `;
+              }).join('')}
+            </div>
+          </div>
+
+          <!-- Hours Weight + Unit «ساعة» + Mandatory Quota Hint -->
+          <div class="space-y-1.5">
+            <label for="asg-input-hours" class="block text-xs font-extrabold text-slate-900">
+              الوزن بالساعات <span class="text-rose-600" aria-hidden="true">*</span>
+            </label>
+            <div class="flex items-center rounded-[14px] bg-white border border-slate-300 focus-within:ring-2 focus-within:ring-blue-900 focus-within:border-blue-900 overflow-hidden">
+              <input
+                type="text"
+                inputmode="decimal"
+                id="asg-input-hours"
+                required
+                value="${Utils.escapeHtml(currentHoursStr)}"
+                class="flex-1 min-w-0 min-h-[46px] text-sm px-3.5 py-2.5 bg-transparent focus:outline-hidden font-black tabular-nums text-slate-950"
+                placeholder="مثال: 1.5 أو 3"
+              >
+              <span class="px-3.5 py-2.5 text-xs font-extrabold text-slate-500 bg-slate-50 border-r border-slate-200 select-none shrink-0">ساعة</span>
+            </div>
+            <p id="asg-hours-mandatory-hint" class="${currentType === 'إجباري' ? '' : 'hidden'} text-[11px] font-semibold text-slate-500 pr-1">
+              لا يدخل في نصاب <bdi dir="ltr">${rlTargetLabel}</bdi> ساعة
+            </p>
+          </div>
+
+          <!-- Folder / Category (shown for مقروء and مسموع) -->
+          <div id="asg-category-wrap" class="${supportsCat ? '' : 'hidden'} ${AssignmentService.getTypeThemeClass(currentType)} cat-header-open border border-[var(--cat-border)] p-3.5 rounded-[14px] space-y-2">
+            <div class="flex items-center justify-between gap-2">
+              <label id="asg-category-label" for="asg-input-category" class="block text-xs font-extrabold text-slate-900">
+                ${currentType === 'مسموع' ? 'المجلد / التصنيف داخل المسموع' : 'المجلد / التصنيف داخل المقروء'}
+              </label>
+              <button type="button" id="asg-clear-category-btn" class="${currentCategory ? '' : 'hidden'} text-[11px] font-bold text-stone-500 hover:text-slate-900 cursor-pointer">مسح التصنيف</button>
+            </div>
+            <input
+              type="text"
+              id="asg-input-category"
+              maxlength="80"
+              value="${Utils.escapeHtml(currentCategory)}"
+              class="w-full min-h-[44px] text-xs sm:text-sm px-3.5 py-2.5 rounded-[14px] bg-white border border-slate-300 focus:ring-2 focus:ring-blue-900 focus:border-blue-900 focus:outline-hidden font-semibold text-slate-900"
+              placeholder="${categorySuggestions.length > 0 ? 'اكتب اسم مجلد جديد أو اختر من المجلدات الموجودة أدناه' : 'اكتب اسم المجلد الجديد'}"
+            >
+            <div id="asg-category-suggestions" class="${categorySuggestions.length > 0 ? 'flex' : 'hidden'} items-center gap-1.5 flex-wrap pt-0.5">
+              ${categorySuggestions.map(cat => `
+                <button type="button" data-quick-cat="${Utils.escapeHtml(cat)}" class="asg-quick-cat-btn px-3 py-1.5 rounded-[14px] text-[11px] font-bold border transition-colors cursor-pointer ${
+                  currentCategory === cat
+                    ? 'cat-pill-solid shadow-2xs'
+                    : 'bg-white text-slate-700 border-stone-200 hover:bg-stone-50'
+                }">${Utils.escapeHtml(cat)}</button>
               `).join('')}
             </div>
           </div>
 
-          <div class="space-y-1.5">
-            <label for="asg-input-hours" class="block text-xs font-bold text-slate-900">
-              <span>الوزن بالساعات *</span>
+          <!-- Publish / Draft Status Toggle (Green for Published, Amber for Draft + Status Label) -->
+          <div class="flex items-center justify-between gap-3 p-3.5 rounded-[14px] bg-stone-50/90 border border-stone-200/90">
+            <div class="min-w-0">
+              <div class="text-xs font-extrabold text-slate-900">حالة النشر للطلاب</div>
+              <div id="asg-published-hint" class="text-[11px] font-medium mt-0.5 ${asg.published ? 'text-emerald-700' : 'text-amber-700'}">
+                ${asg.published ? 'ظاهر للطلاب في شاشة التسجيل' : 'مخفي عن الطلاب حتى يتم نشره'}
+              </div>
+            </div>
+            <label class="inline-flex items-center gap-2.5 cursor-pointer shrink-0 select-none" aria-label="تبديل حالة النشر بين منشور ومسودة">
+              <span id="asg-published-status-text" class="text-xs font-black whitespace-nowrap ${asg.published ? 'text-emerald-700' : 'text-amber-700'}">
+                ${asg.published ? 'منشور' : 'مسودة'}
+              </span>
+              <span class="relative inline-flex items-center">
+                <input type="checkbox" id="asg-input-published" class="sr-only peer" ${asg.published ? 'checked' : ''}>
+                <span class="w-12 h-7 bg-amber-500 peer-focus:outline-hidden peer-focus:ring-2 peer-focus:ring-blue-900/25 rounded-full peer peer-checked:bg-emerald-600 transition-colors after:content-[''] after:absolute after:top-0.5 after:right-0.5 after:bg-white after:rounded-full after:h-6 after:w-6 after:shadow-xs after:transition-transform peer-checked:after:-translate-x-5"></span>
+              </span>
             </label>
-            <input
-              type="text"
-              inputmode="decimal"
-              id="asg-input-hours"
-              required
-              value="${Utils.escapeHtml(currentHoursStr)}"
-              class="w-full text-xs sm:text-sm p-2.5 rounded-xl bg-white border border-slate-300 focus:ring-2 focus:ring-blue-900 focus:outline-hidden font-black tabular-nums text-slate-950"
-              placeholder="اكتب الوزن بالساعات (مثال: 1.5 أو 3)"
+          </div>
+
+          <input type="hidden" id="asg-input-start" value="${asg.startDate || ''}">
+          <input type="hidden" id="asg-input-end" value="${asg.endDate || ''}">
+          <input type="hidden" id="asg-input-points" value="${Number(asg.points) || 50}">
+
+          <!-- Collapsible Extra Details: Description, Source URL & Subtasks -->
+          <div class="rounded-[14px] border border-slate-200 bg-white overflow-hidden">
+            <button
+              type="button"
+              id="asg-extra-details-toggle"
+              aria-expanded="${extraDetailsOpen ? 'true' : 'false'}"
+              aria-controls="asg-extra-details-panel"
+              class="w-full min-h-[50px] px-3.5 py-3 bg-slate-50/80 hover:bg-slate-100/80 transition-colors flex items-center justify-between gap-2.5 text-right cursor-pointer"
             >
-          </div>
-        </div>
-
-        <!-- Optional Reading Folder / Category (shown only when type is مقروء) -->
-        <div id="asg-category-wrap" class="${currentType === 'مقروء' ? '' : 'hidden'} p-3.5 rounded-2xl bg-blue-50/45 border border-blue-200/80 space-y-2">
-          <div class="flex items-center justify-between gap-2">
-            <label for="asg-input-category" class="block text-xs font-bold text-slate-900">المجلد / التصنيف داخل المقروء (اختياري)</label>
-            <button type="button" id="asg-clear-category-btn" class="${currentCategory ? '' : 'hidden'} text-[11px] font-bold text-stone-500 hover:text-slate-900 cursor-pointer">مسح التصنيف</button>
-          </div>
-          <input
-            type="text"
-            id="asg-input-category"
-            maxlength="80"
-            value="${Utils.escapeHtml(currentCategory)}"
-            class="w-full text-xs sm:text-sm p-2.5 rounded-xl bg-white border border-slate-300 focus:ring-2 focus:ring-blue-900 focus:outline-hidden font-semibold text-slate-900"
-            placeholder="اكتب اسم المجلد أو اختر من التصنيفات أدناه (مثال: كتب التاريخ والسير)"
-          >
-          <div class="flex items-center gap-1.5 flex-wrap pt-0.5">
-            ${categorySuggestions.map(cat => `
-              <button type="button" data-quick-cat="${Utils.escapeHtml(cat)}" class="asg-quick-cat-btn px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
-                currentCategory === cat
-                  ? 'bg-blue-900 text-white border-blue-900'
-                  : 'bg-white text-slate-700 border-stone-200 hover:bg-blue-50 hover:border-blue-300'
-              }">${Utils.escapeHtml(cat)}</button>
-            `).join('')}
-          </div>
-        </div>
-
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <div>
-            <label for="asg-input-desc" class="block text-xs font-semibold text-slate-700 mb-1">وصف التكليف (اختياري)</label>
-            <textarea id="asg-input-desc" rows="2" class="w-full text-xs sm:text-sm p-2.5 rounded-xl border border-slate-300 focus:ring-blue-900 focus:outline-hidden" placeholder="وصف موجز">${Utils.escapeHtml(asg.description || '')}</textarea>
-          </div>
-          <div>
-            <label for="asg-input-source-url" class="block text-xs font-semibold text-slate-700 mb-1">رابط المصدر (اختياري)</label>
-            <input type="text" id="asg-input-source-url" value="${Utils.escapeHtml(asg.sourceUrl || '')}" class="w-full text-xs sm:text-sm p-2.5 rounded-xl border border-slate-300 focus:ring-blue-900 focus:outline-hidden" placeholder="https://...">
-          </div>
-        </div>
-
-        <!-- Publish / Draft Status Toggle -->
-        <div class="flex items-center justify-between gap-3 p-3.5 rounded-2xl bg-stone-50/90 border border-stone-200/90">
-          <div class="min-w-0">
-            <div class="text-xs font-bold text-slate-900">حالة النشر للطلاب</div>
-            <div id="asg-published-hint" class="text-[11px] font-medium mt-0.5 ${asg.published ? 'text-emerald-700' : 'text-stone-500'}">
-              ${asg.published ? 'منشور — ظاهر للطلاب في شاشة التسجيل' : 'مسودة — مخفي عن الطلاب حتى يتم نشره'}
-            </div>
-          </div>
-          <label class="relative inline-flex items-center cursor-pointer shrink-0 select-none" aria-label="تبديل حالة النشر بين منشور ومسودة">
-            <input type="checkbox" id="asg-input-published" class="sr-only peer" ${asg.published ? 'checked' : ''}>
-            <div class="w-11 h-6 bg-stone-300 peer-focus:outline-hidden peer-focus:ring-2 peer-focus:ring-blue-900/30 rounded-full peer peer-checked:bg-emerald-600 transition-colors after:content-[''] after:absolute after:top-0.5 after:right-0.5 after:bg-white after:rounded-full after:h-5 after:w-5 after:shadow-xs after:transition-transform peer-checked:after:-translate-x-5"></div>
-          </label>
-        </div>
-
-        <input type="hidden" id="asg-input-start" value="${asg.startDate || ''}">
-        <input type="hidden" id="asg-input-end" value="${asg.endDate || ''}">
-        <input type="hidden" id="asg-input-points" value="${Number(asg.points) || 50}">
-
-        <!-- Subtasks Builder -->
-        <div class="pt-3 border-t border-slate-200">
-          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-2.5">
-            <div>
-              <span class="text-xs font-bold text-slate-900">المهام الفرعية لمتابعة الإنجاز (اختياري)</span>
-              <span class="text-[11px] font-mono px-2 py-0.5 rounded-md hidden" id="subtasks-points-sum-label"></span>
-            </div>
-            <button type="button" id="btn-add-subtask" class="px-3 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg border border-slate-300 transition-colors cursor-pointer self-start sm:self-auto">
-              + مهمة فرعية
+              <div class="min-w-0">
+                <div class="text-xs font-extrabold text-slate-900">تفاصيل إضافية</div>
+                <div class="text-[11px] font-medium text-slate-500 truncate mt-0.5">الوصف، رابط المصدر، المهام الفرعية</div>
+              </div>
+              <svg id="asg-extra-details-chevron" class="w-4 h-4 text-slate-500 transition-transform duration-200 shrink-0 ${extraDetailsOpen ? 'rotate-180' : ''}" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M19 9l-7 7-7-7"/>
+              </svg>
             </button>
-          </div>
 
-          <div id="subtasks-list-container" class="space-y-2 max-h-[180px] overflow-y-auto pr-1"></div>
+            <div id="asg-extra-details-panel" class="${extraDetailsOpen ? '' : 'hidden'} p-3.5 space-y-4 border-t border-slate-200/80 bg-white">
+              <!-- Auto-growing Description (min 3-4 lines, no internal scroll or resize grip) -->
+              <div class="space-y-1.5">
+                <label for="asg-input-desc" class="block text-xs font-bold text-slate-800">وصف التكليف</label>
+                <textarea
+                  id="asg-input-desc"
+                  rows="3"
+                  class="w-full min-h-[96px] text-xs sm:text-sm p-3 rounded-[14px] border border-slate-300 bg-white focus:ring-2 focus:ring-blue-900 focus:border-blue-900 focus:outline-hidden resize-none overflow-hidden leading-relaxed text-slate-900"
+                  placeholder="أضف وصفاً موجزاً للتكليف..."
+                >${Utils.escapeHtml(asg.description || '')}</textarea>
+              </div>
+
+              <!-- Source URL (dir="ltr" + Open Link Icon) -->
+              <div class="space-y-1.5">
+                <label for="asg-input-source-url" class="block text-xs font-bold text-slate-800">رابط المصدر</label>
+                <div class="flex items-center rounded-[14px] border border-slate-300 bg-white focus-within:ring-2 focus-within:ring-blue-900 focus-within:border-blue-900 overflow-hidden">
+                  <input
+                    type="url"
+                    dir="ltr"
+                    id="asg-input-source-url"
+                    value="${Utils.escapeHtml(asg.sourceUrl || '')}"
+                    class="flex-1 min-w-0 min-h-[44px] text-xs sm:text-sm px-3.5 py-2.5 bg-transparent focus:outline-hidden text-left text-slate-900 font-medium"
+                    placeholder="https://..."
+                  >
+                  <a
+                    id="asg-open-source-url-link"
+                    href="${initialSourceHref ? Utils.escapeHtml(initialSourceHref) : '#'}"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    aria-label="فتح رابط المصدر"
+                    aria-disabled="${initialSourceHref ? 'false' : 'true'}"
+                    tabindex="${initialSourceHref ? '0' : '-1'}"
+                    title="${initialSourceHref ? 'فتح الرابط في علامة تبويب جديدة' : 'أدخل رابطاً لفتحه'}"
+                    class="w-11 h-11 min-w-[44px] min-h-[44px] inline-flex items-center justify-center border-r border-slate-200 text-blue-900 hover:bg-blue-50 transition-colors shrink-0 ${
+                      initialSourceHref ? '' : 'pointer-events-none opacity-35'
+                    }"
+                  >
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.1" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"/>
+                    </svg>
+                  </a>
+                </div>
+              </div>
+
+              <!-- Subtasks Builder -->
+              <div class="pt-3 border-t border-slate-200/80 space-y-2.5">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="text-xs font-extrabold text-slate-900">المهام الفرعية</span>
+                  <button
+                    type="button"
+                    id="btn-add-subtask"
+                    class="min-h-[40px] px-3.5 py-1.5 text-xs font-extrabold text-blue-950 bg-blue-50/90 hover:bg-blue-100 rounded-[14px] border border-blue-200/80 transition-colors cursor-pointer"
+                  >
+                    + إضافة مهمة فرعية
+                  </button>
+                </div>
+
+                <div id="subtasks-list-container" class="space-y-2.5"></div>
+              </div>
+            </div>
+          </div>
         </div>
 
-        <!-- Action Buttons -->
-        <div class="flex items-center justify-end gap-2 pt-4 border-t border-slate-200">
-          <button type="button" id="asg-form-cancel-btn" class="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-xl cursor-pointer transition-colors">إلغاء</button>
-          <button type="submit" id="asg-form-save-btn" class="px-5 py-2 text-xs sm:text-sm font-semibold text-white bg-blue-900 hover:bg-blue-800 rounded-xl shadow-xs cursor-pointer transition-colors">حفظ التكليف</button>
+        <!-- Sticky Bottom Action Bar -->
+        <div class="shrink-0 sticky bottom-0 z-10 px-4 sm:px-6 py-3 pb-safe bg-white/95 backdrop-blur-xs border-t border-slate-200 flex items-center gap-2.5">
+          <button
+            type="submit"
+            id="asg-form-save-btn"
+            class="flex-1 min-h-[46px] px-5 py-2.5 text-sm font-extrabold text-white bg-blue-900 hover:bg-blue-950 active:scale-[0.99] rounded-[14px] shadow-xs cursor-pointer transition-all"
+          >حفظ التكليف</button>
+          <button
+            type="button"
+            id="asg-form-cancel-btn"
+            class="min-h-[46px] px-5 py-2.5 text-sm font-bold text-slate-700 bg-slate-100 hover:bg-slate-200/80 active:scale-[0.99] rounded-[14px] cursor-pointer transition-all shrink-0"
+          >إلغاء</button>
         </div>
       </form>
     `;
@@ -6059,9 +6367,59 @@ export const SupervisorView = {
       }
     };
 
-    const typeSelectEl = body.querySelector('#asg-input-type');
+    const autoGrowTextarea = (el, minPx = 96) => {
+      if (!el) return;
+      el.style.height = 'auto';
+      el.style.height = `${Math.max(minPx, el.scrollHeight)}px`;
+    };
+
+    const descEl = body.querySelector('#asg-input-desc');
+    if (descEl) {
+      autoGrowTextarea(descEl, 96);
+      descEl.addEventListener('input', () => autoGrowTextarea(descEl, 96));
+    }
+
+    const sourceUrlEl = body.querySelector('#asg-input-source-url');
+    const openSourceLinkEl = body.querySelector('#asg-open-source-url-link');
+    const syncSourceLinkBtn = () => {
+      if (!openSourceLinkEl || !sourceUrlEl) return;
+      const href = buildSafeOpenHref(sourceUrlEl.value);
+      if (href) {
+        openSourceLinkEl.setAttribute('href', href);
+        openSourceLinkEl.setAttribute('aria-disabled', 'false');
+        openSourceLinkEl.setAttribute('tabindex', '0');
+        openSourceLinkEl.setAttribute('title', 'فتح الرابط في علامة تبويب جديدة');
+        openSourceLinkEl.classList.remove('pointer-events-none', 'opacity-35');
+      } else {
+        openSourceLinkEl.setAttribute('href', '#');
+        openSourceLinkEl.setAttribute('aria-disabled', 'true');
+        openSourceLinkEl.setAttribute('tabindex', '-1');
+        openSourceLinkEl.setAttribute('title', 'أدخل رابطاً لفتحه');
+        openSourceLinkEl.classList.add('pointer-events-none', 'opacity-35');
+      }
+    };
+    sourceUrlEl?.addEventListener('input', syncSourceLinkBtn);
+
+    const extraToggleBtn = body.querySelector('#asg-extra-details-toggle');
+    const extraPanelEl = body.querySelector('#asg-extra-details-panel');
+    const extraChevronEl = body.querySelector('#asg-extra-details-chevron');
+    extraToggleBtn?.addEventListener('click', () => {
+      extraDetailsOpen = !extraDetailsOpen;
+      extraToggleBtn.setAttribute('aria-expanded', extraDetailsOpen ? 'true' : 'false');
+      extraPanelEl?.classList.toggle('hidden', !extraDetailsOpen);
+      extraChevronEl?.classList.toggle('rotate-180', extraDetailsOpen);
+      if (extraDetailsOpen) {
+        autoGrowTextarea(descEl, 96);
+        body.querySelectorAll('#subtasks-list-container .subtask-title-input').forEach(ta => autoGrowTextarea(ta, 54));
+      }
+    });
+
+    const typeInputEl = body.querySelector('#asg-input-type');
+    const hoursMandatoryHintEl = body.querySelector('#asg-hours-mandatory-hint');
     const categoryWrapEl = body.querySelector('#asg-category-wrap');
+    const categoryLabelEl = body.querySelector('#asg-category-label');
     const categoryInputEl = body.querySelector('#asg-input-category');
+    const categorySuggestionsEl = body.querySelector('#asg-category-suggestions');
     const clearCategoryBtn = body.querySelector('#asg-clear-category-btn');
 
     const syncQuickCategoryButtons = () => {
@@ -6069,12 +6427,61 @@ export const SupervisorView = {
       if (clearCategoryBtn) clearCategoryBtn.classList.toggle('hidden', !val);
       body.querySelectorAll('.asg-quick-cat-btn').forEach(btn => {
         const selected = btn.dataset.quickCat === val;
-        btn.className = `asg-quick-cat-btn px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+        btn.className = `asg-quick-cat-btn px-3 py-1.5 rounded-[14px] text-[11px] font-bold border transition-colors cursor-pointer ${
           selected
-            ? 'bg-blue-900 text-white border-blue-900'
-            : 'bg-white text-slate-700 border-stone-200 hover:bg-blue-50 hover:border-blue-300'
+            ? 'cat-pill-solid shadow-2xs'
+            : 'bg-white text-slate-700 border-stone-200 hover:bg-stone-50'
         }`;
       });
+    };
+
+    const renderCategorySuggestionsForType = (targetType) => {
+      if (!categoryWrapEl) return;
+      const isSupported = AssignmentService.supportsCategory(targetType);
+      categoryWrapEl.classList.toggle('hidden', !isSupported);
+      if (!isSupported) return;
+
+      categoryWrapEl.classList.remove('cat-theme-mandatory', 'cat-theme-read', 'cat-theme-listen', 'cat-theme-memorize');
+      categoryWrapEl.classList.add(AssignmentService.getTypeThemeClass(targetType));
+
+      if (categoryLabelEl) {
+        categoryLabelEl.textContent = targetType === 'مسموع'
+          ? 'المجلد / التصنيف داخل المسموع'
+          : 'المجلد / التصنيف داخل المقروء';
+      }
+
+      const suggestions = AssignmentService.getCategorySuggestions(this.cachedAssignments || [], targetType);
+      if (categoryInputEl) {
+        categoryInputEl.placeholder = suggestions.length > 0
+          ? 'اكتب اسم مجلد جديد أو اختر من المجلدات الموجودة أدناه'
+          : 'اكتب اسم المجلد الجديد';
+      }
+
+      if (categorySuggestionsEl) {
+        if (suggestions.length === 0) {
+          categorySuggestionsEl.innerHTML = '';
+          categorySuggestionsEl.classList.add('hidden');
+          categorySuggestionsEl.classList.remove('flex');
+        } else {
+          const curVal = (categoryInputEl?.value || '').trim();
+          categorySuggestionsEl.classList.remove('hidden');
+          categorySuggestionsEl.classList.add('flex');
+          categorySuggestionsEl.innerHTML = suggestions.map(cat => `
+            <button type="button" data-quick-cat="${Utils.escapeHtml(cat)}" class="asg-quick-cat-btn px-3 py-1.5 rounded-[14px] text-[11px] font-bold border transition-colors cursor-pointer ${
+              curVal === cat
+                ? 'cat-pill-solid shadow-2xs'
+                : 'bg-white text-slate-700 border-stone-200 hover:bg-stone-50'
+            }">${Utils.escapeHtml(cat)}</button>
+          `).join('');
+          categorySuggestionsEl.querySelectorAll('.asg-quick-cat-btn').forEach(btn => {
+            btn.addEventListener('click', () => {
+              if (categoryInputEl) categoryInputEl.value = btn.dataset.quickCat || '';
+              syncQuickCategoryButtons();
+            });
+          });
+        }
+      }
+      syncQuickCategoryButtons();
     };
 
     body.querySelectorAll('.asg-quick-cat-btn').forEach(btn => {
@@ -6091,35 +6498,47 @@ export const SupervisorView = {
     });
 
     const syncQuickTypeButtons = () => {
-      const val = (typeSelectEl?.value || '').trim();
-      if (categoryWrapEl) categoryWrapEl.classList.toggle('hidden', val !== 'مقروء');
+      const val = (typeInputEl?.value || '').trim();
+      renderCategorySuggestionsForType(val);
+      if (hoursMandatoryHintEl) {
+        hoursMandatoryHintEl.classList.toggle('hidden', val !== 'إجباري');
+      }
       body.querySelectorAll('.asg-quick-type-btn').forEach(btn => {
-        const selected = btn.dataset.quickType === val;
-        btn.className = `asg-quick-type-btn px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+        const t = btn.dataset.quickType || 'مقروء';
+        const themeCls = AssignmentService.getTypeThemeClass(t);
+        const selected = t === val;
+        btn.setAttribute('aria-checked', selected ? 'true' : 'false');
+        btn.className = `asg-quick-type-btn ${themeCls} w-full min-h-[46px] inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-[14px] text-xs font-extrabold border transition-all cursor-pointer active:scale-[0.99] ${
           selected
-            ? 'bg-blue-900 text-white border-blue-900'
-            : 'bg-white text-slate-700 border-stone-200 hover:bg-stone-100'
+            ? 'cat-pill-solid shadow-xs'
+            : 'bg-white text-slate-800 border-slate-200 hover:bg-slate-50'
         }`;
+        const iconWrap = btn.querySelector('span');
+        if (iconWrap) iconWrap.className = `${selected ? 'text-white' : 'cat-icon-color'} shrink-0`;
       });
     };
 
     body.querySelectorAll('.asg-quick-type-btn').forEach(btn => {
       btn.addEventListener('click', () => {
-        if (typeSelectEl) typeSelectEl.value = btn.dataset.quickType || 'مقروء';
+        if (typeInputEl) typeInputEl.value = btn.dataset.quickType || 'مقروء';
         syncQuickTypeButtons();
       });
     });
-    typeSelectEl?.addEventListener('change', syncQuickTypeButtons);
 
     const publishedToggleEl = body.querySelector('#asg-input-published');
     const publishedHintEl = body.querySelector('#asg-published-hint');
+    const publishedStatusTextEl = body.querySelector('#asg-published-status-text');
     publishedToggleEl?.addEventListener('change', () => {
       const isPub = Boolean(publishedToggleEl.checked);
       if (publishedHintEl) {
         publishedHintEl.textContent = isPub
-          ? 'منشور — ظاهر للطلاب في شاشة التسجيل'
-          : 'مسودة — مخفي عن الطلاب حتى يتم نشره';
-        publishedHintEl.className = `text-[11px] font-medium mt-0.5 ${isPub ? 'text-emerald-700' : 'text-stone-500'}`;
+          ? 'ظاهر للطلاب في شاشة التسجيل'
+          : 'مخفي عن الطلاب حتى يتم نشره';
+        publishedHintEl.className = `text-[11px] font-medium mt-0.5 ${isPub ? 'text-emerald-700' : 'text-amber-700'}`;
+      }
+      if (publishedStatusTextEl) {
+        publishedStatusTextEl.textContent = isPub ? 'منشور' : 'مسودة';
+        publishedStatusTextEl.className = `text-xs font-black whitespace-nowrap ${isPub ? 'text-emerald-700' : 'text-amber-700'}`;
       }
     });
 
@@ -6134,9 +6553,16 @@ export const SupervisorView = {
       this.currentFormData.subtasks.push({
         id: `sub_${Date.now()}_${count}`,
         title: `المهمة ${count}`,
-        points: 10
+        points: 10,
+        allowImageUpload: false
       });
       this.renderSubtaskRows();
+      const inputs = body.querySelectorAll('#subtasks-list-container .subtask-title-input');
+      const lastInput = inputs[inputs.length - 1];
+      if (lastInput) {
+        lastInput.focus();
+        lastInput.select();
+      }
     });
 
     const form = body.querySelector('#asg-editor-form');
@@ -6155,7 +6581,7 @@ export const SupervisorView = {
 
           const assignmentType = (document.getElementById('asg-input-type')?.value || '').trim();
           if (!AssignmentService.isValidAssignmentType(assignmentType)) {
-            Utils.showToast('يرجى اختيار نوع التكليف (إجباري / مقروء / مسموع / محفوظ)', 'warning');
+            Utils.showToast('يرجى اختيار نوع التكليف (المسار الإلزامي / مقروء / مسموع / محفوظ)', 'warning');
             return;
           }
 
@@ -6220,15 +6646,15 @@ export const SupervisorView = {
             await AssignmentService.createAssignment(payload);
             Utils.showToast(
               isPublishedChecked
-                ? `تم حفظ ونشر التكليف في قسم «${assignmentType}» ✓`
-                : `تم حفظ التكليف كمسودة في قسم «${assignmentType}»`,
+                ? `تم حفظ ونشر التكليف في قسم «${AssignmentService.getTypeLabel(assignmentType)}» ✓`
+                : `تم حفظ التكليف كمسودة في قسم «${AssignmentService.getTypeLabel(assignmentType)}»`,
               'success'
             );
           }
 
           SupervisorCatalogUI.openTypes.add(assignmentType);
-          if (assignmentType === 'مقروء' && category) {
-            SupervisorCatalogUI.openFolders.add(category);
+          if (AssignmentService.supportsCategory(assignmentType) && category) {
+            SupervisorCatalogUI.openFolders.add(`${assignmentType}::${category}`);
           }
           closeAssignmentModal();
           await this.loadAll();
@@ -6262,39 +6688,106 @@ export const SupervisorView = {
         this.currentFormData.subtasks[idx].points = Math.max(0, Number(inp.value) || 0);
       }
     });
+
+    container.querySelectorAll('.subtask-image-toggle-input').forEach((chk, idx) => {
+      if (this.currentFormData.subtasks[idx]) {
+        this.currentFormData.subtasks[idx].allowImageUpload = Boolean(chk.checked);
+      }
+    });
   },
 
   renderSubtaskRows() {
     const container = document.getElementById('subtasks-list-container');
-    const label = document.getElementById('subtasks-points-sum-label');
     if (!container) return;
 
     const subtasks = this.currentFormData.subtasks;
-    if (label) {
-      label.textContent = `${subtasks.length} مهمة فرعية`;
-      label.className = 'text-[11px] font-bold px-2 py-0.5 rounded-md bg-blue-50 text-blue-900 border border-blue-200/80';
+    if (subtasks.length === 0) {
+      container.innerHTML = `
+        <div class="p-3 rounded-[14px] bg-slate-50 border border-dashed border-slate-200 text-center text-xs text-slate-500 font-medium">
+          لا توجد مهام فرعية بعد — ستُنشأ مهمة إنجاز تلقائياً عند الحفظ.
+        </div>
+      `;
+      return;
     }
 
-    container.innerHTML = subtasks.map((st, idx) => `
-      <div class="flex items-center gap-2 p-2 rounded-lg bg-slate-50 border border-slate-200">
-        <span class="text-xs text-slate-400 font-mono w-5">${idx + 1}.</span>
-        <input type="text" class="subtask-title-input flex-1 text-xs p-1.5 rounded-md border border-slate-300 bg-white focus:outline-hidden" value="${Utils.escapeHtml(st.title)}" data-index="${idx}" placeholder="عنوان المهمة" required>
-        <input type="hidden" class="subtask-points-input" value="${Number(st.points) || 10}" data-index="${idx}">
-        <button type="button" class="subtask-remove-btn text-slate-400 hover:text-red-600 p-1 text-sm cursor-pointer" data-index="${idx}" title="حذف المهمة">&times;</button>
-      </div>
-    `).join('');
+    container.innerHTML = subtasks.map((st, idx) => {
+      const hasImg = Boolean(st?.allowImageUpload);
+      return `
+        <div class="p-2.5 rounded-[14px] border transition-colors space-y-2 ${hasImg ? 'bg-blue-50/40 border-blue-200/80' : 'bg-slate-50/80 border-slate-200'}">
+          <textarea
+            rows="2"
+            class="subtask-title-input w-full text-xs sm:text-sm p-2.5 rounded-[14px] border border-slate-300 bg-white focus:ring-2 focus:ring-blue-900 focus:border-blue-900 focus:outline-hidden resize-none overflow-hidden leading-snug text-slate-900 font-semibold"
+            data-index="${idx}"
+            placeholder="اكتب عنوان المهمة الفرعية..."
+            required
+          >${Utils.escapeHtml(st.title)}</textarea>
+          <input type="hidden" class="subtask-points-input" value="${Number(st.points) || 10}" data-index="${idx}">
+
+          <div class="flex items-center justify-between gap-2">
+            <label class="inline-flex items-center gap-2 cursor-pointer select-none min-h-[36px] pr-1">
+              <svg class="w-4 h-4 shrink-0 ${hasImg ? 'text-blue-800' : 'text-slate-400'}" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z"/>
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 13a3 3 0 11-6 0 3 3 0 016 0z"/>
+              </svg>
+              <span class="text-xs font-bold ${hasImg ? 'text-slate-900' : 'text-slate-600'}">تتطلب صورة</span>
+              <span class="relative inline-flex items-center">
+                <input
+                  type="checkbox"
+                  class="subtask-image-toggle-input sr-only peer"
+                  data-index="${idx}"
+                  ${hasImg ? 'checked' : ''}
+                >
+                <span class="w-9 h-5 bg-slate-300 peer-focus:outline-hidden peer-focus:ring-2 peer-focus:ring-blue-900/25 rounded-full peer peer-checked:bg-blue-800 transition-colors after:content-[''] after:absolute after:top-0.5 after:right-0.5 after:bg-white after:rounded-full after:h-4 after:w-4 after:shadow-xs after:transition-transform peer-checked:after:-translate-x-4"></span>
+              </span>
+            </label>
+
+            <button
+              type="button"
+              class="subtask-remove-btn w-11 h-11 min-w-[44px] min-h-[44px] -my-1 -ml-1 inline-flex items-center justify-center rounded-[14px] text-slate-400 hover:text-rose-600 hover:bg-rose-50 active:scale-95 transition-all cursor-pointer shrink-0"
+              data-index="${idx}"
+              aria-label="حذف المهمة الفرعية"
+              title="حذف المهمة"
+            >
+              <svg class="w-4 h-4 pointer-events-none" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/>
+              </svg>
+            </button>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    const autoGrowSubtask = (el) => {
+      if (!el) return;
+      el.style.height = 'auto';
+      el.style.height = `${Math.max(54, el.scrollHeight)}px`;
+    };
 
     // Attach listeners
     container.querySelectorAll('.subtask-title-input').forEach(input => {
+      autoGrowSubtask(input);
       input.addEventListener('input', (e) => {
         const idx = Number(e.target.dataset.index);
         if (subtasks[idx]) subtasks[idx].title = e.target.value;
+        autoGrowSubtask(e.target);
+      });
+    });
+
+    container.querySelectorAll('.subtask-image-toggle-input').forEach(chk => {
+      chk.addEventListener('change', () => {
+        this.syncSubtasksFromInputs();
+        const idx = Number(chk.dataset.index);
+        if (subtasks[idx]) {
+          subtasks[idx].allowImageUpload = Boolean(chk.checked);
+          this.renderSubtaskRows();
+        }
       });
     });
 
     container.querySelectorAll('.subtask-remove-btn').forEach(btn => {
-      btn.addEventListener('click', (e) => {
-        const idx = Number(e.target.dataset.index);
+      btn.addEventListener('click', () => {
+        this.syncSubtasksFromInputs();
+        const idx = Number(btn.dataset.index);
         subtasks.splice(idx, 1);
         this.renderSubtaskRows();
       });
@@ -7687,11 +8180,12 @@ export const SupervisorView = {
         <div class="flex items-start justify-between gap-3 pb-3 border-b border-stone-100">
           <div class="space-y-0.5 min-w-0">
             <h3 class="text-base sm:text-lg font-black text-slate-900 truncate">${Utils.escapeHtml(asg.title)}</h3>
-            <p class="text-xs text-stone-500 font-semibold">
-              ${Utils.escapeHtml(AssignmentService.getAssignmentType(asg))}
-              ${AssignmentService.getAssignmentLevel(asg) !== '-' ? ` · ${Utils.escapeHtml(AssignmentService.getAssignmentLevel(asg))}` : ''}
-              · <strong class="text-blue-950 tabular-nums">${enrolledStudents.length} طالب مسجّل</strong>
-            </p>
+            <div class="text-xs text-stone-500 font-semibold flex items-center gap-1.5 flex-wrap mt-1">
+              ${AssignmentService.renderTypeBadge(asg)}
+              ${AssignmentService.getAssignmentLevel(asg) !== '-' ? `<span aria-hidden="true">·</span><span>${Utils.escapeHtml(AssignmentService.getAssignmentLevel(asg))}</span>` : ''}
+              <span aria-hidden="true">·</span>
+              <strong class="text-blue-950 tabular-nums">${enrolledStudents.length} طالب مسجّل</strong>
+            </div>
           </div>
           <button type="button" id="btn-close-enrolled-modal" class="w-9 h-9 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-600 flex items-center justify-center font-bold text-lg cursor-pointer shrink-0">&times;</button>
         </div>

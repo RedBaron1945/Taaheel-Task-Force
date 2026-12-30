@@ -344,11 +344,16 @@ service cloud.firestore {
 
     function isValidProgress(data) {
       return data.keys().hasAll(['id', 'studentId', 'assignmentId', 'completedSubtaskIds']) &&
-        data.keys().hasOnly(['id', 'studentId', 'assignmentId', 'completedSubtaskIds', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'studentId', 'assignmentId', 'completedSubtaskIds', 'attachedSubtaskIds', 'updatedAt']) &&
         data.id is string && data.id.size() <= 128 &&
         data.studentId is string && data.studentId.size() <= 128 &&
         data.assignmentId is string && data.assignmentId.size() <= 128 &&
         data.completedSubtaskIds is list && data.completedSubtaskIds.size() <= 100 &&
+        (!('attachedSubtaskIds' in data) || (
+          data.attachedSubtaskIds is list &&
+          data.attachedSubtaskIds.size() <= 100 &&
+          (data.attachedSubtaskIds.size() == 0 || data.attachedSubtaskIds[0] is string)
+        )) &&
         (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
     }
 
@@ -473,6 +478,33 @@ service cloud.firestore {
         (!('item_10' in data.statuses) || data.statuses.item_10 in ['passed', 'failed']) &&
         data.updatedAt is string && data.updatedAt.size() >= 1 && data.updatedAt.size() <= 64 &&
         (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 128));
+    }
+
+    function isValidSubtaskAttachment(data) {
+      return data.keys().hasAll([
+          'id', 'studentId', 'assignmentId', 'subtaskId',
+          'imageData', 'mimeType', 'sizeBytes', 'uploadedAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'studentId', 'assignmentId', 'subtaskId',
+          'imageData', 'mimeType', 'fileName', 'sizeBytes', 'uploadedAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.studentId) &&
+        isValidId(data.assignmentId) &&
+        isValidId(data.subtaskId) &&
+        data.imageData is string &&
+        data.imageData.size() >= 30 &&
+        data.imageData.size() <= 320000 && (
+          data.imageData[0:23] == 'data:image/jpeg;base64,' ||
+          data.imageData[0:22] == 'data:image/png;base64,' ||
+          data.imageData[0:23] == 'data:image/webp;base64,'
+        ) &&
+        data.mimeType in ['image/jpeg', 'image/png', 'image/webp'] &&
+        (!('fileName' in data) || (data.fileName is string && data.fileName.size() <= 160)) &&
+        data.sizeBytes is number && data.sizeBytes > 0 && data.sizeBytes <= 250000 &&
+        data.uploadedAt is string && data.uploadedAt.size() >= 1 && data.uploadedAt.size() <= 64 &&
+        data.updatedAt is string && data.updatedAt.size() >= 1 && data.updatedAt.size() <= 64;
     }
 
 
@@ -848,6 +880,57 @@ service cloud.firestore {
         isValidStudentAchievement(request.resource.data) &&
         request.resource.data.studentId == studentId;
       allow delete: if isSupervisor() && isValidId(studentId);
+    }
+
+
+    // ============================================
+    // 11b. مرفقات صور المهام الفرعية (Subtask Image Attachments)
+    // ============================================
+    match /subtask_attachments/{attachmentId} {
+      allow get: if isAuthenticated() && isValidId(attachmentId) && (
+        resource.data.studentId == request.auth.uid ||
+        isSupervisor() ||
+        isMahadSupervisor()
+      );
+      allow list: if (isAuthenticated() && resource.data.studentId == request.auth.uid) ||
+        isSupervisor() ||
+        isMahadSupervisor();
+      allow create: if isValidId(attachmentId) &&
+        isValidSubtaskAttachment(request.resource.data) &&
+        request.resource.data.id == attachmentId &&
+        exists(/databases/$(database)/documents/assignments/$(request.resource.data.assignmentId)) && (
+          (
+            isAuthenticated() &&
+            request.resource.data.studentId == request.auth.uid &&
+            isRegisteredStudent()
+          ) ||
+          isSupervisor()
+        );
+      allow update: if isValidId(attachmentId) &&
+        isValidSubtaskAttachment(request.resource.data) &&
+        request.resource.data.id == resource.data.id &&
+        request.resource.data.studentId == resource.data.studentId &&
+        request.resource.data.assignmentId == resource.data.assignmentId &&
+        request.resource.data.subtaskId == resource.data.subtaskId && (
+          (
+            isAuthenticated() &&
+            resource.data.studentId == request.auth.uid &&
+            request.resource.data.studentId == request.auth.uid &&
+            isRegisteredStudent() &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'imageData', 'mimeType', 'fileName', 'sizeBytes', 'uploadedAt', 'updatedAt'
+            ])
+          ) ||
+          isSupervisor()
+        );
+      allow delete: if isValidId(attachmentId) && (
+        (
+          isAuthenticated() &&
+          resource.data.studentId == request.auth.uid &&
+          isRegisteredStudent()
+        ) ||
+        isSupervisor()
+      );
     }
 
 

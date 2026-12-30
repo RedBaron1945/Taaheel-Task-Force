@@ -249,17 +249,18 @@ export const AchievementService = {
    * @param {boolean} options.overwriteExisting - whether to overwrite already-set statuses for the target items
    * @returns {Promise<{ updatedStudents: number, unchangedStudents: number, totalItemsApplied: number }>}
    */
-  async batchSyncStatuses(entries = [], { overwriteExisting = true } = {}) {
+  async batchSyncStatuses(entries = [], { overwriteExisting = false } = {}) {
     if (!auth.currentUser) {
       throw new Error('يجب تسجيل الدخول كمشرف عام لترحيل نتائج الإنجاز.');
     }
     if (!Array.isArray(entries) || entries.length === 0) {
-      return { updatedStudents: 0, unchangedStudents: 0, totalItemsApplied: 0 };
+      return { updatedStudents: 0, unchangedStudents: 0, totalItemsApplied: 0, changedSnapshots: [] };
     }
 
     const nowIso = new Date().toISOString();
     const updaterUid = String(auth.currentUser.uid || '').slice(0, 128);
     const docsToWrite = [];
+    const changedSnapshots = [];
     let unchangedStudents = 0;
     let totalItemsApplied = 0;
 
@@ -287,6 +288,10 @@ export const AchievementService = {
       }
 
       totalItemsApplied += itemsTouchedForStudent;
+      changedSnapshots.push({
+        studentId: sid,
+        prevStatuses: { ...prevStatuses }
+      });
       docsToWrite.push({
         studentId: sid,
         statuses: nextStatuses,
@@ -322,8 +327,63 @@ export const AchievementService = {
     return {
       updatedStudents: docsToWrite.length,
       unchangedStudents,
-      totalItemsApplied
+      totalItemsApplied,
+      changedSnapshots
     };
+  },
+
+  /**
+   * Supervisor-only: restore pre-migration status snapshots to undo a batch sync
+   * @param {Array<{ studentId: string, prevStatuses: Record<string, string> }>} snapshots
+   * @returns {Promise<{ restoredStudents: number }>}
+   */
+  async restoreStatusesSnapshot(snapshots = []) {
+    if (!auth.currentUser) {
+      throw new Error('يجب تسجيل الدخول كمشرف عام للتراجع عن الترحيل.');
+    }
+    if (!Array.isArray(snapshots) || snapshots.length === 0) {
+      return { restoredStudents: 0 };
+    }
+
+    const nowIso = new Date().toISOString();
+    const updaterUid = String(auth.currentUser.uid || '').slice(0, 128);
+    const docsToWrite = [];
+
+    for (const snap of snapshots) {
+      const sid = String(snap?.studentId || '').trim();
+      if (!sid || !VALID_DOC_ID_RE.test(sid)) continue;
+      docsToWrite.push({
+        studentId: sid,
+        statuses: sanitizeStatuses(snap.prevStatuses || {}),
+        updatedAt: nowIso,
+        updatedBy: updaterUid
+      });
+    }
+
+    for (let i = 0; i < docsToWrite.length; i += MAX_BATCH_OPS) {
+      const chunk = docsToWrite.slice(i, i + MAX_BATCH_OPS);
+      const batch = writeBatch(db);
+      for (const payload of chunk) {
+        batch.set(doc(db, 'student_achievements', payload.studentId), payload);
+      }
+      try {
+        await withTimeout(
+          batch.commit(),
+          BATCH_WRITE_TIMEOUT_MS,
+          'تعذّر التراجع عن الترحيل بسبب بطء الاتصال، يرجى المحاولة مرة أخرى.'
+        );
+      } catch (err) {
+        if (err?.code === 'permission-denied') {
+          handleFirestoreError(err, OperationType.WRITE, 'student_achievements');
+        }
+        throw err;
+      }
+      for (const payload of chunk) {
+        this._cacheRecord(payload.studentId, payload);
+      }
+    }
+
+    return { restoredStudents: docsToWrite.length };
   },
 
   subscribeToStudentRecord(studentId, callback) {

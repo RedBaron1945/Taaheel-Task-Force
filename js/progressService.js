@@ -6,7 +6,8 @@
 import { Storage, DELETED_STUDENT_UIDS, isDeletedStudent } from './storage.js';
 import { AssignmentService } from './assignmentService.js';
 import { UserService } from './userService.js';
-import { db, auth, collection, doc, setDoc, getDocs, query, where, onSnapshot } from './firebase.js';
+import { Utils } from './utils.js';
+import { db, auth, collection, doc, getDoc, setDoc, deleteDoc, getDocs, query, where, onSnapshot } from './firebase.js';
 
 let progressLiveSynced = false;
 let allProgressLastFetchedAt = 0;
@@ -14,6 +15,30 @@ let allProgressInFlight = null;
 const studentProgressLastFetchedAt = {};
 const studentProgressInFlight = {};
 const PROGRESS_CACHE_TTL_MS = 60000;
+
+// Lightweight index of which subtasks have an attached image (tiny ID strings only, synced via progress docs = 0 extra reads)
+const ATTACHED_SUBTASK_IDS_STORAGE_KEY = 'taaheel_attached_subtask_ids_v1';
+const loadLocalAttachedSubtaskIds = () => {
+  try {
+    const raw = localStorage.getItem(ATTACHED_SUBTASK_IDS_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return (parsed && typeof parsed === 'object') ? parsed : {};
+  } catch (_) {
+    return {};
+  }
+};
+const saveLocalAttachedSubtaskIds = (map) => {
+  try {
+    localStorage.setItem(ATTACHED_SUBTASK_IDS_STORAGE_KEY, JSON.stringify(map || {}));
+  } catch (_) {}
+};
+let attachedSubtaskIdsByStudent = loadLocalAttachedSubtaskIds();
+
+// Per-document in-memory cache for lazy-loaded subtask image attachments (fetched ONLY on user click, never stored in localStorage)
+const attachmentByDocIdCache = {};
+const attachmentInFlight = {};
+const MAX_ATTACHMENT_DATA_URL_CHARS = 300000;
+const MAX_ATTACHMENT_BYTES = 230000;
 
 export const ProgressService = {
   /**
@@ -38,13 +63,20 @@ export const ProgressService = {
         const snapshot = await getDocs(collection(db, 'progress'));
         allProgressLastFetchedAt = Date.now();
         const remoteProgress = {};
+        const remoteAttached = {};
         snapshot.forEach(docSnap => {
           const data = docSnap.data();
           if (data.studentId && data.assignmentId && !DELETED_STUDENT_UIDS.includes(data.studentId) && !isDeletedStudent(data.studentId)) {
             if (!remoteProgress[data.studentId]) remoteProgress[data.studentId] = {};
             remoteProgress[data.studentId][data.assignmentId] = data.completedSubtaskIds || [];
+            if (Array.isArray(data.attachedSubtaskIds) && data.attachedSubtaskIds.length > 0) {
+              if (!remoteAttached[data.studentId]) remoteAttached[data.studentId] = {};
+              remoteAttached[data.studentId][data.assignmentId] = data.attachedSubtaskIds.filter(id => typeof id === 'string');
+            }
           }
         });
+        attachedSubtaskIdsByStudent = remoteAttached;
+        saveLocalAttachedSubtaskIds(attachedSubtaskIdsByStudent);
 
         // Smart merge: never wipe out unsynced local student progress
         const merged = { ...remoteProgress };
@@ -100,12 +132,18 @@ export const ProgressService = {
         const snapshot = await getDocs(q);
         studentProgressLastFetchedAt[studentId] = Date.now();
         const studentRemote = {};
+        const studentRemoteAttached = {};
         snapshot.forEach(docSnap => {
           const data = docSnap.data();
           if (data.studentId === studentId && data.assignmentId) {
             studentRemote[data.assignmentId] = data.completedSubtaskIds || [];
+            if (Array.isArray(data.attachedSubtaskIds) && data.attachedSubtaskIds.length > 0) {
+              studentRemoteAttached[data.assignmentId] = data.attachedSubtaskIds.filter(id => typeof id === 'string');
+            }
           }
         });
+        attachedSubtaskIdsByStudent[studentId] = studentRemoteAttached;
+        saveLocalAttachedSubtaskIds(attachedSubtaskIdsByStudent);
 
         const currentLocal = Storage.getProgress() || {};
         const mergedStudent = Object.keys(studentRemote).length > 0
@@ -145,13 +183,18 @@ export const ProgressService = {
     window.dispatchEvent(new CustomEvent('progress-updated', { detail: { studentId, assignmentId, list } }));
 
     const progressDocId = `${studentId}_${assignmentId}`;
-    setDoc(doc(db, 'progress', progressDocId), {
+    const attachedSubtaskIds = this._getAttachedSubtaskIds(studentId, assignmentId);
+    const progressPayload = {
       id: progressDocId,
       studentId,
       assignmentId,
       completedSubtaskIds: list,
       updatedAt: new Date().toISOString()
-    }).catch(err => {
+    };
+    if (attachedSubtaskIds.length > 0) {
+      progressPayload.attachedSubtaskIds = attachedSubtaskIds;
+    }
+    setDoc(doc(db, 'progress', progressDocId), progressPayload).catch(err => {
       console.warn('Firestore progress write background notice:', err);
     });
 
@@ -168,13 +211,20 @@ export const ProgressService = {
     try {
       unsubscribe = onSnapshot(collection(db, 'progress'), (snapshot) => {
         const remoteProgress = {};
+        const remoteAttached = {};
         snapshot.forEach(docSnap => {
           const data = docSnap.data();
           if (data.studentId && data.assignmentId && !DELETED_STUDENT_UIDS.includes(data.studentId) && !isDeletedStudent(data.studentId)) {
             if (!remoteProgress[data.studentId]) remoteProgress[data.studentId] = {};
             remoteProgress[data.studentId][data.assignmentId] = data.completedSubtaskIds || [];
+            if (Array.isArray(data.attachedSubtaskIds) && data.attachedSubtaskIds.length > 0) {
+              if (!remoteAttached[data.studentId]) remoteAttached[data.studentId] = {};
+              remoteAttached[data.studentId][data.assignmentId] = data.attachedSubtaskIds.filter(id => typeof id === 'string');
+            }
           }
         });
+        attachedSubtaskIdsByStudent = remoteAttached;
+        saveLocalAttachedSubtaskIds(attachedSubtaskIdsByStudent);
         progressLiveSynced = true;
         allProgressLastFetchedAt = Date.now();
 
@@ -340,5 +390,373 @@ export const ProgressService = {
    */
   async getStudentOverallStats(studentId, assignments = null, studentObj = undefined, registration = null) {
     return this.calculateStudentStats(studentId, assignments, studentObj, registration);
+  },
+
+  // ============================================
+  // Subtask Image Attachments (subtask_attachments)
+  // ============================================
+
+  /**
+   * Build deterministic, rules-safe document ID matching ^[a-zA-Z0-9_\-]+$ (<= 128 chars)
+   */
+  buildAttachmentDocId(studentId, assignmentId, subtaskId) {
+    const clean = (v) => String(v || '').replace(/[^a-zA-Z0-9_\-]/g, '_');
+    const raw = `${clean(studentId)}_${clean(assignmentId)}_${clean(subtaskId)}`;
+    return raw.slice(0, 128);
+  },
+
+  /**
+   * Validate and compress a user-selected image file into a lightweight JPEG/WebP Data URL
+   */
+  async compressImageFile(file) {
+    if (!file || !(file instanceof Blob)) {
+      throw new Error('يرجى اختيار ملف صورة صالح.');
+    }
+    const rawType = String(file.type || '').toLowerCase();
+    if (!rawType.startsWith('image/')) {
+      throw new Error('الملف المختار ليس صورة. يرجى اختيار صورة (JPG أو PNG أو WebP).');
+    }
+    if (file.size > 15 * 1024 * 1024) {
+      throw new Error('حجم الصورة كبير جداً (الحد الأقصى قبل الضغط 15 ميجابايت).');
+    }
+
+    const dataUrl = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('تعذّر قراءة ملف الصورة.'));
+      reader.readAsDataURL(file);
+    });
+
+    const img = await new Promise((resolve, reject) => {
+      const imageEl = new Image();
+      imageEl.onload = () => resolve(imageEl);
+      imageEl.onerror = () => reject(new Error('تعذّر فتح الصورة. تأكد من سلامة الملف أو جرّب صورة أخرى.'));
+      imageEl.src = dataUrl;
+    });
+
+    const encodeAt = (maxDim, quality) => {
+      let w = img.naturalWidth || img.width || 1;
+      let h = img.naturalHeight || img.height || 1;
+      if (w > maxDim || h > maxDim) {
+        if (w >= h) {
+          h = Math.max(1, Math.round((h * maxDim) / w));
+          w = maxDim;
+        } else {
+          w = Math.max(1, Math.round((w * maxDim) / h));
+          h = maxDim;
+        }
+      }
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, w, h);
+      ctx.drawImage(img, 0, 0, w, h);
+      return canvas.toDataURL('image/jpeg', quality);
+    };
+
+    const attempts = [
+      [1100, 0.78],
+      [960, 0.70],
+      [820, 0.62],
+      [680, 0.54],
+      [540, 0.46]
+    ];
+
+    let finalDataUrl = '';
+    let approxBytes = 0;
+    for (const [dim, q] of attempts) {
+      const candidate = encodeAt(dim, q);
+      const base64Part = candidate.split(',')[1] || '';
+      const bytes = Math.ceil((base64Part.length * 3) / 4);
+      finalDataUrl = candidate;
+      approxBytes = bytes;
+      if (candidate.length <= MAX_ATTACHMENT_DATA_URL_CHARS && bytes <= MAX_ATTACHMENT_BYTES) {
+        break;
+      }
+    }
+
+    if (!finalDataUrl || finalDataUrl.length > MAX_ATTACHMENT_DATA_URL_CHARS || approxBytes > MAX_ATTACHMENT_BYTES) {
+      throw new Error('تعذّر ضغط الصورة للحد المسموح. يرجى اختيار صورة أصغر حجماً.');
+    }
+
+    const safeName = String(file.name || 'image.jpg').trim().slice(0, 160);
+    return {
+      imageData: finalDataUrl,
+      mimeType: 'image/jpeg',
+      fileName: safeName,
+      sizeBytes: Math.max(1, approxBytes)
+    };
+  },
+
+  /**
+   * Read locally-known attached subtask IDs for a student + assignment (0 Firestore reads)
+   */
+  _getAttachedSubtaskIds(studentId, assignmentId) {
+    const list = attachedSubtaskIdsByStudent?.[studentId]?.[assignmentId];
+    return Array.isArray(list) ? [...list] : [];
+  },
+
+  /**
+   * Update local attachedSubtaskIds map and persist lightweight index to localStorage
+   */
+  _setAttachedSubtaskIds(studentId, assignmentId, ids) {
+    const cleanIds = Array.from(new Set((Array.isArray(ids) ? ids : []).filter(id => typeof id === 'string' && id.trim())));
+    if (!attachedSubtaskIdsByStudent[studentId]) attachedSubtaskIdsByStudent[studentId] = {};
+    if (cleanIds.length > 0) {
+      attachedSubtaskIdsByStudent[studentId][assignmentId] = cleanIds;
+    } else {
+      delete attachedSubtaskIdsByStudent[studentId][assignmentId];
+    }
+    saveLocalAttachedSubtaskIds(attachedSubtaskIdsByStudent);
+    return cleanIds;
+  },
+
+  /**
+   * Return map { [assignmentId]: string[] } of subtask IDs that have an attached image.
+   * Reuses progress data already fetched — causes ZERO reads on subtask_attachments!
+   */
+  async getStudentAttachedSubtaskIds(studentId, { forceRefresh = false } = {}) {
+    if (!studentId) return {};
+    if (forceRefresh || (!progressLiveSynced && !studentProgressLastFetchedAt[studentId])) {
+      await this.getStudentProgress(studentId, { forceRefresh });
+    }
+    const map = attachedSubtaskIdsByStudent[studentId] || {};
+    const copy = {};
+    for (const [asgId, list] of Object.entries(map)) {
+      if (Array.isArray(list) && list.length > 0) {
+        copy[asgId] = [...list];
+      }
+    }
+    return copy;
+  },
+
+  /**
+   * Lazy-load a single subtask image attachment ONLY when the user clicks "عرض الصورة" / "معاينة".
+   * Cached in memory for the session so repeated clicks incur 0 Firestore reads.
+   */
+  async getSubtaskAttachment(studentId, assignmentId, subtaskId, { forceRefresh = false } = {}) {
+    if (!studentId || !assignmentId || !subtaskId) return null;
+    const docId = this.buildAttachmentDocId(studentId, assignmentId, subtaskId);
+
+    if (!forceRefresh && Object.prototype.hasOwnProperty.call(attachmentByDocIdCache, docId)) {
+      return attachmentByDocIdCache[docId];
+    }
+
+    if (!auth.currentUser) {
+      return attachmentByDocIdCache[docId] || null;
+    }
+
+    if (!forceRefresh && attachmentInFlight[docId]) {
+      return attachmentInFlight[docId];
+    }
+
+    const run = (async () => {
+      try {
+        const snap = await getDoc(doc(db, 'subtask_attachments', docId));
+        if (snap.exists()) {
+          const data = snap.data();
+          if (data && data.imageData) {
+            attachmentByDocIdCache[docId] = data;
+            return data;
+          }
+        }
+        attachmentByDocIdCache[docId] = null;
+        return null;
+      } catch (err) {
+        console.warn('Subtask attachment lazy fetch notice:', err);
+        throw err;
+      } finally {
+        delete attachmentInFlight[docId];
+      }
+    })();
+
+    attachmentInFlight[docId] = run;
+    return run;
+  },
+
+  /**
+   * Persist updated attachedSubtaskIds onto progress/{studentId}_{assignmentId}
+   * so both student and supervisor UIs know a subtask has an image with 0 extra reads.
+   */
+  async _syncAttachedSubtaskIdsToProgress(studentId, assignmentId, nextAttachedIds, nowIso) {
+    const progressDocId = `${studentId}_${assignmentId}`;
+    const allProg = Storage.getProgress() || {};
+    const completedSubtaskIds = Array.isArray(allProg[studentId]?.[assignmentId])
+      ? [...allProg[studentId][assignmentId]]
+      : [];
+    const payload = {
+      id: progressDocId,
+      studentId: String(studentId),
+      assignmentId: String(assignmentId),
+      completedSubtaskIds,
+      attachedSubtaskIds: nextAttachedIds,
+      updatedAt: nowIso || new Date().toISOString()
+    };
+    try {
+      await setDoc(doc(db, 'progress', progressDocId), payload);
+    } catch (err) {
+      console.warn('Progress attachedSubtaskIds sync notice:', err);
+    }
+  },
+
+  /**
+   * Upload/replace a compressed image attachment for a specific student subtask
+   */
+  async saveSubtaskAttachment({ studentId, assignmentId, subtaskId, file, student = null }) {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      throw new Error('أنت غير متصل بالإنترنت حالياً. يرجى المحاولة عند عودة الاتصال.');
+    }
+    if (!auth.currentUser) {
+      throw new Error('يرجى تسجيل الدخول أولاً لإرفاق الصورة.');
+    }
+    const assignment = await AssignmentService.getAssignmentById(assignmentId);
+    if (!assignment) throw new Error('التكليف غير موجود.');
+    if (AssignmentService.isExpired(assignment)) {
+      throw new Error('عذراً، انتهى وقت تسليم هذا التكليف ولا يمكن إرفاق صور جديدة.');
+    }
+
+    const compressed = await this.compressImageFile(file);
+    const nowIso = new Date().toISOString();
+    const docId = this.buildAttachmentDocId(studentId, assignmentId, subtaskId);
+    const payload = {
+      id: docId,
+      studentId: String(studentId),
+      assignmentId: String(assignmentId),
+      subtaskId: String(subtaskId),
+      imageData: compressed.imageData,
+      mimeType: compressed.mimeType,
+      fileName: compressed.fileName,
+      sizeBytes: compressed.sizeBytes,
+      uploadedAt: nowIso,
+      updatedAt: nowIso
+    };
+
+    try {
+      await setDoc(doc(db, 'subtask_attachments', docId), payload);
+    } catch (writeErr) {
+      if (writeErr?.code === 'permission-denied' && auth.currentUser?.uid === studentId) {
+        try {
+          await setDoc(doc(db, 'users', studentId), {
+            id: studentId,
+            name: String(student?.name || auth.currentUser?.displayName || 'طالب').trim().slice(0, 120),
+            email: String(student?.email || auth.currentUser?.email || '').trim().slice(0, 120),
+            role: 'student',
+            mahadId: String(student?.mahadId || '').trim().slice(0, 80),
+            mahadName: String(student?.mahadName || '').trim().slice(0, 120),
+            updatedAt: nowIso
+          }, { merge: true });
+          await setDoc(doc(db, 'subtask_attachments', docId), payload);
+        } catch (retryErr) {
+          console.error('Subtask attachment retry failed:', retryErr);
+          throw new Error('تعذّر حفظ الصورة في الخادم بسبب الصلاحيات. يرجى إعادة تسجيل الدخول والمحاولة.');
+        }
+      } else {
+        console.error('Subtask attachment save error:', writeErr);
+        throw new Error('تعذّر حفظ الصورة في الخادم، يرجى إعادة المحاولة.');
+      }
+    }
+
+    attachmentByDocIdCache[docId] = payload;
+    const currentAttached = this._getAttachedSubtaskIds(studentId, assignmentId);
+    const nextAttached = this._setAttachedSubtaskIds(studentId, assignmentId, [...currentAttached, String(subtaskId)]);
+    await this._syncAttachedSubtaskIdsToProgress(studentId, assignmentId, nextAttached, nowIso);
+
+    window.dispatchEvent(new CustomEvent('subtask-attachments-updated', {
+      detail: { studentId, assignmentId, subtaskId, attachment: payload }
+    }));
+
+    return payload;
+  },
+
+  /**
+   * Delete a student's subtask image attachment
+   */
+  async deleteSubtaskAttachment({ studentId, assignmentId, subtaskId }) {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      throw new Error('أنت غير متصل بالإنترنت حالياً.');
+    }
+    if (!auth.currentUser) {
+      throw new Error('يرجى تسجيل الدخول أولاً.');
+    }
+    const assignment = await AssignmentService.getAssignmentById(assignmentId);
+    if (assignment && AssignmentService.isExpired(assignment) && auth.currentUser.uid === studentId) {
+      throw new Error('عذراً، انتهى وقت تسليم هذا التكليف.');
+    }
+
+    const docId = this.buildAttachmentDocId(studentId, assignmentId, subtaskId);
+    await deleteDoc(doc(db, 'subtask_attachments', docId));
+
+    delete attachmentByDocIdCache[docId];
+    const currentAttached = this._getAttachedSubtaskIds(studentId, assignmentId);
+    const nextAttached = this._setAttachedSubtaskIds(
+      studentId,
+      assignmentId,
+      currentAttached.filter(id => id !== String(subtaskId))
+    );
+    await this._syncAttachedSubtaskIdsToProgress(studentId, assignmentId, nextAttached, new Date().toISOString());
+
+    window.dispatchEvent(new CustomEvent('subtask-attachments-updated', {
+      detail: { studentId, assignmentId, subtaskId, attachment: null }
+    }));
+  },
+
+  /**
+   * Open a clean full-screen image lightbox preview modal (shared between student & supervisor)
+   */
+  openImageLightbox({ imageData, title = 'معاينة الصورة المرفقة', subtitle = '', fileName = 'attachment.jpg' }) {
+    if (!imageData || !/^data:image\/(jpeg|png|webp);base64,/.test(imageData)) return;
+
+    const existing = document.getElementById('subtask-image-lightbox');
+    if (existing) existing.remove();
+
+    const overlay = document.createElement('div');
+    overlay.id = 'subtask-image-lightbox';
+    overlay.className = 'fixed inset-0 z-[90] flex items-center justify-center p-3 sm:p-6 bg-slate-950/85 backdrop-blur-xs';
+    overlay.setAttribute('role', 'dialog');
+    overlay.setAttribute('aria-modal', 'true');
+
+    overlay.innerHTML = `
+      <div class="relative w-full max-w-3xl max-h-[92vh] bg-white rounded-2xl overflow-hidden shadow-2xl border border-slate-700/40 flex flex-col">
+        <div class="px-4 py-3 bg-slate-900 text-white flex items-center justify-between gap-3 shrink-0">
+          <div class="min-w-0">
+            <div class="text-xs sm:text-sm font-black truncate">${Utils.escapeHtml(title)}</div>
+            ${subtitle ? `<div class="text-[11px] text-slate-300 truncate mt-0.5">${Utils.escapeHtml(subtitle)}</div>` : ''}
+          </div>
+          <div class="flex items-center gap-2 shrink-0">
+            <a id="subtask-lightbox-download" download="${Utils.escapeHtml(fileName)}" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-bold transition-colors cursor-pointer">
+              <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/>
+              </svg>
+              <span>حفظ</span>
+            </a>
+            <button type="button" id="subtask-lightbox-close" aria-label="إغلاق" class="w-9 h-9 rounded-lg bg-white/10 hover:bg-white/20 text-white flex items-center justify-center font-bold text-lg cursor-pointer transition-colors">&times;</button>
+          </div>
+        </div>
+        <div class="flex-1 overflow-auto bg-slate-950/95 p-3 sm:p-5 flex items-center justify-center">
+          <img id="subtask-lightbox-img" alt="${Utils.escapeHtml(title)}" class="max-w-full max-h-[76vh] w-auto h-auto object-contain rounded-lg shadow-lg" />
+        </div>
+      </div>
+    `;
+
+    document.body.appendChild(overlay);
+    const imgEl = overlay.querySelector('#subtask-lightbox-img');
+    const dlEl = overlay.querySelector('#subtask-lightbox-download');
+    if (imgEl) imgEl.src = imageData;
+    if (dlEl) dlEl.href = imageData;
+
+    const close = () => {
+      document.removeEventListener('keydown', onKey);
+      overlay.remove();
+    };
+    const onKey = (e) => {
+      if (e.key === 'Escape') close();
+    };
+    document.addEventListener('keydown', onKey);
+    overlay.querySelector('#subtask-lightbox-close')?.addEventListener('click', close);
+    overlay.addEventListener('click', (e) => {
+      if (e.target === overlay) close();
+    });
   }
 };

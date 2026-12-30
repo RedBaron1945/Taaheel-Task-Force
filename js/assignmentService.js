@@ -34,36 +34,101 @@ export const AssignmentService = {
   TYPE_META: {
     'إجباري': {
       key: 'mandatory',
-      label: 'إجباري',
-      desc: 'تكاليف إلزامية يسجّلها جميع الطلاب بلا استثناء',
-      badgeClass: 'bg-orange-50 text-orange-900 border-orange-200',
-      accentClass: 'text-orange-900',
-      dotClass: 'bg-orange-500'
+      themeClass: 'cat-theme-mandatory',
+      colorHex: '#1E3A8A',
+      bgHex: '#E8EDF9',
+      label: 'المسار الإلزامي',
+      desc: 'تكاليف المسار الإلزامي يسجّلها جميع الطلاب بلا استثناء',
+      badgeClass: 'cat-theme-mandatory cat-pill',
+      accentClass: 'cat-theme-mandatory cat-text',
+      dotClass: 'cat-theme-mandatory cat-dot'
     },
     'مقروء': {
       key: 'reading',
+      themeClass: 'cat-theme-read',
+      colorHex: '#0369A1',
+      bgHex: '#E0F2FE',
       label: 'مقروء',
       desc: 'كتب ومقررات مقروءة تدخل في نصاب المقروء والمسموع',
-      badgeClass: 'bg-blue-50 text-blue-900 border-blue-200',
-      accentClass: 'text-blue-900',
-      dotClass: 'bg-blue-700'
+      badgeClass: 'cat-theme-read cat-pill',
+      accentClass: 'cat-theme-read cat-text',
+      dotClass: 'cat-theme-read cat-dot'
     },
     'مسموع': {
       key: 'listening',
+      themeClass: 'cat-theme-listen',
+      colorHex: '#0F766E',
+      bgHex: '#D9F5F0',
       label: 'مسموع',
       desc: 'مواد ودروس مسموعة تدخل في نصاب المقروء والمسموع',
-      badgeClass: 'bg-indigo-50 text-indigo-900 border-indigo-200',
-      accentClass: 'text-indigo-900',
-      dotClass: 'bg-indigo-600'
+      badgeClass: 'cat-theme-listen cat-pill',
+      accentClass: 'cat-theme-listen cat-text',
+      dotClass: 'cat-theme-listen cat-dot'
     },
     'محفوظ': {
       key: 'memorization',
+      themeClass: 'cat-theme-memorize',
+      colorHex: '#6D28D9',
+      bgHex: '#EDE9FE',
       label: 'محفوظ',
       desc: 'المطلوب إتمام 3 متون، والمجال مفتوح في إنجازها وتوزيعها شهرياً حسب الرغبة قبل انتهاء مرحلة التأهيل',
-      badgeClass: 'bg-emerald-50 text-emerald-900 border-emerald-200',
-      accentClass: 'text-emerald-900',
-      dotClass: 'bg-emerald-600'
+      badgeClass: 'cat-theme-memorize cat-pill',
+      accentClass: 'cat-theme-memorize cat-text',
+      dotClass: 'cat-theme-memorize cat-dot'
     }
+  },
+
+  /**
+   * Resolve canonical category theme class (.cat-theme-mandatory | read | listen | memorize)
+   */
+  getTypeThemeClass(typeOrAsg) {
+    const t = typeof typeOrAsg === 'string'
+      ? this.getAssignmentType({ assignmentType: typeOrAsg })
+      : this.getAssignmentType(typeOrAsg);
+    return this.TYPE_META[t]?.themeClass || 'cat-theme-read';
+  },
+
+  /**
+   * Resolve category hex colors (for printable HTML exports)
+   */
+  getTypeHex(typeOrAsg) {
+    const t = typeof typeOrAsg === 'string'
+      ? this.getAssignmentType({ assignmentType: typeOrAsg })
+      : this.getAssignmentType(typeOrAsg);
+    const meta = this.TYPE_META[t] || this.TYPE_META['مقروء'];
+    return { color: meta.colorHex, bg: meta.bgHex };
+  },
+
+  /**
+   * Unified SVG icon for each of the 4 categories (ensures meaning never relies on color alone)
+   */
+  getTypeIconSvg(typeOrAsg, cls = 'w-4 h-4') {
+    const t = typeof typeOrAsg === 'string'
+      ? this.getAssignmentType({ assignmentType: typeOrAsg })
+      : this.getAssignmentType(typeOrAsg);
+    if (t === 'إجباري') {
+      return `<svg class="${cls} shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"/></svg>`;
+    }
+    if (t === 'مقروء') {
+      return `<svg class="${cls} shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"/></svg>`;
+    }
+    if (t === 'مسموع') {
+      return `<svg class="${cls} shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.536 8.464a5 5 0 010 7.072m2.828-9.9a9 9 0 010 12.728M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z"/></svg>`;
+    }
+    return `<svg class="${cls} shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 5a2 2 0 012-2h10a2 2 0 012 2v16l-7-3.5L5 21V5z"/></svg>`;
+  },
+
+  /**
+   * Render accessible category badge (icon + label + cool category colors, WCAG AA contrast)
+   */
+  renderTypeBadge(typeOrAsg, { showIcon = true, extraClass = '' } = {}) {
+    const t = typeof typeOrAsg === 'string'
+      ? this.getAssignmentType({ assignmentType: typeOrAsg })
+      : this.getAssignmentType(typeOrAsg);
+    const themeCls = this.getTypeThemeClass(t);
+    const label = Utils.escapeHtml(this.getTypeLabel(t));
+    const iconHtml = showIcon ? this.getTypeIconSvg(t, 'w-3 h-3') : '';
+    return `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-extrabold border whitespace-nowrap ${themeCls} cat-pill ${extraClass}">${iconHtml}<span>${label}</span></span>`;
   },
 
   /**
@@ -72,7 +137,7 @@ export const AssignmentService = {
   getTypeDescription(type, readingListeningHours = 12) {
     const rlNum = this.formatHoursNumber(this.parsePositiveHours(readingListeningHours) ?? 12);
     if (type === 'إجباري') {
-      return 'تكاليف إلزامية يسجّلها جميع الطلاب بلا استثناء';
+      return 'تكاليف المسار الإلزامي يسجّلها جميع الطلاب بلا استثناء';
     }
     if (type === 'مقروء') {
       return `كتب ومقررات مقروءة تدخل في نصاب ${rlNum} ساعة مع المسموع`;
@@ -158,7 +223,7 @@ export const AssignmentService = {
   },
 
   /**
-   * Canonical type label for an assignment (إجباري / مقروء / مسموع / محفوظ)
+   * Canonical type key for an assignment (stored in Firestore)
    */
   getAssignmentType(asg) {
     const raw = String(asg?.assignmentType || '').trim();
@@ -166,8 +231,37 @@ export const AssignmentService = {
     if (raw.startsWith('مقروء')) return 'مقروء';
     if (raw.startsWith('مسموع')) return 'مسموع';
     if (raw.startsWith('محفوظ')) return 'محفوظ';
-    if (raw.startsWith('إجباري') || raw.startsWith('اجباري')) return 'إجباري';
+    if (
+      raw.startsWith('إجباري') ||
+      raw.startsWith('اجباري') ||
+      raw.startsWith('إلزامي') ||
+      raw.startsWith('الزامي') ||
+      raw.startsWith('المسار الإلزامي') ||
+      raw.startsWith('المسار الالزامي')
+    ) return 'إجباري';
     return raw || 'مقروء';
+  },
+
+  /**
+   * User-facing display label for an assignment type (maps canonical 'إجباري' to 'المسار الإلزامي')
+   */
+  getTypeLabel(typeOrAsg) {
+    const raw = (typeOrAsg && typeof typeOrAsg === 'object')
+      ? this.getAssignmentType(typeOrAsg)
+      : String(typeOrAsg || '').trim();
+    if (!raw) return '';
+    if (this.TYPE_META[raw]?.label) return this.TYPE_META[raw].label;
+    if (
+      raw.startsWith('إجباري') ||
+      raw.startsWith('اجباري') ||
+      raw.startsWith('إلزامي') ||
+      raw.startsWith('الزامي') ||
+      raw.startsWith('المسار الإلزامي') ||
+      raw.startsWith('المسار الالزامي')
+    ) {
+      return 'المسار الإلزامي';
+    }
+    return raw;
   },
 
   /**
@@ -178,63 +272,117 @@ export const AssignmentService = {
   },
 
   /**
-   * Default suggested folder/category names for «مقروء» assignments
+   * Assignment types that support optional subfolder/category grouping
    */
-  DEFAULT_READING_CATEGORIES: [
-    'كتب التاريخ والسير',
-    'كتب تطويرية',
-    'كتب إيمانية ورقائق',
-    'كتب فكرية وتربوية',
-    'كتب علمية وشرعية'
-  ],
+  FOLDER_ENABLED_TYPES: ['مقروء', 'مسموع'],
 
   /**
-   * Sanitize and return the optional folder/category for «مقروء» assignments (max 80 chars)
+   * Check whether an assignment type supports folder/category grouping
+   */
+  supportsCategory(assignmentType) {
+    return this.FOLDER_ENABLED_TYPES.includes(String(assignmentType || '').trim());
+  },
+
+  /**
+   * Sanitize and return the optional folder/category for «مقروء» and «مسموع» assignments (max 80 chars)
    */
   sanitizeCategory(raw, assignmentType = 'مقروء') {
-    if (String(assignmentType || '').trim() !== 'مقروء') return '';
+    if (!this.supportsCategory(assignmentType)) return '';
     return String(raw || '').trim().slice(0, 80);
   },
 
   /**
-   * Get normalized folder/category label for an assignment ('' when uncategorized or non-reading)
+   * Default canonical folders for «مسموع» assignments (in display order)
    */
-  getAssignmentCategory(asg) {
-    if (!asg) return '';
-    if (this.getAssignmentType(asg) !== 'مقروء') return '';
-    return String(asg.category || '').trim().slice(0, 80);
+  LISTENING_DEFAULT_FOLDERS: ['مسموعات فردية', 'السلاسل'],
+
+  /**
+   * Derive the default folder for a «مسموع» assignment based on its title:
+   * - Starts with «سلسلة» -> «السلاسل»
+   * - Otherwise -> «مسموعات فردية»
+   */
+  getDefaultListeningCategory(title = '') {
+    const cleanTitle = String(title || '').trim();
+    if (cleanTitle.startsWith('سلسلة') || cleanTitle.startsWith('سلسله')) {
+      return 'السلاسل';
+    }
+    return 'مسموعات فردية';
   },
 
   /**
-   * Return distinct non-empty categories currently used by «مقروء» assignments
+   * Sort folder [name, items] entries so canonical listening folders always appear in order:
+   * 1) مسموعات فردية  2) السلاسل  3) any custom folders
    */
-  getUsedReadingCategories(assignments = []) {
+  sortFolderEntries(assignmentType, entries = []) {
+    const list = Array.isArray(entries) ? [...entries] : [];
+    if (String(assignmentType || '').trim() !== 'مسموع') return list;
+    const priority = this.LISTENING_DEFAULT_FOLDERS;
+    return list.sort(([nameA], [nameB]) => {
+      const idxA = priority.indexOf(nameA);
+      const idxB = priority.indexOf(nameB);
+      if (idxA !== -1 && idxB !== -1) return idxA - idxB;
+      if (idxA !== -1) return -1;
+      if (idxB !== -1) return 1;
+      return 0;
+    });
+  },
+
+  /**
+   * Get normalized folder/category label for an assignment ('' when uncategorized or unsupported type)
+   */
+  getAssignmentCategory(asg) {
+    if (!asg) return '';
+    const type = this.getAssignmentType(asg);
+    if (!this.supportsCategory(type)) return '';
+    const explicit = String(asg.category || '').trim().slice(0, 80);
+    if (explicit) return explicit;
+    if (type === 'مسموع') {
+      return this.getDefaultListeningCategory(asg.title);
+    }
+    return '';
+  },
+
+  /**
+   * Return distinct non-empty categories currently used by assignments of a specific type («مقروء» or «مسموع»)
+   */
+  getUsedCategoriesForType(assignments = [], targetType = 'مقروء') {
+    const cleanType = String(targetType || '').trim();
+    if (!this.supportsCategory(cleanType)) return [];
     const seen = new Set();
     const list = [];
     for (const asg of (Array.isArray(assignments) ? assignments : [])) {
+      if (this.getAssignmentType(asg) !== cleanType) continue;
       const cat = this.getAssignmentCategory(asg);
       if (cat && !seen.has(cat)) {
         seen.add(cat);
         list.push(cat);
       }
     }
+    if (cleanType === 'مسموع') {
+      return this.sortFolderEntries('مسموع', list.map(name => [name, null])).map(([name]) => name);
+    }
     return list;
   },
 
   /**
-   * Merge supervisor's existing reading categories with starter suggestions (deduplicated)
+   * Return distinct non-empty categories currently used by «مقروء» assignments
    */
-  getReadingCategorySuggestions(assignments = []) {
-    const used = this.getUsedReadingCategories(assignments);
-    const seen = new Set(used);
-    const merged = [...used];
-    for (const def of this.DEFAULT_READING_CATEGORIES) {
-      if (!seen.has(def)) {
-        seen.add(def);
-        merged.push(def);
-      }
-    }
-    return merged;
+  getUsedReadingCategories(assignments = []) {
+    return this.getUsedCategoriesForType(assignments, 'مقروء');
+  },
+
+  /**
+   * Return folder/category suggestions strictly from existing assignments in the site for the requested type
+   */
+  getCategorySuggestions(assignments = [], targetType = 'مقروء') {
+    return this.getUsedCategoriesForType(assignments, targetType);
+  },
+
+  /**
+   * Backward-compatible alias returning existing categories for «مقروء» (or requested type)
+   */
+  getReadingCategorySuggestions(assignments = [], targetType = 'مقروء') {
+    return this.getUsedCategoriesForType(assignments, targetType);
   },
 
   /**
@@ -794,7 +942,14 @@ export const AssignmentService = {
       endDate: String(asg.endDate || ''),
       points: Math.max(0, Number(asg.points) || 0),
       active: asg.active !== false,
-      subtasks: Array.isArray(asg.subtasks) ? asg.subtasks : [],
+      subtasks: Array.isArray(asg.subtasks)
+        ? asg.subtasks.map((st, idx) => ({
+            id: String(st?.id || `sub_${asg.id}_${idx + 1}`),
+            title: String(st?.title || '').trim(),
+            points: Math.max(0, Number(st?.points) || 0),
+            ...(st?.allowImageUpload ? { allowImageUpload: true } : {})
+          }))
+        : [],
       updatedAt: new Date().toISOString()
     };
     const parsedHours = this.getAssignmentHours(asg);
@@ -832,7 +987,7 @@ export const AssignmentService = {
 
     const cleanType = String(data.assignmentType || '').trim();
     if (!this.isValidAssignmentType(cleanType)) {
-      throw new Error('يرجى اختيار نوع التكليف (إجباري / مقروء / مسموع / محفوظ).');
+      throw new Error('يرجى اختيار نوع التكليف (المسار الإلزامي / مقروء / مسموع / محفوظ).');
     }
 
     const parsedHours = this.parsePositiveHours(data.hours);
@@ -848,7 +1003,8 @@ export const AssignmentService = {
       .map((st, idx) => ({
         id: st.id || `sub_${newId}_${idx + 1}`,
         title: String(st.title).trim(),
-        points: Number(st.points) || 0
+        points: Number(st.points) || 0,
+        ...(st.allowImageUpload ? { allowImageUpload: true } : {})
       }));
 
     if (subtasks.length === 0) {
@@ -908,7 +1064,7 @@ export const AssignmentService = {
 
     const cleanType = String(data.assignmentType !== undefined ? data.assignmentType : assignments[index].assignmentType || '').trim();
     if (!this.isValidAssignmentType(cleanType)) {
-      throw new Error('يرجى اختيار نوع التكليف من الأنواع المعتمدة (إجباري / مقروء / مسموع / محفوظ).');
+      throw new Error('يرجى اختيار نوع التكليف من الأنواع المعتمدة (المسار الإلزامي / مقروء / مسموع / محفوظ).');
     }
 
     const parsedHours = this.parsePositiveHours(data.hours !== undefined ? data.hours : assignments[index].hours);
@@ -925,7 +1081,8 @@ export const AssignmentService = {
       .map((st, idx) => ({
         id: st.id || `sub_${id}_${idx + 1}`,
         title: String(st.title).trim(),
-        points: Number(st.points) || 0
+        points: Number(st.points) || 0,
+        ...(st.allowImageUpload ? { allowImageUpload: true } : {})
       }));
 
     if (subtasks.length === 0) {

@@ -46,6 +46,96 @@
 
   --shadow-card: 0 1px 3px rgba(15, 23, 42, 0.05), 0 1px 2px rgba(15, 23, 42, 0.03);
   --shadow-card-hover: 0 10px 25px -5px rgba(30, 58, 138, 0.08), 0 8px 10px -6px rgba(30, 58, 138, 0.04);
+
+  /* نظام ألوان الفئات الأربع (ألوان باردة بعيدة عن ألوان الحالة: الأخضر/العنبري/الأحمر) */
+  --cat-mandatory: #1E3A8A;
+  --cat-mandatory-bg: #E8EDF9;
+  --cat-mandatory-tint: rgba(30, 58, 138, 0.05);
+  --cat-mandatory-border: rgba(30, 58, 138, 0.24);
+
+  --cat-read: #0369A1;
+  --cat-read-bg: #E0F2FE;
+  --cat-read-tint: rgba(3, 105, 161, 0.05);
+  --cat-read-border: rgba(3, 105, 161, 0.24);
+
+  --cat-listen: #0F766E;
+  --cat-listen-bg: #D9F5F0;
+  --cat-listen-tint: rgba(15, 118, 110, 0.05);
+  --cat-listen-border: rgba(15, 118, 110, 0.24);
+
+  --cat-memorize: #6D28D9;
+  --cat-memorize-bg: #EDE9FE;
+  --cat-memorize-tint: rgba(109, 40, 217, 0.05);
+  --cat-memorize-border: rgba(109, 40, 217, 0.24);
+}
+
+/* نطاقات ألوان الفئات الأربع */
+.cat-theme-mandatory {
+  --cat-color: var(--cat-mandatory);
+  --cat-bg: var(--cat-mandatory-bg);
+  --cat-tint: var(--cat-mandatory-tint);
+  --cat-border: var(--cat-mandatory-border);
+}
+.cat-theme-read {
+  --cat-color: var(--cat-read);
+  --cat-bg: var(--cat-read-bg);
+  --cat-tint: var(--cat-read-tint);
+  --cat-border: var(--cat-read-border);
+}
+.cat-theme-listen {
+  --cat-color: var(--cat-listen);
+  --cat-bg: var(--cat-listen-bg);
+  --cat-tint: var(--cat-listen-tint);
+  --cat-border: var(--cat-listen-border);
+}
+.cat-theme-memorize {
+  --cat-color: var(--cat-memorize);
+  --cat-bg: var(--cat-memorize-bg);
+  --cat-tint: var(--cat-memorize-tint);
+  --cat-border: var(--cat-memorize-border);
+}
+
+/* تطبيقات ألوان الفئات (متوافقة مع AA ولا تغيّر ألوان الحالة) */
+.cat-icon-circle {
+  background-color: var(--cat-bg);
+  color: var(--cat-color);
+}
+.cat-accent-rail {
+  border-inline-start: 4px solid var(--cat-color) !important;
+}
+.cat-header-open,
+.cat-header-open:hover {
+  background-color: var(--cat-tint);
+}
+.cat-hours-badge {
+  background-color: var(--cat-bg);
+  color: var(--cat-color);
+}
+.cat-pill {
+  background-color: var(--cat-bg);
+  color: var(--cat-color);
+  border-color: var(--cat-border);
+}
+.cat-pill-solid {
+  background-color: var(--cat-color);
+  color: #ffffff;
+  border-color: var(--cat-color);
+}
+.cat-icon-color,
+.cat-text {
+  color: var(--cat-color);
+}
+.cat-dot {
+  background-color: var(--cat-color);
+}
+.cat-box-selected {
+  background-color: var(--cat-tint);
+  border-color: var(--cat-color);
+}
+.cat-check-selected {
+  background-color: var(--cat-color);
+  border-color: var(--cat-color);
+  color: #ffffff;
 }
 
 *, *::before, *::after {
@@ -339,6 +429,51 @@ header.sticky {
   to {
     opacity: 1;
     transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes asg-sheet-up {
+  from {
+    opacity: 0.4;
+    transform: translateY(28px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* نموذج إضافة/تعديل التكليف ونافذة ترحيل نتائج الاختبارات: بدون حد ذهبي + bottom sheet بملء الشاشة على الهاتف */
+#asg-form-modal .modal-dialog,
+#exam-achievement-sync-modal .modal-dialog {
+  border: 1px solid #e2e8f0;
+  box-shadow: 0 22px 45px -12px rgba(15, 23, 42, 0.24);
+  border-radius: 18px;
+  padding: 0;
+}
+
+#exam-achievement-sync-modal .modal-dialog {
+  max-width: 720px;
+}
+
+@media (max-width: 639px) {
+  #asg-form-modal,
+  #exam-achievement-sync-modal {
+    padding: 0;
+    align-items: flex-end;
+    justify-content: flex-end;
+  }
+
+  #asg-form-modal .modal-dialog,
+  #exam-achievement-sync-modal .modal-dialog {
+    width: 100%;
+    max-width: 100%;
+    height: 100dvh;
+    max-height: 100dvh;
+    border-radius: 0;
+    border: none;
+    box-shadow: none;
+    animation: asg-sheet-up 0.24s cubic-bezier(0.16, 1, 0.3, 1) forwards;
   }
 }
 

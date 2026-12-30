@@ -27,6 +27,7 @@ export const SupervisorCatalogUI = {
   selectedIds: new Set(),
   bulkHoursOpen: false,
   openMenuId: null,
+  rulesExpanded: null, // null = auto (collapsed when configured), true/false = user override
   _activeDatePickerField: null, // 'start' | 'end' | null
   _datePickerYear: null,
   _datePickerMonth: null,
@@ -61,6 +62,45 @@ export const SupervisorCatalogUI = {
   _formatStudentCount(n) {
     const num = Math.max(0, Math.round(Number(n) || 0));
     return `<bdi dir="ltr">${num}</bdi> طالب`;
+  },
+
+  /**
+   * Format assignment count cleanly in Arabic with Latin digits (e.g. «71 تكليفاً»)
+   */
+  _formatAssignmentsCountAr(n) {
+    const num = Math.max(0, Math.round(Number(n) || 0));
+    if (num === 1) return 'تكليف واحد';
+    if (num === 2) return 'تكليفان';
+    if (num >= 3 && num <= 10) return `<bdi dir="ltr">${num}</bdi> تكاليف`;
+    return `<bdi dir="ltr">${num}</bdi> تكليفاً`;
+  },
+
+  /**
+   * Format YYYY-MM-DD concisely as Latin day + Arabic month (e.g. «28 يناير»)
+   */
+  _formatDayMonthLatin(dateStr) {
+    const d = this._parseLocalDate(dateStr);
+    if (!d) return '';
+    return `${d.getDate()} ${ARABIC_MONTHS[d.getMonth()]}`;
+  },
+
+  /**
+   * Build 1-line collapsed summary for Registration Rules card (e.g. «12 ساعة · 3 متون · حتى 28 يناير»)
+   */
+  _buildRulesCollapsedSummary(rlHours, endDateStr, hasMemAssignments) {
+    const parts = [];
+    const parsedRL = AssignmentService.parsePositiveHours(rlHours);
+    if (parsedRL !== null) {
+      parts.push(`<bdi dir="ltr">${this._toLatinDigits(AssignmentService.formatHoursNumber(parsedRL))}</bdi> ساعة`);
+    }
+    if (hasMemAssignments) {
+      parts.push('<bdi dir="ltr">3</bdi> متون');
+    }
+    const endDayMonth = this._formatDayMonthLatin(endDateStr);
+    if (endDayMonth) {
+      parts.push(`حتى ${Utils.escapeHtml(endDayMonth)}`);
+    }
+    return parts.join(' <span class="text-stone-300" aria-hidden="true">·</span> ');
   },
 
   /**
@@ -114,9 +154,7 @@ export const SupervisorCatalogUI = {
     if (!s || !e) {
       return {
         state: 'unknown',
-        label: 'غير محدد',
-        detailLine: 'حدّد بداية ونهاية التسجيل',
-        detailClass: 'text-stone-500',
+        label: 'غير مضبوط',
         badgeClass: 'bg-stone-100 text-stone-600 border-stone-200',
         daysLeft: null
       };
@@ -129,9 +167,7 @@ export const SupervisorCatalogUI = {
       const daysUntilStart = Math.max(1, Math.round((s - today) / dayMs));
       return {
         state: 'upcoming',
-        label: 'لم يبدأ',
-        detailLine: `التسجيل لم يفتح بعد · يبدأ بعد ${this._formatDaysAr(daysUntilStart)}`,
-        detailClass: 'text-slate-600',
+        label: `لم يبدأ · بعد ${this._formatDaysAr(daysUntilStart)}`,
         badgeClass: 'bg-stone-100 text-slate-700 border-stone-200',
         daysLeft: Math.ceil((e - today) / dayMs)
       };
@@ -140,9 +176,7 @@ export const SupervisorCatalogUI = {
       const daysAgo = Math.max(1, Math.round((today - e) / dayMs));
       return {
         state: 'ended',
-        label: 'انتهى',
-        detailLine: `التسجيل مغلق للطلاب · انتهى منذ ${this._formatDaysAr(daysAgo)}`,
-        detailClass: 'text-rose-800',
+        label: `مغلق · انتهى منذ ${this._formatDaysAr(daysAgo)}`,
         badgeClass: 'bg-rose-50 text-rose-800 border-rose-200',
         daysLeft: 0
       };
@@ -150,13 +184,11 @@ export const SupervisorCatalogUI = {
     const daysLeft = Math.max(0, Math.round((e - today) / dayMs));
     const isNearEnd = daysLeft <= 3;
     const label = daysLeft === 0
-      ? 'جارٍ · اليوم الأخير'
-      : `جارٍ · متبقي ${this._formatDaysAr(daysLeft)}`;
+      ? 'مفتوح · اليوم الأخير'
+      : `مفتوح · متبقٍ ${this._formatDaysAr(daysLeft)}`;
     return {
       state: 'active',
       label,
-      detailLine: 'التسجيل مفتوح للطلاب',
-      detailClass: isNearEnd ? 'text-amber-900' : 'text-emerald-800',
       badgeClass: isNearEnd
         ? 'bg-amber-50 text-amber-900 border-amber-300'
         : 'bg-emerald-50 text-emerald-800 border-emerald-200',
@@ -166,19 +198,10 @@ export const SupervisorCatalogUI = {
   },
 
   /**
-   * Unified soft-navy circular icon SVG per assignment section
+   * Unified category icon SVG per assignment section
    */
   _getSectionIconSvg(type) {
-    if (type === 'إجباري') {
-      return '<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"/></svg>';
-    }
-    if (type === 'مقروء') {
-      return '<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"/></svg>';
-    }
-    if (type === 'مسموع') {
-      return '<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.536 8.464a5 5 0 010 7.072m2.828-9.9a9 9 0 010 12.728M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z"/></svg>';
-    }
-    return '<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 5a2 2 0 012-2h10a2 2 0 012 2v16l-7-3.5L5 21V5z"/></svg>';
+    return AssignmentService.getTypeIconSvg(type, 'w-4 h-4');
   },
 
   /**
@@ -186,7 +209,7 @@ export const SupervisorCatalogUI = {
    */
   _getShortSectionNote(type, requiredRLHours = 12) {
     const rlNum = this._toLatinDigits(AssignmentService.formatHoursNumber(AssignmentService.parsePositiveHours(requiredRLHours) ?? 12));
-    if (type === 'إجباري') return 'تكاليف إلزامية لجميع الطلاب';
+    if (type === 'إجباري') return 'تكاليف المسار الإلزامي لجميع الطلاب';
     if (type === 'مقروء') return `ضمن نصاب ${rlNum} ساعة (مع المسموع)`;
     if (type === 'مسموع') return `ضمن نصاب ${rlNum} ساعة (مع المقروء)`;
     if (type === 'محفوظ') return '3 متون مطلوبة قبل نهاية المرحلة';
@@ -255,13 +278,18 @@ export const SupervisorCatalogUI = {
     const unifiedStartDate = this._toLatinDigits(savedSchedule?.startDate || assignments[0]?.startDate || '2026-09-01');
     const unifiedEndDate = this._toLatinDigits(savedSchedule?.endDate || assignments[0]?.endDate || '2026-10-30');
 
-    const rangeLabel = this.formatDateRangeLatin(unifiedStartDate, unifiedEndDate);
     const scheduleStatus = this.getScheduleStatusInfo(unifiedStartDate, unifiedEndDate);
     const missingHoursCount = assignments.filter(a => AssignmentService.getAssignmentHours(a) === null).length;
     const hasAssignments = assignments.length > 0;
     const publishedCount = assignments.filter(a => AssignmentService.isPublished(a)).length;
     const draftCount = assignments.length - publishedCount;
     const allPublished = hasAssignments && draftCount === 0;
+    if (publishedCount === 0 && this.publishFilter !== 'all') {
+      this.publishFilter = 'all';
+    }
+
+    const rulesConfigured = scheduleStatus.state !== 'unknown' && requiredRLHours > 0;
+    const isRulesExpanded = this.rulesExpanded !== null ? this.rulesExpanded : !rulesConfigured;
 
     const regsMap = supervisorView.cachedRegistrationsMap || AssignmentRegistrationService.getCachedAllRegistrations() || {};
     const confirmedRegsCount = Object.values(regsMap).filter(
@@ -286,28 +314,39 @@ export const SupervisorCatalogUI = {
     }
 
     const isJustSaved = Date.now() < (this._justSavedRulesUntil || 0);
+    const rulesCollapsedSummaryHtml = this._buildRulesCollapsedSummary(requiredRLHours, unifiedEndDate, memAssignments.length > 0);
 
     container.innerHTML = `
       <div class="space-y-4">
-        <!-- Registration Rules Card (قواعد التسجيل) -->
-        <section class="p-4 sm:p-5 rounded-2xl bg-stone-50/85 border border-stone-200 space-y-3.5">
-          <!-- Card Header: Title + Status Badge + Explicit Status Detail Line + Date Range -->
-          <div class="space-y-1.5">
-            <div class="flex items-center justify-between gap-2 flex-wrap">
-              <h4 class="text-sm sm:text-base font-black text-slate-900">قواعد التسجيل</h4>
-              ${rangeLabel ? `<span id="sup-rules-range-text" class="text-[11px] sm:text-xs font-semibold text-stone-500 tabular-nums" dir="rtl">${Utils.escapeHtml(rangeLabel)}</span>` : '<span id="sup-rules-range-text" class="text-[11px] sm:text-xs font-semibold text-stone-500 tabular-nums" dir="rtl"></span>'}
+        <!-- Registration Rules Card (قواعد التسجيل — Whole Card Clickable, 1-Line Collapsed Summary) -->
+        <section id="sup-rules-card" class="rounded-2xl bg-stone-50/85 border border-stone-200 overflow-hidden transition-colors ${isRulesExpanded ? '' : 'hover:border-blue-900/25 cursor-pointer'}">
+          <button
+            type="button"
+            id="sup-rules-toggle-btn"
+            aria-expanded="${isRulesExpanded ? 'true' : 'false'}"
+            aria-controls="sup-rules-body"
+            class="w-full px-4 py-3 sm:px-5 sm:py-3.5 flex items-center justify-between gap-2.5 text-right hover:bg-stone-100/70 transition-colors cursor-pointer"
+          >
+            <div class="min-w-0 flex-1 space-y-1">
+              <div class="flex items-center gap-2 flex-wrap min-w-0">
+                <h4 class="text-sm sm:text-base font-black text-slate-900 whitespace-nowrap">قواعد التسجيل</h4>
+                <span id="sup-rules-status-badge" class="inline-flex items-center px-2.5 py-0.5 rounded-lg text-[11px] font-extrabold border tabular-nums shrink-0 ${scheduleStatus.badgeClass}">
+                  ${Utils.escapeHtml(scheduleStatus.label)}
+                </span>
+              </div>
+              <div id="sup-rules-collapsed-summary" class="${isRulesExpanded || !rulesCollapsedSummaryHtml ? 'hidden' : 'block'} text-[11px] sm:text-xs font-semibold text-stone-500 tabular-nums leading-snug truncate">
+                ${rulesCollapsedSummaryHtml}
+              </div>
             </div>
-
-            <div class="flex items-center gap-2 flex-wrap">
-              <span id="sup-rules-status-badge" class="inline-flex items-center px-2.5 py-0.5 rounded-lg text-[11px] font-extrabold border tabular-nums shrink-0 ${scheduleStatus.badgeClass}">
-                ${Utils.escapeHtml(scheduleStatus.label)}
-              </span>
-              <span id="sup-rules-status-detail" class="text-xs font-bold tabular-nums leading-snug ${scheduleStatus.detailClass}">
-                <bdi dir="rtl">${Utils.escapeHtml(scheduleStatus.detailLine)}</bdi>
-              </span>
+            <div class="flex items-center gap-1.5 text-stone-500 shrink-0">
+              <span id="sup-rules-toggle-label" class="text-[11px] font-bold text-blue-900">${isRulesExpanded ? 'طي' : 'تعديل'}</span>
+              <svg id="sup-rules-toggle-chevron" class="w-4 h-4 text-stone-400 transition-transform duration-200 ${isRulesExpanded ? 'rotate-180 text-blue-900' : ''}" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M19 9l-7 7-7-7"/>
+              </svg>
             </div>
-          </div>
+          </button>
 
+          <div id="sup-rules-body" class="${isRulesExpanded ? '' : 'hidden'} px-4 pb-4 pt-3.5 sm:px-5 sm:pb-5 border-t border-stone-200/80 space-y-3.5">
           <!-- Fields: Quota + Single-Row Start/End Dates (من | إلى) with guaranteed Latin numerals -->
           <div class="space-y-3">
             <div class="space-y-1">
@@ -393,6 +432,7 @@ export const SupervisorCatalogUI = {
                 : 'bg-stone-200 text-stone-500 cursor-not-allowed'
             }"
           >${isJustSaved ? 'تم الحفظ ✓' : 'حفظ'}</button>
+          </div>
         </section>
 
         ${!hasAssignments ? `
@@ -510,6 +550,19 @@ export const SupervisorCatalogUI = {
                   role="menu"
                   class="hidden absolute left-0 top-full mt-1.5 w-52 rounded-2xl bg-white border border-stone-200 shadow-lg py-1 z-40 text-right"
                 >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    id="sup-toolbar-select-toggle-item"
+                    data-toolbar-action="toggle_selection"
+                    class="sup-toolbar-menu-action w-full min-h-[42px] px-3.5 py-2 flex items-center gap-2.5 text-xs font-extrabold ${this.selectionMode ? 'text-blue-900 bg-blue-50/70' : 'text-slate-800 hover:bg-stone-50'} transition-colors cursor-pointer text-right"
+                  >
+                    <svg class="w-4 h-4 text-blue-900 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M9 11l3 3L22 4M21 12v7a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2h11"/>
+                    </svg>
+                    <span>${this.selectionMode ? 'إنهاء التحديد المتعدد' : 'تحديد متعدد'}</span>
+                  </button>
+                  <div class="my-1 border-t border-stone-100"></div>
                   ${draftCount > 0 ? `
                     <button
                       type="button"
@@ -566,53 +619,40 @@ export const SupervisorCatalogUI = {
               </div>
             </div>
 
-            <!-- Row 2: Publish Status Filter Pills (الكل / مسودة / منشور) + Multi-Select Toggle (☑ تحديد متعدد) -->
-            <div class="flex items-center justify-between gap-2 flex-wrap">
-              <div class="inline-flex items-center p-1 rounded-xl bg-stone-100 border border-stone-200/80 gap-0.5" role="tablist" aria-label="تصفية حسب حالة النشر">
-                <button
-                  type="button"
-                  data-pub-filter="all"
-                  class="sup-pub-filter-btn min-h-[34px] px-2.5 sm:px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer tabular-nums whitespace-nowrap ${
-                    this.publishFilter === 'all'
-                      ? 'bg-white text-blue-950 shadow-2xs'
-                      : 'text-stone-600 hover:text-slate-900'
-                  }"
-                >الكل (<bdi dir="ltr">${assignments.length}</bdi>)</button>
-                <button
-                  type="button"
-                  data-pub-filter="draft"
-                  class="sup-pub-filter-btn min-h-[34px] px-2.5 sm:px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer tabular-nums whitespace-nowrap ${
-                    this.publishFilter === 'draft'
-                      ? 'bg-white text-blue-950 shadow-2xs'
-                      : 'text-stone-600 hover:text-slate-900'
-                  }"
-                >مسودة (<bdi dir="ltr">${draftCount}</bdi>)</button>
-                <button
-                  type="button"
-                  data-pub-filter="published"
-                  class="sup-pub-filter-btn min-h-[34px] px-2.5 sm:px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer tabular-nums whitespace-nowrap ${
-                    this.publishFilter === 'published'
-                      ? 'bg-white text-blue-950 shadow-2xs'
-                      : 'text-stone-600 hover:text-slate-900'
-                  }"
-                >منشور (<bdi dir="ltr">${publishedCount}</bdi>)</button>
+            ${publishedCount > 0 ? `
+              <!-- Row 2: Publish Status Filter Pills (shown only once >= 1 item is published) -->
+              <div class="flex items-center gap-2 flex-wrap">
+                <div class="inline-flex items-center p-1 rounded-xl bg-stone-100 border border-stone-200/80 gap-0.5" role="tablist" aria-label="تصفية حسب حالة النشر">
+                  <button
+                    type="button"
+                    data-pub-filter="all"
+                    class="sup-pub-filter-btn min-h-[34px] px-2.5 sm:px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer tabular-nums whitespace-nowrap ${
+                      this.publishFilter === 'all'
+                        ? 'bg-white text-blue-950 shadow-2xs'
+                        : 'text-stone-600 hover:text-slate-900'
+                    }"
+                  >الكل (<bdi dir="ltr">${assignments.length}</bdi>)</button>
+                  <button
+                    type="button"
+                    data-pub-filter="draft"
+                    class="sup-pub-filter-btn min-h-[34px] px-2.5 sm:px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer tabular-nums whitespace-nowrap ${
+                      this.publishFilter === 'draft'
+                        ? 'bg-white text-blue-950 shadow-2xs'
+                        : 'text-stone-600 hover:text-slate-900'
+                    }"
+                  >مسودة (<bdi dir="ltr">${draftCount}</bdi>)</button>
+                  <button
+                    type="button"
+                    data-pub-filter="published"
+                    class="sup-pub-filter-btn min-h-[34px] px-2.5 sm:px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer tabular-nums whitespace-nowrap ${
+                      this.publishFilter === 'published'
+                        ? 'bg-white text-blue-950 shadow-2xs'
+                        : 'text-stone-600 hover:text-slate-900'
+                    }"
+                  >منشور (<bdi dir="ltr">${publishedCount}</bdi>)</button>
+                </div>
               </div>
-
-              <button
-                type="button"
-                id="sup-catalog-select-toggle-btn"
-                class="inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 text-xs font-bold rounded-xl border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                  this.selectionMode
-                    ? 'bg-blue-900 text-white border-blue-900'
-                    : 'bg-white text-slate-700 hover:bg-stone-100 border-stone-200'
-                }"
-              >
-                <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M9 11l3 3L22 4M21 12v7a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2h11"/>
-                </svg>
-                <span>${this.selectionMode ? 'إنهاء التحديد' : 'تحديد متعدد'}</span>
-              </button>
-            </div>
+            ` : ''}
           </div>
 
           <!-- Bulk Actions Bar (shown in multi-select mode) -->
@@ -677,6 +717,18 @@ export const SupervisorCatalogUI = {
       }, remainingMs);
     }
 
+    const syncCollapsedSummary = () => {
+      const summaryEl = container.querySelector('#sup-rules-collapsed-summary');
+      if (!summaryEl) return;
+      const rlVal = this._toLatinDigits(rlInp?.value || '');
+      const eVal = endInp?.value || '';
+      const html = this._buildRulesCollapsedSummary(rlVal, eVal, memAssignments.length > 0);
+      summaryEl.innerHTML = html;
+      const isOpen = rulesBody ? !rulesBody.classList.contains('hidden') : Boolean(this.rulesExpanded);
+      summaryEl.classList.toggle('hidden', isOpen || !html);
+      summaryEl.classList.toggle('block', !isOpen && Boolean(html));
+    };
+
     const syncDatePreview = () => {
       const sVal = startInp?.value || '';
       const eVal = endInp?.value || '';
@@ -684,20 +736,12 @@ export const SupervisorCatalogUI = {
       if (endDisplay) endDisplay.textContent = this._formatDateInputLatin(eVal);
 
       const badgeEl = container.querySelector('#sup-rules-status-badge');
-      const detailEl = container.querySelector('#sup-rules-status-detail');
-      const rangeEl = container.querySelector('#sup-rules-range-text');
       const info = this.getScheduleStatusInfo(sVal, eVal);
       if (badgeEl) {
         badgeEl.className = `inline-flex items-center px-2.5 py-0.5 rounded-lg text-[11px] font-extrabold border tabular-nums shrink-0 ${info.badgeClass}`;
         badgeEl.textContent = info.label;
       }
-      if (detailEl) {
-        detailEl.className = `text-xs font-bold tabular-nums leading-snug ${info.detailClass}`;
-        detailEl.innerHTML = `<bdi dir="rtl">${Utils.escapeHtml(info.detailLine)}</bdi>`;
-      }
-      if (rangeEl) {
-        rangeEl.textContent = this.formatDateRangeLatin(sVal, eVal);
-      }
+      syncCollapsedSummary();
       syncSaveButtonState();
     };
 
@@ -719,6 +763,41 @@ export const SupervisorCatalogUI = {
       startTrigger?.classList.remove('border-blue-900', 'ring-2', 'ring-blue-900/15');
       endTrigger?.classList.remove('border-blue-900', 'ring-2', 'ring-blue-900/15');
     };
+
+    const rulesCard = container.querySelector('#sup-rules-card');
+    const rulesToggleBtn = container.querySelector('#sup-rules-toggle-btn');
+    const rulesBody = container.querySelector('#sup-rules-body');
+    const rulesToggleLabel = container.querySelector('#sup-rules-toggle-label');
+    const rulesToggleChevron = container.querySelector('#sup-rules-toggle-chevron');
+    const setRulesExpanded = (nextOpen) => {
+      this.rulesExpanded = Boolean(nextOpen);
+      rulesBody?.classList.toggle('hidden', !this.rulesExpanded);
+      rulesToggleBtn?.setAttribute('aria-expanded', this.rulesExpanded ? 'true' : 'false');
+      if (rulesToggleLabel) rulesToggleLabel.textContent = this.rulesExpanded ? 'طي' : 'تعديل';
+      if (rulesToggleChevron) {
+        rulesToggleChevron.classList.toggle('rotate-180', this.rulesExpanded);
+        rulesToggleChevron.classList.toggle('text-blue-900', this.rulesExpanded);
+      }
+      if (rulesCard) {
+        rulesCard.classList.toggle('cursor-pointer', !this.rulesExpanded);
+        rulesCard.classList.toggle('hover:border-blue-900/25', !this.rulesExpanded);
+      }
+      syncCollapsedSummary();
+      if (!this.rulesExpanded) closeDatePicker();
+    };
+    rulesToggleBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const currentlyOpen = rulesBody ? !rulesBody.classList.contains('hidden') : Boolean(this.rulesExpanded);
+      setRulesExpanded(!currentlyOpen);
+    });
+    rulesCard?.addEventListener('click', (e) => {
+      const currentlyOpen = rulesBody ? !rulesBody.classList.contains('hidden') : Boolean(this.rulesExpanded);
+      if (!currentlyOpen) {
+        setRulesExpanded(true);
+      } else if (e.target === rulesCard || e.target === rulesBody) {
+        setRulesExpanded(false);
+      }
+    });
 
     const renderDatePicker = () => {
       if (!datePopover || !this._activeDatePickerField) return;
@@ -878,6 +957,7 @@ export const SupervisorCatalogUI = {
           try { rlInp.setSelectionRange(pos, pos); } catch (_) {}
         }
       }
+      syncCollapsedSummary();
       syncSaveButtonState();
     });
 
@@ -933,6 +1013,7 @@ export const SupervisorCatalogUI = {
         }
 
         this._justSavedRulesUntil = Date.now() + 3500;
+        this.rulesExpanded = false;
         saveBtn.textContent = 'تم الحفظ ✓';
         saveBtn.className = 'w-full min-h-[46px] px-5 py-2.5 text-sm font-black rounded-xl transition-all bg-emerald-700 text-white cursor-default';
         Utils.showToast('تم حفظ قواعد التسجيل بنجاح ✓', 'success');
@@ -968,7 +1049,8 @@ export const SupervisorCatalogUI = {
         e.stopPropagation();
         const act = btn.dataset.toolbarAction;
         this._closeOpenKebabMenu();
-        if (act === 'publish_all') container.querySelector('#sup-catalog-publish-btn')?.click();
+        if (act === 'toggle_selection') toggleSelectionMode();
+        else if (act === 'publish_all') container.querySelector('#sup-catalog-publish-btn')?.click();
         else if (act === 'unpublish_all') container.querySelector('#sup-catalog-unpublish-btn')?.click();
         else if (act === 'preview') container.querySelector('#sup-catalog-preview-student-btn')?.click();
         else if (act === 'new_cycle') container.querySelector('#sup-catalog-new-cycle-btn')?.click();
@@ -1033,21 +1115,28 @@ export const SupervisorCatalogUI = {
 
       const parsedRL = AssignmentService.parsePositiveHours(rlRaw);
       if (parsedRL === null) {
+        setRulesExpanded(true);
         Utils.showToast('يرجى إدخال نصاب صحيح للمقروء والمسموع قبل النشر', 'warning');
         container.querySelector('#sup-rule-rl-hours')?.focus();
         return;
       }
       if (!sVal || !eVal || eVal < sVal) {
+        setRulesExpanded(true);
         Utils.showToast('يرجى التحقق من تاريخي البداية والنهاية للموعد الموحد قبل النشر', 'warning');
         return;
       }
 
       const prettyRange = this.formatDateRangeLatin(sVal, eVal);
+      const totalStudents = (supervisorView.cachedAggregates || []).length;
+      const studentsImpact = totalStudents > 0 ? `لـ ${totalStudents} طالباً` : 'للطلاب';
       const confirmMsg = draftCount === assignments.length
-        ? `سيتم نشر جميع التكاليف (${assignments.length} تكليفاً) للطلاب بالموعد الموحّد (${prettyRange}) وإرسال إشعار لهم. هل تريد المتابعة؟`
-        : `سيتم نشر ${draftCount} تكليفاً جديداً ليصبح إجمالي التكاليف المنشورة ${assignments.length} تكليفاً، وإرسال إشعار للطلاب. هل تريد المتابعة؟`;
+        ? `سيظهر ${draftCount} تكليفاً ${studentsImpact} خلال فترة التسجيل (${prettyRange}) مع إرسال إشعار لهم. هل تريد المتابعة؟`
+        : `سيظهر ${draftCount} تكليفاً جديداً ${studentsImpact} (ليصبح الإجمالي ${assignments.length} تكليفاً منشوراً) مع إرسال إشعار لهم. هل تريد المتابعة؟`;
 
-      const ok = await Utils.confirm(confirmMsg, 'نشر التكاليف للطلاب');
+      const ok = await Utils.confirm(confirmMsg, 'تأكيد نشر التكاليف', {
+        confirmText: `نشر ${draftCount} تكليفاً`,
+        variant: 'primary'
+      });
       if (!ok) return;
 
       const origText = pubBtn?.textContent || 'نشر الكل';
@@ -1135,11 +1224,31 @@ export const SupervisorCatalogUI = {
     const bulkBarRoot = container.querySelector('#sup-catalog-bulk-bar');
     const searchInput = container.querySelector('#sup-catalog-search');
     const clearBtn = container.querySelector('#sup-catalog-search-clear');
-    const selectToggleBtn = container.querySelector('#sup-catalog-select-toggle-btn');
+    const toolbarSelectItem = container.querySelector('#sup-toolbar-select-toggle-item');
 
     const students = (supervisorView.cachedAggregates || []).map(a => a.student).filter(Boolean);
     const enrollmentMap = AssignmentService.getEnrollmentMap(students, assignments);
     const hasMixedPublishState = publishedCount > 0 && draftCount > 0;
+
+    const syncSelectionMenuLabel = () => {
+      if (!toolbarSelectItem) return;
+      const span = toolbarSelectItem.querySelector('span');
+      if (span) span.textContent = this.selectionMode ? 'إنهاء التحديد المتعدد' : 'تحديد متعدد';
+      toolbarSelectItem.classList.toggle('text-blue-900', this.selectionMode);
+      toolbarSelectItem.classList.toggle('bg-blue-50/70', this.selectionMode);
+      toolbarSelectItem.classList.toggle('text-slate-800', !this.selectionMode);
+    };
+
+    const toggleSelectionMode = () => {
+      this.selectionMode = !this.selectionMode;
+      if (!this.selectionMode) {
+        this.selectedIds.clear();
+        this.bulkHoursOpen = false;
+      }
+      syncSelectionMenuLabel();
+      if (bulkBarRoot) bulkBarRoot.classList.toggle('hidden', !this.selectionMode);
+      refreshListAndBulkBar();
+    };
 
     const refreshListAndBulkBar = () => {
       let currentVisibleIds = [];
@@ -1152,10 +1261,10 @@ export const SupervisorCatalogUI = {
         hasMixedPublishState,
         (nextVisibleIds) => {
           currentVisibleIds = Array.isArray(nextVisibleIds) ? nextVisibleIds : currentVisibleIds;
-          this._renderBulkActionBar(supervisorView, bulkBarRoot, assignments, enrollmentMap, currentVisibleIds, refreshListAndBulkBar);
+          this._renderBulkActionBar(supervisorView, bulkBarRoot, assignments, enrollmentMap, currentVisibleIds, refreshListAndBulkBar, toggleSelectionMode);
         }
       );
-      this._renderBulkActionBar(supervisorView, bulkBarRoot, assignments, enrollmentMap, currentVisibleIds, refreshListAndBulkBar);
+      this._renderBulkActionBar(supervisorView, bulkBarRoot, assignments, enrollmentMap, currentVisibleIds, refreshListAndBulkBar, toggleSelectionMode);
     };
 
     refreshListAndBulkBar();
@@ -1190,29 +1299,12 @@ export const SupervisorCatalogUI = {
         refreshListAndBulkBar();
       });
     });
-
-    selectToggleBtn?.addEventListener('click', () => {
-      this.selectionMode = !this.selectionMode;
-      if (!this.selectionMode) {
-        this.selectedIds.clear();
-        this.bulkHoursOpen = false;
-      }
-      const labelSpan = selectToggleBtn.querySelector('span');
-      if (labelSpan) labelSpan.textContent = this.selectionMode ? 'إنهاء التحديد' : 'تحديد متعدد';
-      selectToggleBtn.className = `inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 text-xs font-bold rounded-xl border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-        this.selectionMode
-          ? 'bg-blue-900 text-white border-blue-900'
-          : 'bg-white text-slate-700 hover:bg-stone-100 border-stone-200'
-      }`;
-      if (bulkBarRoot) bulkBarRoot.classList.toggle('hidden', !this.selectionMode);
-      refreshListAndBulkBar();
-    });
   },
 
   /**
    * Render Multi-Select Bulk Action Bar (نشر / مسودة / تغيير الوزن / حذف)
    */
-  _renderBulkActionBar(supervisorView, bulkBarRoot, assignments, enrollmentMap, visibleIds = [], onRefresh = null) {
+  _renderBulkActionBar(supervisorView, bulkBarRoot, assignments, enrollmentMap, visibleIds = [], onRefresh = null, onExitSelection = null) {
     if (!bulkBarRoot) return;
     if (!this.selectionMode) {
       bulkBarRoot.classList.add('hidden');
@@ -1238,9 +1330,12 @@ export const SupervisorCatalogUI = {
               ${allVisibleSelected ? 'إلغاء تحديد الظاهر' : `تحديد الظاهر (${visibleIds.length})`}
             </button>
           </div>
-          ${selCount > 0 ? `
-            <button type="button" id="sup-bulk-clear" class="text-[11px] font-bold text-blue-200 hover:text-white cursor-pointer">مسح التحديد</button>
-          ` : ''}
+          <div class="flex items-center gap-2.5">
+            ${selCount > 0 ? `
+              <button type="button" id="sup-bulk-clear" class="text-[11px] font-bold text-blue-200 hover:text-white cursor-pointer">مسح</button>
+            ` : ''}
+            <button type="button" id="sup-bulk-exit" class="px-2 py-0.5 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] font-bold text-white cursor-pointer">إنهاء</button>
+          </div>
         </div>
 
         <div class="flex items-center gap-2 flex-wrap">
@@ -1317,6 +1412,17 @@ export const SupervisorCatalogUI = {
       this.selectedIds.clear();
       this.bulkHoursOpen = false;
       if (typeof onRefresh === 'function') onRefresh();
+    });
+
+    bulkBarRoot.querySelector('#sup-bulk-exit')?.addEventListener('click', () => {
+      if (typeof onExitSelection === 'function') {
+        onExitSelection();
+      } else {
+        this.selectionMode = false;
+        this.selectedIds.clear();
+        this.bulkHoursOpen = false;
+        if (typeof onRefresh === 'function') onRefresh();
+      }
     });
 
     bulkBarRoot.querySelector('#sup-bulk-publish-btn')?.addEventListener('click', async () => {
@@ -1454,12 +1560,7 @@ export const SupervisorCatalogUI = {
 
       const isOpen = autoExpandMatches ? filtered.length > 0 : this.openTypes.has(type);
 
-      let countBadgeHtml = '';
-      if (autoExpandMatches && filtered.length > 0) {
-        countBadgeHtml = ` <span class="font-bold text-stone-500 tabular-nums">(<bdi dir="ltr">${filtered.length}</bdi>)</span>`;
-      } else if (!autoExpandMatches && allInType.length > 0) {
-        countBadgeHtml = ` <span class="font-bold text-stone-500 tabular-nums">(<bdi dir="ltr">${allInType.length}</bdi>)</span>`;
-      }
+      const sectionThemeClass = AssignmentService.getTypeThemeClass(type);
 
       const renderItemRow = (asg, nestedInFolder = false) => {
         const hours = AssignmentService.getAssignmentHours(asg);
@@ -1469,7 +1570,7 @@ export const SupervisorCatalogUI = {
         const isMenuOpen = this.openMenuId === asg.id;
 
         const hoursBadge = hours !== null
-          ? `<span class="inline-flex items-center px-1.5 py-0.5 rounded-md text-[11px] font-extrabold tabular-nums bg-blue-950/[0.07] text-blue-950"><bdi dir="ltr">${AssignmentService.formatHoursNumber(hours)}</bdi> س</span>`
+          ? `<span class="inline-flex items-center px-1.5 py-0.5 rounded-md text-[11px] font-extrabold tabular-nums cat-hours-badge"><bdi dir="ltr">${AssignmentService.formatHoursNumber(hours)}</bdi> س</span>`
           : `<span class="inline-flex items-center px-1.5 py-0.5 rounded-md text-[11px] font-bold bg-amber-50 text-amber-800">بدون وزن</span>`;
 
         const draftMetaPart = (hasMixedPublishState && !isLive)
@@ -1605,10 +1706,11 @@ export const SupervisorCatalogUI = {
       if (filtered.length === 0) {
         itemsHtml = `
           <div class="py-5 px-4 text-center text-xs text-stone-400">
-            لا توجد تكاليف في قسم «${Utils.escapeHtml(type)}» حالياً.
+            لا توجد تكاليف في قسم «${Utils.escapeHtml(AssignmentService.getTypeLabel(type))}» حالياً.
           </div>
         `;
-      } else if (type === 'مقروء' && filtered.some(a => AssignmentService.getAssignmentCategory(a))) {
+      } else if (AssignmentService.supportsCategory(type) && filtered.some(a => AssignmentService.getAssignmentCategory(a))) {
+        const isListeningSection = type === 'مسموع';
         const folderMap = new Map();
         const uncategorized = [];
         for (const asg of filtered) {
@@ -1621,39 +1723,42 @@ export const SupervisorCatalogUI = {
           }
         }
 
-        const folderBlocks = Array.from(folderMap.entries()).map(([catName, catItems]) => {
-          const isFolderOpen = autoExpandMatches ? true : this.openFolders.has(catName);
+        const sortedFolders = AssignmentService.sortFolderEntries(type, Array.from(folderMap.entries()));
+        const folderBlocks = sortedFolders.map(([catName, catItems]) => {
+          const folderStateKey = `${type}::${catName}`;
+          const isFolderOpen = autoExpandMatches ? true : this.openFolders.has(folderStateKey);
           return `
             <div>
-              <!-- Flat Folder Row (full folder name, zero «+ إضافة كتاب» clutter) -->
+              <!-- Flat Folder Row -->
               <div
-                class="sup-folder-header min-h-[48px] px-3.5 sm:px-4 py-2.5 bg-stone-50/75 hover:bg-stone-100/70 transition-colors flex items-center justify-between gap-2.5 cursor-pointer select-none"
+                class="sup-folder-header min-h-[48px] px-3.5 sm:px-4 py-2.5 ${isFolderOpen ? 'cat-header-open' : 'bg-stone-50/75 hover:bg-stone-100/70'} transition-colors flex items-center justify-between gap-2.5 cursor-pointer select-none"
                 role="button"
                 tabindex="0"
-                data-folder-key="${Utils.escapeHtml(catName)}"
+                data-folder-key="${Utils.escapeHtml(folderStateKey)}"
                 aria-expanded="${isFolderOpen ? 'true' : 'false'}"
               >
                 <div class="flex items-center gap-2 min-w-0 flex-1">
-                  <svg class="w-4 h-4 text-blue-900 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                  <svg class="w-4 h-4 cat-icon-color shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2V7z"/>
                   </svg>
                   <span class="text-xs sm:text-sm font-extrabold text-slate-900 leading-snug break-words">${Utils.escapeHtml(catName)}</span>
                   <span class="text-[11px] font-bold text-stone-500 tabular-nums shrink-0">(<bdi dir="ltr">${catItems.length}</bdi>)</span>
                 </div>
-                <svg class="w-4 h-4 text-stone-400 transition-transform duration-200 shrink-0 ${isFolderOpen ? 'rotate-180 text-blue-900' : ''}" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                <svg class="w-4 h-4 text-stone-400 transition-transform duration-200 shrink-0 ${isFolderOpen ? 'rotate-180 cat-icon-color' : ''}" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M19 9l-7 7-7-7"/>
                 </svg>
               </div>
 
-              <!-- Borderless Item Rows + Inline «+ إضافة كتاب إلى هذا المجلد» Row at Bottom -->
+              <!-- Borderless Item Rows + Inline Add-to-Folder Row at Bottom -->
               <div class="${isFolderOpen ? '' : 'hidden'} divide-y divide-stone-100 bg-white">
                 ${catItems.map(item => renderItemRow(item, true)).join('')}
                 <button
                   type="button"
-                  class="sup-acc-folder-add-btn w-full min-h-[44px] pr-4 pl-3 sm:pr-6 sm:pl-4 py-2.5 flex items-center gap-1.5 text-xs font-bold text-blue-900 hover:bg-blue-50/60 transition-colors cursor-pointer text-right"
+                  class="sup-acc-folder-add-btn w-full min-h-[44px] pr-4 pl-3 sm:pr-6 sm:pl-4 py-2.5 flex items-center gap-1.5 text-xs font-bold cat-text hover:bg-stone-50 transition-colors cursor-pointer text-right"
+                  data-add-type="${Utils.escapeHtml(type)}"
                   data-add-category="${Utils.escapeHtml(catName)}"
                 >
-                  <span>+ إضافة كتاب إلى هذا المجلد</span>
+                  <span>${isListeningSection ? '+ إضافة مادة مسموعة إلى هذا المجلد' : '+ إضافة كتاب إلى هذا المجلد'}</span>
                 </button>
               </div>
             </div>
@@ -1661,24 +1766,25 @@ export const SupervisorCatalogUI = {
         });
 
         if (uncategorized.length > 0) {
-          const isUncatOpen = autoExpandMatches ? true : this.openFolders.has('__uncategorized__');
+          const uncatStateKey = `${type}::__uncategorized__`;
+          const isUncatOpen = autoExpandMatches ? true : this.openFolders.has(uncatStateKey);
           folderBlocks.push(`
             <div>
               <div
-                class="sup-folder-header min-h-[48px] px-3.5 sm:px-4 py-2.5 bg-stone-50/75 hover:bg-stone-100/70 transition-colors flex items-center justify-between gap-2.5 cursor-pointer select-none"
+                class="sup-folder-header min-h-[48px] px-3.5 sm:px-4 py-2.5 ${isUncatOpen ? 'cat-header-open' : 'bg-stone-50/75 hover:bg-stone-100/70'} transition-colors flex items-center justify-between gap-2.5 cursor-pointer select-none"
                 role="button"
                 tabindex="0"
-                data-folder-key="__uncategorized__"
+                data-folder-key="${Utils.escapeHtml(uncatStateKey)}"
                 aria-expanded="${isUncatOpen ? 'true' : 'false'}"
               >
                 <div class="flex items-center gap-2 min-w-0 flex-1">
-                  <svg class="w-4 h-4 text-stone-500 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                  <svg class="w-4 h-4 cat-icon-color shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2V7z"/>
                   </svg>
-                  <span class="text-xs sm:text-sm font-bold text-slate-700 leading-snug break-words">مقروء عام (بدون تصنيف)</span>
+                  <span class="text-xs sm:text-sm font-bold text-slate-800 leading-snug break-words">${isListeningSection ? 'مسموع عام (بدون تصنيف)' : 'مقروء عام (بدون تصنيف)'}</span>
                   <span class="text-[11px] font-bold text-stone-500 tabular-nums shrink-0">(<bdi dir="ltr">${uncategorized.length}</bdi>)</span>
                 </div>
-                <svg class="w-4 h-4 text-stone-400 transition-transform duration-200 shrink-0 ${isUncatOpen ? 'rotate-180 text-blue-900' : ''}" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                <svg class="w-4 h-4 text-stone-400 transition-transform duration-200 shrink-0 ${isUncatOpen ? 'rotate-180 cat-icon-color' : ''}" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M19 9l-7 7-7-7"/>
                 </svg>
               </div>
@@ -1714,47 +1820,49 @@ export const SupervisorCatalogUI = {
       if (filtered.length === 0) {
         summaryParts.push('لا توجد تكاليف بعد');
       } else {
-        if (secDraft > 0 && secPublished > 0) {
-          summaryParts.push(`<bdi dir="ltr">${secDraft}</bdi> مسودة`);
-          summaryParts.push(`<bdi dir="ltr">${secPublished}</bdi> منشور`);
-        } else if (secDraft > 0) {
-          summaryParts.push(`<bdi dir="ltr">${secDraft}</bdi> مسودة`);
+        summaryParts.push(this._formatAssignmentsCountAr(filtered.length));
+        if (secPublished === 0) {
+          summaryParts.push('كلها مسودة');
+        } else if (secDraft === 0) {
+          summaryParts.push('كلها منشورة');
         } else {
           summaryParts.push(`<bdi dir="ltr">${secPublished}</bdi> منشور`);
         }
-        summaryParts.push(`المسجّلون ${this._formatStudentCount(secRegisteredCount)}`);
+        if (secRegisteredCount > 0) {
+          summaryParts.push(`المسجّلون ${this._formatStudentCount(secRegisteredCount)}`);
+        }
       }
       const sectionSummaryHtml = summaryParts.join(' <span class="text-stone-300" aria-hidden="true">·</span> ');
       const shortOpenNote = this._getShortSectionNote(type, requiredRLHours);
 
       return `
-        <!-- Single Flat Card per Section (Entire collapsed card is clickable; unified navy circle icon; crisp summary line) -->
+        <!-- Single Flat Card per Section (4px category accent rail, tinted icon circle, 5% open header tint, dark title) -->
         <section
-          class="sup-acc-card border border-stone-200/90 rounded-2xl bg-white shadow-2xs overflow-visible transition-colors ${isOpen ? '' : 'hover:border-blue-900/25 cursor-pointer'}"
+          class="sup-acc-card ${sectionThemeClass} cat-accent-rail border border-stone-200/90 rounded-2xl bg-white shadow-2xs overflow-visible transition-colors ${isOpen ? '' : 'hover:border-stone-300 cursor-pointer'}"
           data-section-type="${Utils.escapeHtml(type)}"
           data-section-open="${isOpen ? '1' : '0'}"
         >
           <div
-            class="sup-acc-header w-full min-h-[62px] px-3.5 sm:px-4 py-3 flex items-center justify-between gap-3 text-right hover:bg-stone-50/80 transition-colors cursor-pointer select-none ${isOpen ? 'rounded-t-2xl' : 'rounded-2xl'}"
+            class="sup-acc-header w-full min-h-[62px] px-3.5 sm:px-4 py-3 flex items-center justify-between gap-3 text-right transition-colors cursor-pointer select-none ${isOpen ? 'cat-header-open rounded-t-2xl' : 'hover:bg-stone-50/80 rounded-2xl'}"
             role="button"
             tabindex="0"
             data-acc-type="${Utils.escapeHtml(type)}"
             aria-expanded="${isOpen ? 'true' : 'false'}"
           >
             <div class="flex items-center gap-3 min-w-0 flex-1">
-              <span class="w-9 h-9 rounded-full bg-blue-950/[0.06] text-blue-900 flex items-center justify-center shrink-0" aria-hidden="true">
+              <span class="w-9 h-9 rounded-full cat-icon-circle flex items-center justify-center shrink-0" aria-hidden="true">
                 ${this._getSectionIconSvg(type)}
               </span>
               <div class="min-w-0 flex-1">
                 <div class="text-sm sm:text-base font-black text-slate-900 leading-tight">
-                  ${Utils.escapeHtml(type)}${countBadgeHtml}
+                  ${Utils.escapeHtml(AssignmentService.getTypeLabel(type))}
                 </div>
                 <div class="text-[11px] text-stone-500 font-medium tabular-nums leading-snug mt-0.5 flex items-center flex-wrap gap-x-1.5">
                   ${sectionSummaryHtml}
                 </div>
               </div>
             </div>
-            <svg class="w-4 h-4 text-stone-400 transition-transform duration-200 shrink-0 ${isOpen ? 'rotate-180 text-blue-900' : ''}" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+            <svg class="w-4 h-4 text-stone-400 transition-transform duration-200 shrink-0 ${isOpen ? 'rotate-180 cat-icon-color' : ''}" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M19 9l-7 7-7-7"/>
             </svg>
           </div>
@@ -1848,14 +1956,15 @@ export const SupervisorCatalogUI = {
       });
     });
 
-    // Inline «+ إضافة كتاب إلى هذا المجلد» row at bottom of open folder
+    // Inline «+ إضافة ... إلى هذا المجلد» row at bottom of open folder
     root.querySelectorAll('.sup-acc-folder-add-btn').forEach(btn => {
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
+        const targetType = btn.dataset.addType || 'مقروء';
         const targetCat = btn.dataset.addCategory || '';
-        this.openTypes.add('مقروء');
-        if (targetCat) this.openFolders.add(targetCat);
-        supervisorView.openAssignmentModal(null, 'مقروء', targetCat);
+        this.openTypes.add(targetType);
+        if (targetCat) this.openFolders.add(`${targetType}::${targetCat}`);
+        supervisorView.openAssignmentModal(null, targetType, targetCat);
       });
     });
 

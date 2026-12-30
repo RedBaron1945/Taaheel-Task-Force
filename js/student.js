@@ -772,7 +772,7 @@ export const StudentView = {
       const missingHours = AssignmentService.roundHours(
         (evalState.missingMandatory || []).reduce((sum, item) => sum + AssignmentService.toHourUnits(item.hours), 0) / 100
       );
-      const missingLabel = `إجباري جديد (${AssignmentService.formatHoursLabel(missingHours)})`;
+      const missingLabel = `جديد المسار الإلزامي (${AssignmentService.formatHoursLabel(missingHours)})`;
 
       slot.innerHTML = `
         <div class="rounded-2xl bg-amber-50/85 border border-amber-300/80 px-4 py-3.5 shadow-xs flex items-center justify-between gap-3">
@@ -825,7 +825,7 @@ export const StudentView = {
         .filter(m => !selMandSet.has(m.id))
         .reduce((sum, m) => sum + AssignmentService.toHourUnits(m.hours), 0);
       if (remainingMandUnits > 0) {
-        missingParts.push(`إجباري ${AssignmentService.formatHoursLabel(AssignmentService.roundHours(remainingMandUnits / 100))}`);
+        missingParts.push(`المسار الإلزامي ${AssignmentService.formatHoursLabel(AssignmentService.roundHours(remainingMandUnits / 100))}`);
       }
 
       const selRLUnits = (Array.isArray(draft.readingListeningIds) ? draft.readingListeningIds : [])
@@ -1317,15 +1317,20 @@ export const StudentView = {
                 const chosenId = this.draftSelectionsByType.get(typeName);
                 const chosenAsg = chosenId ? catalogMap.get(chosenId) : null;
                 return `
-                  <div class="flex items-center justify-between gap-2 px-3 py-2 rounded-xl border text-xs transition-colors ${
+                  <div class="${AssignmentService.getTypeThemeClass(typeName)} cat-accent-rail flex items-center justify-between gap-2 px-3 py-2 rounded-xl border text-xs transition-colors ${
                     chosenAsg
                       ? 'bg-emerald-50/70 border-emerald-200 text-emerald-950'
                       : 'bg-white border-stone-200 text-slate-700'
                   }">
-                    <div class="min-w-0 flex-1">
-                      <div class="font-black text-slate-900">${Utils.escapeHtml(typeName)}</div>
-                      <div class="text-[11px] truncate ${chosenAsg ? 'text-emerald-800 font-semibold' : 'text-stone-500'}">
-                        ${chosenAsg ? Utils.escapeHtml(chosenAsg.title) : 'مطلوب اختيار تكليف واحد'}
+                    <div class="flex items-center gap-2 min-w-0 flex-1">
+                      <span class="w-7 h-7 rounded-full cat-icon-circle flex items-center justify-center shrink-0" aria-hidden="true">
+                        ${AssignmentService.getTypeIconSvg(typeName, 'w-3.5 h-3.5')}
+                      </span>
+                      <div class="min-w-0 flex-1">
+                        <div class="font-black text-slate-900">${Utils.escapeHtml(AssignmentService.getTypeLabel(typeName))}</div>
+                        <div class="text-[11px] truncate ${chosenAsg ? 'text-emerald-800 font-semibold' : 'text-stone-500'}">
+                          ${chosenAsg ? Utils.escapeHtml(chosenAsg.title) : 'مطلوب اختيار تكليف واحد'}
+                        </div>
                       </div>
                     </div>
                     <span class="w-6 h-6 rounded-lg flex items-center justify-center shrink-0 font-black text-xs ${
@@ -1352,7 +1357,7 @@ export const StudentView = {
                 }">
                   <div class="min-w-0 flex-1 space-y-1">
                     <div class="flex items-center gap-1.5 flex-wrap text-[11px] font-bold">
-                      <span class="px-2 py-0.5 rounded-md bg-blue-50 text-blue-950 border border-blue-100">${Utils.escapeHtml(typeName)}</span>
+                      ${AssignmentService.renderTypeBadge(typeName)}
                       ${subtasksCount > 0 ? `<span class="text-stone-500 tabular-nums">${subtasksCount} مهام فرعية</span>` : ''}
                     </div>
                     <div class="text-sm font-black text-slate-950 leading-snug">${Utils.escapeHtml(asg.title)}</div>
@@ -1417,8 +1422,8 @@ export const StudentView = {
                           </div>
                         ` : ''}
                       </td>
-                      <td class="py-3.5 px-3 sm:px-4 whitespace-nowrap font-bold text-blue-950">
-                        ${Utils.escapeHtml(typeName)}
+                      <td class="py-3.5 px-3 sm:px-4 whitespace-nowrap">
+                        ${AssignmentService.renderTypeBadge(typeName)}
                       </td>
                       <td class="py-3 px-3 sm:px-4 text-center">
                         <button
@@ -1506,7 +1511,7 @@ export const StudentView = {
           const chosenNames = newlyChosenIds
             .map(id => {
               const a = catalogMap.get(id);
-              return a ? `• ${a.title} (${AssignmentService.getAssignmentType(a)})` : '';
+              return a ? `• ${a.title} (${AssignmentService.getTypeLabel(a)})` : '';
             })
             .filter(Boolean)
             .join('\n');
@@ -1548,7 +1553,15 @@ export const StudentView = {
     const deadlinePillEl = document.getElementById('student-deadline-pill');
     if (!listEl) return;
 
-    const stats = preloadedStats || await ProgressService.getStudentOverallStats(student.id, null, student);
+    const [stats, loadedAttachedIds] = await Promise.all([
+      preloadedStats ? Promise.resolve(preloadedStats) : ProgressService.getStudentOverallStats(student.id, null, student),
+      ProgressService.getStudentAttachedSubtaskIds(student.id)
+    ]);
+    const attachedIdsByAsg = {};
+    for (const [aId, ids] of Object.entries(loadedAttachedIds || {})) {
+      attachedIdsByAsg[aId] = new Set(Array.isArray(ids) ? ids : []);
+    }
+    const hasSubtaskAttachment = (aId, sId) => Boolean(attachedIdsByAsg[aId]?.has(sId));
     let items = [...stats.assignmentDetails];
 
     // Preserve original index & sort: incomplete first, completed at bottom
@@ -1664,6 +1677,93 @@ export const StudentView = {
       return;
     }
 
+    const buildSubtaskAttachmentBoxHtml = (asg, sub, hasAttachment, isExpired) => {
+      if (hasAttachment) {
+        return `
+          <div class="flex items-center justify-between gap-2.5 flex-wrap p-2.5 rounded-xl bg-white border border-emerald-200/80 shadow-2xs">
+            <div class="flex items-center gap-2.5 min-w-0">
+              <span class="w-9 h-9 rounded-lg bg-emerald-50 border border-emerald-200/80 text-emerald-700 flex items-center justify-center shrink-0" aria-hidden="true">
+                <svg class="w-4.5 h-4.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"/>
+                </svg>
+              </span>
+              <div class="min-w-0">
+                <div class="flex items-center gap-1.5 text-xs font-extrabold text-emerald-800">
+                  <svg class="w-3.5 h-3.5 text-emerald-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M5 13l4 4L19 7"/>
+                  </svg>
+                  <span>تم إرفاق الصورة</span>
+                </div>
+                <div class="text-[11px] text-stone-500 font-medium">اضغط «عرض الصورة» لفتحها ومعاينتها</div>
+              </div>
+            </div>
+            <div class="flex items-center gap-1.5 flex-wrap">
+              <button
+                type="button"
+                class="btn-view-subtask-img inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] rounded-lg bg-blue-900 hover:bg-blue-800 text-white text-[11px] font-bold transition-colors cursor-pointer"
+              >
+                <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/>
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/>
+                </svg>
+                <span>عرض الصورة</span>
+              </button>
+              ${!isExpired ? `
+                <button
+                  type="button"
+                  class="btn-pick-subtask-img inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[34px] rounded-lg bg-stone-100 hover:bg-stone-200 text-slate-700 text-[11px] font-bold border border-stone-200 transition-colors cursor-pointer"
+                >
+                  <span>تغيير</span>
+                </button>
+                <button
+                  type="button"
+                  class="btn-delete-subtask-img inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[34px] rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 text-[11px] font-bold border border-rose-200/80 transition-colors cursor-pointer"
+                >
+                  <span>حذف</span>
+                </button>
+              ` : ''}
+            </div>
+            ${!isExpired ? `<input type="file" accept="image/*" class="subtask-image-input hidden" />` : ''}
+          </div>
+        `;
+      }
+
+      if (isExpired) {
+        return `
+          <div class="px-3 py-2 rounded-xl bg-stone-100/80 border border-stone-200/80 text-[11px] font-semibold text-stone-500">
+            لم يتم إرفاق صورة لهذه المهمة (انتهى وقت التسليم).
+          </div>
+        `;
+      }
+
+      return `
+        <div class="flex items-center justify-between gap-2.5 flex-wrap p-2.5 rounded-xl bg-blue-50/45 border border-dashed border-blue-300/80">
+          <div class="flex items-center gap-2 min-w-0">
+            <span class="w-8 h-8 rounded-lg bg-white border border-blue-200 text-blue-900 flex items-center justify-center shrink-0" aria-hidden="true">
+              <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z"/>
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 13a3 3 0 11-6 0 3 3 0 016 0z"/>
+              </svg>
+            </span>
+            <div class="min-w-0">
+              <div class="text-xs font-bold text-blue-950">إرفاق صورة لهذه المهمة</div>
+              <div class="text-[11px] text-stone-500 font-medium">يمكنك التصوير بالكاميرا أو اختيار صورة من الجهاز</div>
+            </div>
+          </div>
+          <button
+            type="button"
+            class="btn-pick-subtask-img inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] rounded-xl bg-blue-950 hover:bg-blue-900 text-white text-xs font-extrabold transition-colors cursor-pointer active:scale-95 shrink-0 whitespace-nowrap"
+          >
+            <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"/>
+            </svg>
+            <span>إرفاق صورة</span>
+          </button>
+          <input type="file" accept="image/*" class="subtask-image-input hidden" />
+        </div>
+      `;
+    };
+
     const renderCardHtml = (item) => {
       const asg = item.assignment;
       const s = item.stats;
@@ -1716,7 +1816,7 @@ export const StudentView = {
       const isExpanded = this.expandedAssignmentIds.has(asg.id);
 
       return `
-        <article class="assignment-card card rounded-2xl border transition-all duration-300 overflow-hidden ${
+        <article class="assignment-card ${AssignmentService.getTypeThemeClass(asg)} cat-accent-rail card rounded-2xl border transition-all duration-300 overflow-hidden ${
           isDone 
             ? 'border-emerald-200/80 bg-stone-50/50 shadow-2xs' 
             : (s.isExpired 
@@ -1729,7 +1829,7 @@ export const StudentView = {
             <!-- Streamlined Header: Title + Clean Type/Level/Points Metadata + Step Count -->
             <div class="space-y-2.5">
               <div class="flex items-start justify-between gap-3 flex-wrap">
-                <div class="space-y-1 min-w-0">
+                <div class="space-y-1.5 min-w-0">
                   <div class="flex items-center gap-2 flex-wrap">
                     ${statusBadge}
                     <h4 class="card-asg-title text-base sm:text-lg font-black tracking-tight ${isDone ? 'text-slate-800 line-through decoration-emerald-500/50' : 'text-slate-950'}">
@@ -1737,8 +1837,8 @@ export const StudentView = {
                     </h4>
                   </div>
                   <div class="flex items-center gap-2 text-xs text-stone-500 font-semibold flex-wrap">
-                    <span class="text-blue-950 font-bold">${Utils.escapeHtml(AssignmentService.getAssignmentType(asg))}</span>
-                    ${AssignmentService.getAssignmentHours(asg) !== null ? `<span aria-hidden="true">·</span><span class="tabular-nums font-bold text-emerald-800">${AssignmentService.formatHoursLabel(asg.hours)}</span>` : ''}
+                    ${AssignmentService.renderTypeBadge(asg)}
+                    ${AssignmentService.getAssignmentHours(asg) !== null ? `<span class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-extrabold tabular-nums cat-hours-badge">${AssignmentService.formatHoursLabel(asg.hours)}</span>` : ''}
                     <span aria-hidden="true">·</span>
                     <span class="tabular-nums font-bold text-slate-700">${s.totalPoints} نقطة</span>
                   </div>
@@ -1793,6 +1893,8 @@ export const StudentView = {
                 const isChecked = completed.includes(sub.id);
                 const isNextStep = sub.id === nextImmediateSubtaskId;
                 const disabledAttr = s.isExpired ? 'disabled' : '';
+                const allowImg = Boolean(sub.allowImageUpload);
+                const subHasAttachment = hasSubtaskAttachment(asg.id, sub.id);
 
                 // Step status styling: Green for done, Blue for current active next step, Stone for upcoming
                 let rowBgClass = 'hover:bg-stone-50/80';
@@ -1803,9 +1905,8 @@ export const StudentView = {
                 }
 
                 return `
-                  <label class="subtask-row flex items-center justify-between p-4 sm:p-4.5 transition-all duration-200 ${rowBgClass} ${s.isExpired ? 'cursor-not-allowed' : 'cursor-pointer'}">
-                    
-                    <div class="flex items-center gap-3.5 flex-1 min-w-0">
+                  <div class="subtask-row flex flex-col gap-2.5 p-4 sm:p-4.5 transition-all duration-200 ${rowBgClass}" data-asg-id="${asg.id}" data-sub-id="${sub.id}">
+                    <label class="flex items-center gap-3.5 w-full min-w-0 ${s.isExpired ? 'cursor-not-allowed' : 'cursor-pointer'}">
                       
                       <!-- Large 28-32px Checkbox with 48px Touch Target & Smooth SVG Feedback -->
                       <div class="relative flex items-center justify-center shrink-0 w-8 h-8">
@@ -1845,8 +1946,35 @@ export const StudentView = {
                       <span class="step-title-text text-xs sm:text-sm ${isChecked ? 'line-through text-stone-500 font-medium' : (isNextStep ? 'text-blue-950 font-bold' : 'text-slate-900 font-medium')} leading-relaxed flex-1 min-w-0">
                         ${Utils.escapeHtml(sub.title)}
                       </span>
-                    </div>
-                  </label>
+
+                      ${allowImg ? `
+                        <span class="subtask-img-chip inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold border shrink-0 whitespace-nowrap ${
+                          subHasAttachment
+                            ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                            : 'bg-blue-50 text-blue-900 border-blue-200'
+                        }">
+                          <svg class="w-3 h-3 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z"/>
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 13a3 3 0 11-6 0 3 3 0 016 0z"/>
+                          </svg>
+                          <span>${subHasAttachment ? 'تم الإرفاق ✓' : 'إرفاق صورة'}</span>
+                        </span>
+                      ` : ''}
+                    </label>
+
+                    ${(allowImg || subHasAttachment) ? `
+                      <div
+                        class="subtask-attachment-box pr-11 sm:pr-12"
+                        data-asg-id="${Utils.escapeHtml(asg.id)}"
+                        data-asg-title="${Utils.escapeHtml(asg.title)}"
+                        data-sub-id="${Utils.escapeHtml(sub.id)}"
+                        data-sub-title="${Utils.escapeHtml(sub.title)}"
+                        data-is-expired="${s.isExpired ? '1' : '0'}"
+                      >
+                        ${buildSubtaskAttachmentBoxHtml(asg, sub, subHasAttachment, s.isExpired)}
+                      </div>
+                    ` : ''}
+                  </div>
                 `;
               }).join('')}
             </div>
@@ -1983,11 +2111,11 @@ export const StudentView = {
 
         // 1. Row Background & Blue Border Highlight
         if (isChecked) {
-          row.className = 'subtask-row flex items-center justify-between p-4 sm:p-4.5 transition-all duration-200 bg-stone-50/60 cursor-pointer';
+          row.className = 'subtask-row flex flex-col gap-2.5 p-4 sm:p-4.5 transition-all duration-200 bg-stone-50/60';
         } else if (isNextStep) {
-          row.className = 'subtask-row flex items-center justify-between p-4 sm:p-4.5 transition-all duration-200 bg-blue-50/50 ring-1 ring-inset ring-blue-500/60 shadow-2xs cursor-pointer';
+          row.className = 'subtask-row flex flex-col gap-2.5 p-4 sm:p-4.5 transition-all duration-200 bg-blue-50/50 ring-1 ring-inset ring-blue-500/60 shadow-2xs';
         } else {
-          row.className = 'subtask-row flex items-center justify-between p-4 sm:p-4.5 transition-all duration-200 hover:bg-stone-50/70 cursor-pointer opacity-85 hover:opacity-100';
+          row.className = 'subtask-row flex flex-col gap-2.5 p-4 sm:p-4.5 transition-all duration-200 hover:bg-stone-50/70 opacity-85 hover:opacity-100';
         }
 
         // 2. Custom Checkbox Box
@@ -2187,6 +2315,158 @@ export const StudentView = {
         });
       });
     });
+
+    // Attach image upload / preview / delete listeners for image-enabled subtasks
+    const bindAttachmentBox = (boxEl) => {
+      if (!boxEl) return;
+      const asgId = boxEl.dataset.asgId;
+      const asgTitle = boxEl.dataset.asgTitle || '';
+      const subId = boxEl.dataset.subId;
+      const subTitle = boxEl.dataset.subTitle || '';
+      const isExpired = boxEl.dataset.isExpired === '1';
+
+      const syncChip = (hasAttachment) => {
+        const rowEl = boxEl.closest('.subtask-row');
+        const chipEl = rowEl?.querySelector('.subtask-img-chip');
+        if (!chipEl) return;
+        chipEl.className = `subtask-img-chip inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold border shrink-0 whitespace-nowrap ${
+          hasAttachment
+            ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+            : 'bg-blue-50 text-blue-900 border-blue-200'
+        }`;
+        const labelSpan = chipEl.querySelector('span');
+        if (labelSpan) labelSpan.textContent = hasAttachment ? 'تم الإرفاق ✓' : 'إرفاق صورة';
+      };
+
+      const rerenderBox = (hasAttachment) => {
+        boxEl.innerHTML = buildSubtaskAttachmentBoxHtml(
+          { id: asgId, title: asgTitle },
+          { id: subId, title: subTitle },
+          Boolean(hasAttachment),
+          isExpired
+        );
+        syncChip(Boolean(hasAttachment));
+        bindAttachmentBox(boxEl);
+      };
+
+      const fileInput = boxEl.querySelector('.subtask-image-input');
+      boxEl.querySelectorAll('.btn-pick-subtask-img').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          fileInput?.click();
+        });
+      });
+
+      boxEl.querySelectorAll('.btn-view-subtask-img').forEach(btn => {
+        btn.addEventListener('click', async (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          if (btn.disabled) return;
+          const originalHtml = btn.innerHTML;
+          btn.disabled = true;
+          btn.textContent = 'جارٍ تحميل الصورة...';
+          try {
+            const currentAtt = await ProgressService.getSubtaskAttachment(student.id, asgId, subId);
+            if (!currentAtt?.imageData) {
+              if (attachedIdsByAsg[asgId]) attachedIdsByAsg[asgId].delete(subId);
+              Utils.showToast('لم يتم العثور على الصورة المرفقة.', 'warning');
+              rerenderBox(false);
+              return;
+            }
+            ProgressService.openImageLightbox({
+              imageData: currentAtt.imageData,
+              title: subTitle || 'الصورة المرفقة',
+              subtitle: asgTitle,
+              fileName: currentAtt.fileName || 'subtask-image.jpg'
+            });
+          } catch (_) {
+            Utils.showToast('تعذّر تحميل الصورة حالياً، يرجى المحاولة مرة أخرى.', 'error');
+          } finally {
+            if (btn.isConnected) {
+              btn.disabled = false;
+              btn.innerHTML = originalHtml;
+            }
+          }
+        });
+      });
+
+      boxEl.querySelector('.btn-delete-subtask-img')?.addEventListener('click', async (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const ok = await Utils.confirm('هل تريد حذف الصورة المرفقة لهذه المهمة؟', 'حذف الصورة');
+        if (!ok) return;
+        const btn = e.currentTarget;
+        if (btn) {
+          btn.disabled = true;
+          btn.textContent = 'جارٍ الحذف...';
+        }
+        try {
+          await ProgressService.deleteSubtaskAttachment({
+            studentId: student.id,
+            assignmentId: asgId,
+            subtaskId: subId
+          });
+          if (attachedIdsByAsg[asgId]) attachedIdsByAsg[asgId].delete(subId);
+          rerenderBox(false);
+          Utils.showToast('تم حذف الصورة المرفقة بنجاح', 'success');
+        } catch (err) {
+          Utils.showToast(err?.message || 'تعذّر حذف الصورة، يرجى إعادة المحاولة.', 'error');
+          rerenderBox(hasSubtaskAttachment(asgId, subId));
+        }
+      });
+
+      fileInput?.addEventListener('change', async () => {
+        const file = fileInput.files?.[0];
+        fileInput.value = '';
+        if (!file) return;
+
+        const pickBtns = Array.from(boxEl.querySelectorAll('.btn-pick-subtask-img'));
+        pickBtns.forEach(b => {
+          b.disabled = true;
+          b.textContent = 'جارٍ الحفظ...';
+        });
+
+        try {
+          await ProgressService.saveSubtaskAttachment({
+            studentId: student.id,
+            assignmentId: asgId,
+            subtaskId: subId,
+            file,
+            student
+          });
+          if (!attachedIdsByAsg[asgId]) attachedIdsByAsg[asgId] = new Set();
+          attachedIdsByAsg[asgId].add(subId);
+          rerenderBox(true);
+
+          // If this subtask is unchecked and all prior subtasks are already done, mark it completed smoothly
+          const rowEl = boxEl.closest('.subtask-row');
+          const cardEl = boxEl.closest('.assignment-card');
+          const chkEl = rowEl?.querySelector('.subtask-checkbox');
+          let autoCompleted = false;
+          if (chkEl && !chkEl.checked && !chkEl.disabled && cardEl) {
+            const cardChecks = Array.from(cardEl.querySelectorAll('.subtask-checkbox'));
+            const myIdx = cardChecks.indexOf(chkEl);
+            const priorsDone = myIdx >= 0 && cardChecks.slice(0, myIdx).every(c => c.checked);
+            if (priorsDone) {
+              chkEl.checked = true;
+              chkEl.dispatchEvent(new Event('change', { bubbles: true }));
+              autoCompleted = true;
+            }
+          }
+
+          Utils.showToast(
+            autoCompleted ? 'تم إرفاق الصورة وتسجيل إنجاز المهمة ✓' : 'تم إرفاق الصورة وحفظها بنجاح ✓',
+            'success'
+          );
+        } catch (err) {
+          Utils.showToast(err?.message || 'تعذّر رفع الصورة، يرجى إعادة المحاولة.', 'error');
+          rerenderBox(hasSubtaskAttachment(asgId, subId));
+        }
+      });
+    };
+
+    listEl.querySelectorAll('.subtask-attachment-box').forEach(boxEl => bindAttachmentBox(boxEl));
   },
 
   /**

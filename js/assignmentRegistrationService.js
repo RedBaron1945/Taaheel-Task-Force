@@ -480,7 +480,7 @@ export const AssignmentRegistrationService = {
     if (missingMandatory.length > 0) {
       return {
         status: 'missing_new_mandatory',
-        statusLabel: 'سجّلوا وينقصهم إجباري جديد',
+        statusLabel: 'سجّلوا وينقصهم تكليف من المسار الإلزامي',
         isReopened: false,
         isNewCycle: false,
         cycleNumber,
@@ -593,13 +593,13 @@ export const AssignmentRegistrationService = {
     // 2. Validate ALL mandatory assignments are confirmed
     const missingMandatory = catalog.mandatory.filter(m => !uniqueMandatoryIds.includes(m.id));
     if (missingMandatory.length > 0) {
-      throw new Error('يجب تسجيل جميع التكاليف الإجبارية دون استثناء.');
+      throw new Error('يجب تسجيل جميع تكاليف المسار الإلزامي دون استثناء.');
     }
 
     const mandatoryItems = uniqueMandatoryIds.map(id => {
       const asg = catalogMap.get(id);
       if (!asg || asg.assignmentType !== 'إجباري') {
-        throw new Error('أحد التكاليف الإجبارية المختارة غير صالح أو تم تحديثه.');
+        throw new Error('أحد تكاليف المسار الإلزامي المختارة غير صالح أو تم تحديثه.');
       }
       return this._toSnapshotItem(asg);
     });
@@ -879,7 +879,7 @@ export const AssignmentRegistrationService = {
     await withTimeout(
       setDoc(doc(db, 'assignment_registrations', uid), payload),
       WRITE_TIMEOUT_MS,
-      'تعذّر حفظ التكاليف الإجبارية الجديدة في الخادم، يرجى إعادة المحاولة.'
+      'تعذّر حفظ تكاليف المسار الإلزامي الجديدة في الخادم، يرجى إعادة المحاولة.'
     );
 
     try {
