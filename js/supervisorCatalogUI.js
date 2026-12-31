@@ -1227,7 +1227,7 @@ export const SupervisorCatalogUI = {
     const toolbarSelectItem = container.querySelector('#sup-toolbar-select-toggle-item');
 
     const students = (supervisorView.cachedAggregates || []).map(a => a.student).filter(Boolean);
-    const enrollmentMap = AssignmentService.getEnrollmentMap(students, assignments);
+    const enrollmentMap = AssignmentService.getEnrollmentMap(students, assignments, regsMap);
     const hasMixedPublishState = publishedCount > 0 && draftCount > 0;
 
     const syncSelectionMenuLabel = () => {

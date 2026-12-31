@@ -3,7 +3,7 @@
  * Provides instant 0ms offline caching + Android & iOS PWA Push Notifications.
  */
 
-const CACHE_NAME = 'taheel-cache-v13';
+const CACHE_NAME = 'taheel-cache-v24';
 const STATIC_ASSETS = [
   '/',
   '/index.html',

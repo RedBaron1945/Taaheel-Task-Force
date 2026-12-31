@@ -93,11 +93,31 @@ export const ProgressService = {
       }
     };
 
-    const hasLocal = local && Object.keys(local).length > 0;
-    const timeoutMs = hasLocal ? 300 : 1200;
-    const timeout = new Promise((resolve) => setTimeout(() => resolve(local), timeoutMs));
+    if (forceRefresh) {
+      const runForce = fetchRemote()
+        .catch(() => local)
+        .finally(() => {
+          if (allProgressInFlight === runForce) allProgressInFlight = null;
+        });
+      allProgressInFlight = runForce;
+      return runForce;
+    }
 
-    const run = Promise.race([fetchRemote(), timeout])
+    const hasLocal = local && Object.keys(local).length > 0;
+    const timeoutMs = hasLocal ? 500 : 1800;
+    let timedOut = false;
+    const remotePromise = fetchRemote().then((fresh) => {
+      if (timedOut) {
+        window.dispatchEvent(new CustomEvent('progress-updated', { detail: { synced: true } }));
+      }
+      return fresh;
+    });
+    const timeout = new Promise((resolve) => setTimeout(() => {
+      timedOut = true;
+      resolve(local);
+    }, timeoutMs));
+
+    const run = Promise.race([remotePromise, timeout])
       .catch(() => local)
       .finally(() => {
         if (allProgressInFlight === run) allProgressInFlight = null;
@@ -176,7 +196,8 @@ export const ProgressService = {
   async saveAssignmentSubtasks(studentId, assignmentId, completedIds) {
     const all = Storage.getProgress() || {};
     if (!all[studentId]) all[studentId] = {};
-    const list = Array.isArray(completedIds) ? [...completedIds] : [];
+    const assignment = await AssignmentService.getAssignmentById(assignmentId).catch(() => null);
+    const list = this._filterCompletedByRequiredImages(studentId, assignmentId, completedIds, assignment);
     all[studentId][assignmentId] = list;
 
     Storage.saveProgress(all);
@@ -318,7 +339,38 @@ export const ProgressService = {
     if (!resolvedStudent) {
       resolvedStudent = await UserService.getUserById(studentId);
     }
-    const allAssignments = AssignmentService.getStudentEffectiveAssignments(rawAssignments, resolvedStudent, registration);
+
+    let resolvedReg = (registration && typeof registration === 'object') ? registration : null;
+    if (!resolvedReg && studentId) {
+      try {
+        const singleRaw = localStorage.getItem('taheel_assignment_reg_doc_v2_' + studentId);
+        if (singleRaw) {
+          const parsed = JSON.parse(singleRaw);
+          if (parsed && typeof parsed === 'object') resolvedReg = parsed;
+        }
+        if (!resolvedReg) {
+          const allRaw = localStorage.getItem('taheel_assignment_regs_all_v2');
+          if (allRaw) {
+            const parsedAll = JSON.parse(allRaw);
+            if (parsedAll && typeof parsedAll === 'object' && parsedAll[studentId]) {
+              resolvedReg = parsedAll[studentId];
+            }
+          }
+        }
+      } catch (_) {}
+
+      const hasLocalEnrolled = Array.isArray(resolvedStudent?.enrolledAssignmentIds) && resolvedStudent.enrolledAssignmentIds.length > 0;
+      if (!resolvedReg && !hasLocalEnrolled && auth.currentUser) {
+        try {
+          const regSnap = await getDoc(doc(db, 'assignment_registrations', studentId));
+          if (regSnap.exists()) {
+            resolvedReg = { studentId: regSnap.id, ...regSnap.data() };
+          }
+        } catch (_) {}
+      }
+    }
+
+    const allAssignments = AssignmentService.getStudentEffectiveAssignments(rawAssignments, resolvedStudent, resolvedReg);
     const studentProgress = await this.getStudentProgress(studentId);
 
     let totalEarnedPoints = 0;
@@ -695,6 +747,22 @@ export const ProgressService = {
       assignmentId,
       currentAttached.filter(id => id !== String(subtaskId))
     );
+
+    // If this subtask requires an image, also revoke its completion (and any subsequent steps)
+    const allProg = Storage.getProgress() || {};
+    const existingCompleted = Array.isArray(allProg[studentId]?.[assignmentId])
+      ? [...allProg[studentId][assignmentId]]
+      : [];
+    const filteredCompleted = this._filterCompletedByRequiredImages(studentId, assignmentId, existingCompleted, assignment);
+    if (filteredCompleted.length !== existingCompleted.length) {
+      if (!allProg[studentId]) allProg[studentId] = {};
+      allProg[studentId][assignmentId] = filteredCompleted;
+      Storage.saveProgress(allProg);
+      window.dispatchEvent(new CustomEvent('progress-updated', {
+        detail: { studentId, assignmentId, list: filteredCompleted }
+      }));
+    }
+
     await this._syncAttachedSubtaskIdsToProgress(studentId, assignmentId, nextAttached, new Date().toISOString());
 
     window.dispatchEvent(new CustomEvent('subtask-attachments-updated', {

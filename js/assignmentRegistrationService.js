@@ -745,7 +745,7 @@ export const AssignmentRegistrationService = {
 
     // Sync users/{uid}.enrolledAssignmentIds for backward compatibility with progress/leaderboard
     try {
-      await UserService.saveStudentEnrollment(uid, allIds);
+      await UserService.enrollStudentAssignments(uid, allIds);
     } catch (syncErr) {
       console.warn('Non-blocking users enrolledAssignmentIds sync notice:', syncErr);
     }
@@ -911,7 +911,7 @@ export const AssignmentRegistrationService = {
     }
 
     try {
-      await UserService.saveStudentEnrollment(uid, nextAllAssignmentIds);
+      await UserService.enrollStudentAssignments(uid, nextAllAssignmentIds);
     } catch (syncErr) {
       console.warn('Non-blocking users enrolledAssignmentIds sync notice:', syncErr);
     }

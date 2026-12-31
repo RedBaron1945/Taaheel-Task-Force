@@ -503,6 +503,13 @@ export const UserService = {
   },
 
   /**
+   * Alias for enrollStudentAssignments used by registration sync flows
+   */
+  async saveStudentEnrollment(studentId, assignmentIds) {
+    return this.enrollStudentAssignments(studentId, assignmentIds);
+  },
+
+  /**
    * Reset a student's assignment registration (Supervisor action to allow re-selection)
    */
   async resetStudentEnrollment(studentId) {

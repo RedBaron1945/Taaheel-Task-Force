@@ -1557,10 +1557,11 @@ export const StudentView = {
     const deadlinePillEl = document.getElementById('student-deadline-pill');
     if (!listEl) return;
 
-    const [stats, loadedAttachedIds] = await Promise.all([
-      preloadedStats ? Promise.resolve(preloadedStats) : ProgressService.getStudentOverallStats(student.id, null, student),
-      ProgressService.getStudentAttachedSubtaskIds(student.id)
-    ]);
+    const cachedReg = preloadedStats ? null : AssignmentRegistrationService.getCachedStudentRegistration(student.id);
+    const stats = preloadedStats
+      ? preloadedStats
+      : await ProgressService.getStudentOverallStats(student.id, null, student, cachedReg);
+    const loadedAttachedIds = await ProgressService.getStudentAttachedSubtaskIds(student.id);
     const attachedIdsByAsg = {};
     for (const [aId, ids] of Object.entries(loadedAttachedIds || {})) {
       attachedIdsByAsg[aId] = new Set(Array.isArray(ids) ? ids : []);
@@ -1741,17 +1742,17 @@ export const StudentView = {
       }
 
       return `
-        <div class="flex items-center justify-between gap-2.5 flex-wrap p-2.5 rounded-xl bg-blue-50/45 border border-dashed border-blue-300/80">
+        <div class="flex items-center justify-between gap-2.5 flex-wrap p-2.5 rounded-xl bg-amber-50/60 border border-dashed border-amber-300/90">
           <div class="flex items-center gap-2 min-w-0">
-            <span class="w-8 h-8 rounded-lg bg-white border border-blue-200 text-blue-900 flex items-center justify-center shrink-0" aria-hidden="true">
+            <span class="w-8 h-8 rounded-lg bg-white border border-amber-200 text-amber-700 flex items-center justify-center shrink-0" aria-hidden="true">
               <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z"/>
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 13a3 3 0 11-6 0 3 3 0 016 0z"/>
               </svg>
             </span>
             <div class="min-w-0">
-              <div class="text-xs font-bold text-blue-950">إرفاق صورة لهذه المهمة</div>
-              <div class="text-[11px] text-stone-500 font-medium">يمكنك التصوير بالكاميرا أو اختيار صورة من الجهاز</div>
+              <div class="text-xs font-bold text-slate-900">إرفاق صورة مطلوبة لإتمام الخطوة</div>
+              <div class="text-[11px] text-amber-900/80 font-medium">أرفق الصورة أولاً ليتم تسجيل إنجازك في هذه الخطوة</div>
             </div>
           </div>
           <button
@@ -1918,6 +1919,7 @@ export const StudentView = {
                                 class="subtask-checkbox peer sr-only" 
                                 data-asg-id="${asg.id}" 
                                 data-sub-id="${sub.id}"
+                                data-requires-image="${allowImg ? '1' : '0'}"
                                 data-points="${Number.isFinite(Number(sub.points)) ? Number(sub.points) : 0}"
                                 ${isChecked ? 'checked' : ''} 
                                 ${disabledAttr}>
@@ -1926,10 +1928,17 @@ export const StudentView = {
                         <div class="custom-check-box w-7 h-7 sm:w-8 sm:h-8 rounded-lg border-2 transition-all duration-200 flex items-center justify-center shadow-2xs 
                                     ${isChecked 
                                       ? 'bg-emerald-600 border-emerald-600 text-white scale-105 shadow-sm shadow-emerald-600/20' 
-                                      : (isNextStep 
-                                          ? 'border-blue-600 bg-white hover:border-blue-700 hover:bg-blue-50/50' 
-                                          : 'border-stone-300 bg-white hover:border-stone-400')}">
-                          <svg class="w-4 h-4 sm:w-5 sm:h-5 transition-transform duration-200 ${isChecked ? 'scale-100 opacity-100' : 'scale-50 opacity-0'}" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                      : ((allowImg && !subHasAttachment)
+                                          ? 'border-amber-400 border-dashed bg-amber-50/60 text-amber-600 hover:border-amber-500'
+                                          : (isNextStep 
+                                              ? 'border-blue-600 bg-white hover:border-blue-700 hover:bg-blue-50/50' 
+                                              : 'border-stone-300 bg-white hover:border-stone-400'))}">
+                          ${(!isChecked && allowImg && !subHasAttachment) ? `
+                            <svg class="custom-lock-svg w-3.5 h-3.5 text-amber-600" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/>
+                            </svg>
+                          ` : ''}
+                          <svg class="custom-check-svg w-4 h-4 sm:w-5 sm:h-5 transition-transform duration-200 ${isChecked ? 'scale-100 opacity-100' : ((!isChecked && allowImg && !subHasAttachment) ? 'hidden' : 'scale-50 opacity-0')}" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="3" d="M5 13l4 4L19 7" />
                           </svg>
                         </div>
@@ -1955,13 +1964,13 @@ export const StudentView = {
                         <span class="subtask-img-chip inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold border shrink-0 whitespace-nowrap ${
                           subHasAttachment
                             ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                            : 'bg-blue-50 text-blue-900 border-blue-200'
+                            : 'bg-amber-50 text-amber-800 border-amber-200'
                         }">
                           <svg class="w-3 h-3 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z"/>
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 13a3 3 0 11-6 0 3 3 0 016 0z"/>
                           </svg>
-                          <span>${subHasAttachment ? 'تم الإرفاق ✓' : 'إرفاق صورة'}</span>
+                          <span>${subHasAttachment ? 'تم الإرفاق ✓' : 'صورة مطلوبة'}</span>
                         </span>
                       ` : ''}
                     </label>
@@ -2123,22 +2132,41 @@ export const StudentView = {
         }
 
         // 2. Custom Checkbox Box
+        const needsMissingImg = Boolean(
+          checkbox &&
+          checkbox.dataset.requiresImage === '1' &&
+          !hasSubtaskAttachment(checkbox.dataset.asgId, checkbox.dataset.subId)
+        );
         if (customBox) {
           if (isChecked) {
             customBox.className = 'custom-check-box w-7 h-7 sm:w-8 sm:h-8 rounded-lg border-2 transition-all duration-200 flex items-center justify-center shadow-2xs bg-emerald-600 border-emerald-600 text-white scale-105 shadow-sm shadow-emerald-600/20';
+          } else if (needsMissingImg) {
+            customBox.className = 'custom-check-box w-7 h-7 sm:w-8 sm:h-8 rounded-lg border-2 border-dashed transition-all duration-200 flex items-center justify-center shadow-2xs border-amber-400 bg-amber-50/60 text-amber-600 hover:border-amber-500';
           } else if (isNextStep) {
             customBox.className = 'custom-check-box w-7 h-7 sm:w-8 sm:h-8 rounded-lg border-2 transition-all duration-200 flex items-center justify-center shadow-2xs border-blue-600 bg-white hover:border-blue-700 hover:bg-blue-50/60 ring-2 ring-blue-400/30';
           } else {
             customBox.className = 'custom-check-box w-7 h-7 sm:w-8 sm:h-8 rounded-lg border-2 transition-all duration-200 flex items-center justify-center shadow-2xs border-stone-300 bg-white hover:border-stone-400';
           }
-        }
 
-        // 3. Checkbox SVG icon (ONLY ONE checkmark appears here!)
-        if (checkSvg) {
-          if (isChecked) {
-            checkSvg.setAttribute('class', 'w-4 h-4 sm:w-5 sm:h-5 transition-transform duration-200 scale-100 opacity-100 text-white');
+          let lockSvg = customBox.querySelector('.custom-lock-svg');
+          const actualCheckSvg = customBox.querySelector('.custom-check-svg') || checkSvg;
+          if (!isChecked && needsMissingImg) {
+            if (!lockSvg) {
+              customBox.insertAdjacentHTML(
+                'afterbegin',
+                '<svg class="custom-lock-svg w-3.5 h-3.5 text-amber-600" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/></svg>'
+              );
+            }
+            if (actualCheckSvg) actualCheckSvg.setAttribute('class', 'custom-check-svg w-4 h-4 sm:w-5 sm:h-5 hidden');
           } else {
-            checkSvg.setAttribute('class', 'w-4 h-4 sm:w-5 sm:h-5 transition-transform duration-200 scale-50 opacity-0');
+            if (lockSvg) lockSvg.remove();
+            if (actualCheckSvg) {
+              if (isChecked) {
+                actualCheckSvg.setAttribute('class', 'custom-check-svg w-4 h-4 sm:w-5 sm:h-5 transition-transform duration-200 scale-100 opacity-100 text-white');
+              } else {
+                actualCheckSvg.setAttribute('class', 'custom-check-svg w-4 h-4 sm:w-5 sm:h-5 transition-transform duration-200 scale-50 opacity-0');
+              }
+            }
           }
         }
 
@@ -2178,7 +2206,7 @@ export const StudentView = {
         const allCardCheckboxes = Array.from(card.querySelectorAll('.subtask-checkbox'));
         const currentIndex = allCardCheckboxes.indexOf(chk);
 
-        // Sequential Step Completion Validation:
+        // Sequential Step Completion & Required Image Validation:
         if (isChecked) {
           // Verify that all prior steps are completed
           let firstUnchecked = -1;
@@ -2200,6 +2228,25 @@ export const StudentView = {
               setTimeout(() => targetRow.classList.remove('animate-pulse'), 1200);
             }
             return;
+          }
+
+          // Block completion if this step (or any prior step) requires an image attachment and none has been uploaded yet
+          for (let i = 0; i <= currentIndex; i++) {
+            const stepChk = allCardCheckboxes[i];
+            if (stepChk && stepChk.dataset.requiresImage === '1' && !hasSubtaskAttachment(asgId, stepChk.dataset.subId)) {
+              chk.checked = false; // Revert change
+              Utils.showToast('يلزم إرفاق الصورة المطلوبة أولاً قبل تسجيل إنجاز هذه الخطوة.', 'warning');
+              const targetRow = stepChk.closest('.subtask-row');
+              const attBox = targetRow?.querySelector('.subtask-attachment-box');
+              if (attBox) {
+                attBox.classList.add('animate-pulse', 'ring-2', 'ring-amber-400', 'rounded-xl');
+                attBox.querySelector('.btn-pick-subtask-img')?.focus();
+                setTimeout(() => {
+                  attBox.classList.remove('animate-pulse', 'ring-2', 'ring-amber-400', 'rounded-xl');
+                }, 1400);
+              }
+              return;
+            }
           }
         } else {
           // Unchecking / Reverting: smoothly uncheck all subsequent steps in this assignment
@@ -2336,10 +2383,10 @@ export const StudentView = {
         chipEl.className = `subtask-img-chip inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold border shrink-0 whitespace-nowrap ${
           hasAttachment
             ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-            : 'bg-blue-50 text-blue-900 border-blue-200'
+            : 'bg-amber-50 text-amber-800 border-amber-200'
         }`;
         const labelSpan = chipEl.querySelector('span');
-        if (labelSpan) labelSpan.textContent = hasAttachment ? 'تم الإرفاق ✓' : 'إرفاق صورة';
+        if (labelSpan) labelSpan.textContent = hasAttachment ? 'تم الإرفاق ✓' : 'صورة مطلوبة';
       };
 
       const rerenderBox = (hasAttachment) => {
@@ -2350,6 +2397,8 @@ export const StudentView = {
           isExpired
         );
         syncChip(Boolean(hasAttachment));
+        const cardEl = boxEl.closest('.assignment-card');
+        if (cardEl) updateCardStepsVisualState(cardEl);
         bindAttachmentBox(boxEl);
       };
 
@@ -2398,7 +2447,13 @@ export const StudentView = {
       boxEl.querySelector('.btn-delete-subtask-img')?.addEventListener('click', async (e) => {
         e.preventDefault();
         e.stopPropagation();
-        const ok = await Utils.confirm('هل تريد حذف الصورة المرفقة لهذه المهمة؟', 'حذف الصورة');
+        const rowEl = boxEl.closest('.subtask-row');
+        const chkEl = rowEl?.querySelector('.subtask-checkbox');
+        const requiresImgAndChecked = Boolean(chkEl && chkEl.dataset.requiresImage === '1' && chkEl.checked);
+        const confirmMsg = requiresImgAndChecked
+          ? 'هل تريد حذف الصورة المرفقة؟ سيؤدي حذفها إلى إلغاء تسجيل إنجاز هذه الخطوة حتى تُرفق صورة جديدة.'
+          : 'هل تريد حذف الصورة المرفقة لهذه المهمة؟';
+        const ok = await Utils.confirm(confirmMsg, 'حذف الصورة');
         if (!ok) return;
         const btn = e.currentTarget;
         if (btn) {
@@ -2413,7 +2468,14 @@ export const StudentView = {
           });
           if (attachedIdsByAsg[asgId]) attachedIdsByAsg[asgId].delete(subId);
           rerenderBox(false);
-          Utils.showToast('تم حذف الصورة المرفقة بنجاح', 'success');
+
+          if (requiresImgAndChecked && chkEl && chkEl.checked) {
+            chkEl.checked = false;
+            chkEl.dispatchEvent(new Event('change', { bubbles: true }));
+            Utils.showToast('تم حذف الصورة وإلغاء تسجيل إنجاز الخطوة حتى تُرفق صورة جديدة', 'warning');
+          } else {
+            Utils.showToast('تم حذف الصورة المرفقة بنجاح', 'success');
+          }
         } catch (err) {
           Utils.showToast(err?.message || 'تعذّر حذف الصورة، يرجى إعادة المحاولة.', 'error');
           rerenderBox(hasSubtaskAttachment(asgId, subId));

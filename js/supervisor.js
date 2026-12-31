@@ -845,6 +845,7 @@ export const SupervisorView = {
 
     // 3. Compute overall stats for all students synchronously in-memory
     let totalProgressSum = 0;
+    let registeredProgressSum = 0;
     let totalCompletedSubtasksCohort = 0;
     let registeredStudentsCount = 0;
     const config = this.cachedAssignmentsConfig || AssignmentRegistrationService.getCachedConfig();
@@ -873,6 +874,11 @@ export const SupervisorView = {
       const assignmentDetails = [];
 
       const studentRegDoc = (this.cachedRegistrationsMap && this.cachedRegistrationsMap[student.id]) || null;
+      if (studentRegDoc && studentRegDoc.status === 'confirmed' && studentRegDoc.reopened !== true && Array.isArray(studentRegDoc.allAssignmentIds)) {
+        student.enrolledAssignmentIds = [...studentRegDoc.allAssignmentIds];
+      } else if (studentRegDoc && (studentRegDoc.reopened === true || studentRegDoc.status === 'reopened')) {
+        student.enrolledAssignmentIds = [];
+      }
       const regEval = AssignmentRegistrationService.evaluateStudentState(assignments, config, studentRegDoc);
       if (regEval && regEval.status !== 'not_registered') {
         registeredStudentsCount++;
@@ -958,16 +964,23 @@ export const SupervisorView = {
         totalSessions: studentAttRecords.length
       };
 
+      const isStudentRegistered = studentAssignments.length > 0 || Boolean(regEval && regEval.status !== 'not_registered');
       totalProgressSum += stats.overallPercentage;
+      if (isStudentRegistered) {
+        registeredProgressSum += stats.overallPercentage;
+      }
       studentAggregates.push({
         student,
         stats,
-        attendance: att
+        attendance: att,
+        isRegistered: isStudentRegistered
       });
     }
 
-    const avgProgress = students.length > 0 ? Math.round(totalProgressSum / students.length) : 0;
-    const hasProgressData = totalCompletedSubtasksCohort > 0 || avgProgress > 0;
+    const avgProgress = registeredStudentsCount > 0
+      ? Math.round(registeredProgressSum / registeredStudentsCount)
+      : (students.length > 0 ? Math.round(totalProgressSum / students.length) : 0);
+    const hasProgressData = registeredStudentsCount > 0 || totalCompletedSubtasksCohort > 0 || avgProgress > 0;
     const totalPresent = attendanceRecords.filter(r => r.status === 'present').length;
     const totalAbsent = attendanceRecords.filter(r => r.status === 'absent').length;
     const enabledAsgCount = assignments.filter(a => AssignmentService.isPublished(a)).length;
@@ -1000,6 +1013,9 @@ export const SupervisorView = {
       const studentCount = mahadStudents.length;
 
       let mahadTotalPct = 0;
+      let mahadRegisteredPct = 0;
+      let mahadRegisteredPoints = 0;
+      let mahadRegisteredCount = 0;
       let mahadTotalEarnedPoints = 0;
       let mahadTotalPresent = 0;
       let mahadTotalAbsent = 0;
@@ -1008,19 +1024,29 @@ export const SupervisorView = {
       mahadStudents.forEach(item => {
         mahadTotalPct += item.stats.overallPercentage;
         mahadTotalEarnedPoints += (item.stats.totalEarnedPoints || 0);
+        if (item.isRegistered || (item.stats?.assignmentDetails?.length || 0) > 0) {
+          mahadRegisteredCount++;
+          mahadRegisteredPct += item.stats.overallPercentage;
+          mahadRegisteredPoints += (item.stats.totalEarnedPoints || 0);
+        }
         mahadTotalPresent += item.attendance.presentCount;
         mahadTotalAbsent += item.attendance.absentCount;
         mahadTotalExcused += item.attendance.excusedCount;
       });
 
-      const avgMahadProgress = studentCount > 0 ? Math.round(mahadTotalPct / studentCount) : 0;
-      const avgMahadPoints = studentCount > 0 ? Math.round(mahadTotalEarnedPoints / studentCount) : 0;
+      const avgMahadProgress = mahadRegisteredCount > 0
+        ? Math.round(mahadRegisteredPct / mahadRegisteredCount)
+        : (studentCount > 0 ? Math.round(mahadTotalPct / studentCount) : 0);
+      const avgMahadPoints = mahadRegisteredCount > 0
+        ? Math.round(mahadRegisteredPoints / mahadRegisteredCount)
+        : (studentCount > 0 ? Math.round(mahadTotalEarnedPoints / studentCount) : 0);
       const totalAttSessions = mahadTotalPresent + mahadTotalAbsent;
       const attRate = totalAttSessions > 0 ? Math.round((mahadTotalPresent / totalAttSessions) * 100) : 0;
 
       return {
         mahad,
         studentCount,
+        registeredCount: mahadRegisteredCount,
         students: mahadStudents,
         avgProgress: avgMahadProgress,
         avgPoints: avgMahadPoints,
@@ -1154,7 +1180,11 @@ export const SupervisorView = {
       if (!hasProgressData) {
         avgProgEl.textContent = 'لا بيانات بعد';
         avgProgEl.className = 'text-xs sm:text-sm font-semibold text-stone-400 leading-snug';
-        if (avgProgHint) avgProgHint.classList.remove('hidden');
+        if (avgProgHint) {
+          avgProgHint.textContent = 'تظهر بعد أول تسجيل';
+          avgProgHint.className = 'text-[11px] font-medium text-stone-400/90 leading-snug';
+          avgProgHint.classList.remove('hidden');
+        }
         if (kpiGridEl) {
           kpiGridEl.classList.add('items-start');
           kpiGridEl.classList.remove('items-stretch');
@@ -1168,7 +1198,13 @@ export const SupervisorView = {
       } else {
         avgProgEl.textContent = `${avgProgress}%`;
         avgProgEl.className = 'text-2xl sm:text-3xl font-black text-slate-900 font-mono tabular-nums tracking-tight leading-none';
-        if (avgProgHint) avgProgHint.classList.add('hidden');
+        if (avgProgHint) {
+          avgProgHint.innerHTML = registeredStudentsCount > 0
+            ? `متوسط المسجّلين (<bdi dir="ltr">${registeredStudentsCount}</bdi> من <bdi dir="ltr">${students.length}</bdi>)`
+            : `متوسط الدفعة (<bdi dir="ltr">${students.length}</bdi>)`;
+          avgProgHint.className = 'text-[11px] font-semibold text-stone-500 leading-snug tabular-nums';
+          avgProgHint.classList.remove('hidden');
+        }
         if (kpiGridEl) {
           kpiGridEl.classList.remove('items-start');
           kpiGridEl.classList.add('items-stretch');
@@ -1188,6 +1224,9 @@ export const SupervisorView = {
           } else if (avgProgress >= 50) {
             avgProgSub.textContent = 'قيد التقدم';
             avgProgSub.className = 'inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold border bg-amber-50 text-amber-700 border-amber-200/80';
+          } else if (totalCompletedSubtasksCohort === 0) {
+            avgProgSub.textContent = 'بداية الرصد';
+            avgProgSub.className = 'inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold border bg-stone-100 text-stone-600 border-stone-200/80';
           } else {
             avgProgSub.textContent = 'بحاجة لمتابعة';
             avgProgSub.className = 'inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold border bg-rose-50 text-rose-700 border-rose-200/80';
@@ -2361,9 +2400,10 @@ export const SupervisorView = {
               else if (index === 2) rankBadge = '🥉';
             }
 
+            const isStudentRegistered = Boolean(item.isRegistered || (s.assignmentDetails?.length || 0) > 0);
             const maxPts = s.totalMaxPoints > 0 ? s.totalMaxPoints : 100;
-            const pointsText = s.totalEarnedPoints > 0 ? `${s.totalEarnedPoints} / ${maxPts}` : '—';
-            const progressText = s.overallPercentage > 0 ? `${s.overallPercentage}%` : '—';
+            const pointsText = (s.totalEarnedPoints > 0 || isStudentRegistered) ? `${s.totalEarnedPoints} / ${maxPts}` : '—';
+            const progressText = (s.overallPercentage > 0 || isStudentRegistered) ? `${s.overallPercentage}%` : '—';
 
             const presText = att.presentCount > 0 ? att.presentCount : '—';
             const absText = att.absentCount > 0 ? att.absentCount : '—';
@@ -2392,17 +2432,17 @@ export const SupervisorView = {
                 <div class="flex items-center justify-between text-xs pt-1.5 border-t border-stone-100">
                   <div class="flex items-center gap-1.5">
                     <span class="text-stone-500 text-[11px]">النقاط:</span>
-                    <strong class="${s.totalEarnedPoints > 0 ? 'text-blue-950 font-black' : 'text-stone-300 font-normal'} tabular-nums text-xs">${pointsText}</strong>
+                    <strong class="${s.totalEarnedPoints > 0 ? 'text-blue-950 font-black' : (isStudentRegistered ? 'text-stone-600 font-bold' : 'text-stone-300 font-normal')} tabular-nums text-xs">${pointsText}</strong>
                   </div>
 
                   <div class="flex items-center gap-1.5">
                     <span class="text-stone-500 text-[11px]">الإنجاز:</span>
-                    ${s.overallPercentage > 0 ? `
+                    ${(s.overallPercentage > 0 || isStudentRegistered) ? `
                       <div class="flex items-center gap-1.5">
                         <div class="w-10 bg-stone-100 rounded-full h-1.5 overflow-hidden">
                           <div class="h-full bg-blue-700 rounded-full" style="width: ${s.overallPercentage}%"></div>
                         </div>
-                        <strong class="text-blue-950 font-black tabular-nums text-xs">${progressText}</strong>
+                        <strong class="${s.overallPercentage > 0 ? 'text-blue-950 font-black' : 'text-stone-600 font-bold'} tabular-nums text-xs">${progressText}</strong>
                       </div>
                     ` : `<strong class="text-stone-300 font-normal text-xs">—</strong>`}
                   </div>
@@ -2467,19 +2507,20 @@ export const SupervisorView = {
                   else if (index === 2) rankBadge = `<span class="text-lg inline-flex items-center justify-center select-none" title="المركز الثالث">🥉</span>`;
                 }
 
-                // Zero suppression for points
+                const isStudentRegisteredDesktop = Boolean(item.isRegistered || (s.assignmentDetails?.length || 0) > 0);
+                // Zero suppression for unregistered students only
                 const maxPtsDesktop = s.totalMaxPoints > 0 ? s.totalMaxPoints : 100;
-                const pointsDisplay = s.totalEarnedPoints > 0 
-                  ? `<span class="font-bold text-blue-950 tabular-nums">${s.totalEarnedPoints}</span> <span class="text-[10px] text-stone-400 font-normal">/${maxPtsDesktop}</span>` 
+                const pointsDisplay = (s.totalEarnedPoints > 0 || isStudentRegisteredDesktop)
+                  ? `<span class="font-bold ${s.totalEarnedPoints > 0 ? 'text-blue-950' : 'text-stone-600'} tabular-nums">${s.totalEarnedPoints}</span> <span class="text-[10px] text-stone-400 font-normal">/${maxPtsDesktop}</span>`
                   : `<span class="text-stone-300 font-normal select-none">—</span>`;
 
-                // Zero suppression for progress
-                const progressDisplay = s.overallPercentage > 0
+                // Progress display for registered students (shows 0% cleanly instead of —)
+                const progressDisplay = (s.overallPercentage > 0 || isStudentRegisteredDesktop)
                   ? `<div class="flex items-center gap-2">
                       <div class="w-14 bg-stone-100 rounded-full h-1.5 overflow-hidden">
                         <div class="h-full bg-blue-700 rounded-full" style="width: ${s.overallPercentage}%"></div>
                       </div>
-                      <span class="tabular-nums text-xs text-blue-950 font-bold">${s.overallPercentage}%</span>
+                      <span class="tabular-nums text-xs ${s.overallPercentage > 0 ? 'text-blue-950 font-bold' : 'text-stone-600 font-semibold'}">${s.overallPercentage}%</span>
                     </div>`
                   : `<span class="text-stone-300 font-normal select-none">—</span>`;
 
@@ -3613,8 +3654,9 @@ export const SupervisorView = {
       const partialStudents = [];
       const zeroStudents = [];
 
+      const regsMap = this.cachedRegistrationsMap || AssignmentRegistrationService.getCachedAllRegistrations() || {};
       const applicableAggregates = allAggregates.filter(agg =>
-        AssignmentService.isStudentEnrolledIn(agg?.student, asg.id)
+        AssignmentService.isStudentEnrolledIn(agg?.student, asg.id, regsMap[agg?.student?.id] || null)
       );
       const applicableCount = applicableAggregates.length;
 
@@ -5185,8 +5227,20 @@ export const SupervisorView = {
     const student = await UserService.getUserById(studentId);
     if (!student) return;
 
+    let studentReg = this.cachedRegistrationsMap?.[studentId] || null;
+    if (!studentReg) {
+      studentReg = await AssignmentRegistrationService.getStudentRegistration(studentId).catch(() => null);
+      if (studentReg) {
+        this.cachedRegistrationsMap = { ...(this.cachedRegistrationsMap || {}), [studentId]: studentReg };
+      }
+    }
+
+    const cachedAsgs = Array.isArray(this.cachedAssignments) && this.cachedAssignments.length > 0
+      ? this.cachedAssignments
+      : null;
+
     const [stats, att, achievementRecord, attachedSubtaskIdsMap] = await Promise.all([
-      ProgressService.getStudentOverallStats(studentId, null, student),
+      ProgressService.getStudentOverallStats(studentId, cachedAsgs, student, studentReg),
       AttendanceService.getStudentSummary(studentId),
       AchievementService.getStudentRecord(studentId),
       ProgressService.getStudentAttachedSubtaskIds(studentId)
@@ -5242,10 +5296,10 @@ export const SupervisorView = {
     if (!modal || !modalContent) return;
 
     const canManageEnrollment = !this.isMahadPortalMode && window.App?.currentUser?.role === 'supervisor';
-    const isEnrolled = Array.isArray(student.enrolledAssignmentIds) && student.enrolledAssignmentIds.length > 0;
-    const studentReg = this.cachedRegistrationsMap?.[student.id] || null;
     const prevArchivedCount = Array.isArray(studentReg?.previousAssignmentIds) ? studentReg.previousAssignmentIds.length : 0;
-    const isConfirmedReg = studentReg && studentReg.status === 'confirmed' && studentReg.reopened !== true;
+    const isReopenedReg = Boolean(studentReg && (studentReg.reopened === true || studentReg.status === 'reopened'));
+    const isConfirmedReg = Boolean(studentReg && studentReg.status === 'confirmed' && !isReopenedReg);
+    const isEnrolled = isConfirmedReg || (!isReopenedReg && Array.isArray(student.enrolledAssignmentIds) && student.enrolledAssignmentIds.length > 0);
 
     modalContent.innerHTML = `
       <div class="space-y-5">
@@ -5286,8 +5340,9 @@ export const SupervisorView = {
           </div>
           <div class="flex items-center gap-3 shrink-0">
             <div class="text-left">
-              <div class="text-[11px] font-medium text-slate-500">إجمالي النقاط</div>
-              <div class="text-lg sm:text-xl font-bold font-mono text-emerald-800 tabular-nums">${stats.totalEarnedPoints} / ${stats.totalMaxPoints}</div>
+              <div class="text-[11px] font-medium text-slate-500">التقدم · النقاط</div>
+              <div class="text-lg sm:text-xl font-bold font-mono text-emerald-800 tabular-nums">${stats.overallPercentage}%</div>
+              <div class="text-[11px] font-mono font-semibold text-stone-500 tabular-nums">${stats.totalEarnedPoints} / ${stats.totalMaxPoints} نقطة</div>
             </div>
           </div>
         </div>
@@ -8201,8 +8256,10 @@ export const SupervisorView = {
     if (!asg) return;
 
     const students = (this.cachedAggregates || []).map(a => a.student).filter(Boolean);
-    const enrolledStudents = students
-      .filter(s => AssignmentService.isStudentEnrolledIn(s, asg.id))
+    const regsMap = this.cachedRegistrationsMap || AssignmentRegistrationService.getCachedAllRegistrations() || {};
+    const enrollmentMap = AssignmentService.getEnrollmentMap(students, [asg], regsMap);
+    const enrolledStudents = (enrollmentMap.get(asg.id) || [])
+      .slice()
       .sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'ar'));
 
     let modal = document.getElementById('asg-enrolled-students-modal');

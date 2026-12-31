@@ -38,8 +38,95 @@ export const StudentRegistrationWizard = {
    */
   closeAll() {
     document.body.style.overflow = '';
+    const warnModal = document.getElementById('reg-three-mem-warning-modal');
+    if (warnModal) {
+      if (typeof warnModal._closeHandler === 'function') warnModal._closeHandler();
+      else warnModal.remove();
+    }
     this._setWizardMobileShell(false);
     this._state = null;
+  },
+
+  /**
+   * Show confirmation popup when a student chooses 3 memorization texts in a single month/cycle
+   */
+  _showThreeMemWarningModal({ onConfirm = null, onCancel = null } = {}) {
+    const existing = document.getElementById('reg-three-mem-warning-modal');
+    if (existing) {
+      if (typeof existing._closeHandler === 'function') existing._closeHandler();
+      else existing.remove();
+    }
+
+    const modal = document.createElement('div');
+    modal.id = 'reg-three-mem-warning-modal';
+    modal.className = 'fixed inset-0 z-[1200] flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs';
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
+    modal.setAttribute('aria-labelledby', 'reg-three-mem-warning-title');
+
+    let closed = false;
+    const closeModal = (confirmed = false) => {
+      if (closed) return;
+      closed = true;
+      document.removeEventListener('keydown', onEsc);
+      modal.remove();
+      if (confirmed) {
+        if (typeof onConfirm === 'function') onConfirm();
+      } else if (typeof onCancel === 'function') {
+        onCancel();
+      }
+    };
+
+    const onEsc = (e) => {
+      if (e.key === 'Escape') closeModal(false);
+    };
+
+    modal._closeHandler = () => closeModal(false);
+    document.addEventListener('keydown', onEsc);
+    modal.addEventListener('click', (e) => {
+      if (e.target === modal) closeModal(false);
+    });
+
+    modal.innerHTML = `
+      <div class="w-full max-w-sm rounded-2xl bg-white border border-stone-200 shadow-2xl overflow-hidden text-right" dir="rtl">
+        <div class="p-5 sm:p-6 space-y-4">
+          <div class="flex items-start gap-3">
+            <span class="w-11 h-11 rounded-2xl bg-amber-50 border border-amber-200 text-amber-600 flex items-center justify-center shrink-0" aria-hidden="true">
+              <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.1" d="M12 9v2m0 4h.01M10.29 3.86l-7.5 13A1 1 0 003.65 18.5h16.7a1 1 0 00.86-1.64l-7.5-13a1 1 0 00-1.72 0z"/>
+              </svg>
+            </span>
+            <div class="min-w-0 flex-1 space-y-1">
+              <h4 id="reg-three-mem-warning-title" class="text-sm sm:text-base font-black text-slate-900 leading-snug">
+                تأكيد اختيار 3 متون معاً
+              </h4>
+              <p class="text-xs sm:text-sm font-medium text-slate-700 leading-relaxed">
+                أوه، هذا عدد كبير من المتون لشهر واحد! هل أنت متأكد؟ يمكنك توزيعها على الأشهر القادمة، وليس بالضرورة أخذها كلها الآن.
+              </p>
+            </div>
+          </div>
+
+          <div class="flex items-center gap-2.5 pt-1">
+            <button
+              type="button"
+              id="reg-three-mem-confirm-btn"
+              class="flex-1 min-h-[44px] px-4 py-2.5 rounded-xl bg-[#1e3a8a] hover:bg-blue-950 active:scale-[0.98] text-white text-xs sm:text-sm font-black transition-all cursor-pointer whitespace-nowrap"
+            >نعم، متأكد</button>
+            <button
+              type="button"
+              id="reg-three-mem-cancel-btn"
+              class="min-h-[44px] px-4 py-2.5 rounded-xl border border-stone-300 bg-white hover:bg-stone-100 text-slate-700 text-xs sm:text-sm font-bold transition-colors cursor-pointer whitespace-nowrap"
+            >تراجع</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    document.body.appendChild(modal);
+
+    modal.querySelector('#reg-three-mem-confirm-btn')?.addEventListener('click', () => closeModal(true));
+    modal.querySelector('#reg-three-mem-cancel-btn')?.addEventListener('click', () => closeModal(false));
+    modal.querySelector('#reg-three-mem-confirm-btn')?.focus();
   },
 
   /**
@@ -50,20 +137,58 @@ export const StudentRegistrationWizard = {
   },
 
   /**
-   * Validate an external HTTP(S) resource URL safely
+   * Validate an external HTTP(S) resource URL safely (auto-prepending https:// for bare domains)
    */
   _getSafeSourceUrl(asg) {
     const raw = String(asg?.sourceUrl || '').trim();
     if (!raw) return '';
-    return /^https?:\/\//i.test(raw) ? raw : '';
+    if (/^https?:\/\//i.test(raw)) return raw;
+    if (/^[a-z0-9.-]+\.[a-z]{2,}/i.test(raw)) return `https://${raw}`;
+    return '';
   },
 
   /**
-   * Render optional "فتح المصادر" button (or subtle clarification if description mentions المصادر without URL)
+   * Reusable magnifying glass icon SVG for «معاينة» buttons
    */
-  _renderSourceActionHtml(asg) {
+  _magnifyingGlassIconSvg(cls = 'w-3.5 h-3.5 shrink-0') {
+    return `
+      <svg class="${cls}" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M21 21l-4.35-4.35M10.5 18a7.5 7.5 0 110-15 7.5 7.5 0 010 15z"/>
+      </svg>
+    `;
+  },
+
+  /**
+   * Render compact inline «معاينة» button with magnifying glass icon linking directly to the assignment source
+   */
+  _renderPreviewButtonHtml(asg) {
+    if (AssignmentService.getAssignmentType(asg) === 'إجباري') return '';
+    const normTitle = this._normalizeSearchText(asg?.title);
+    if (/^(?:التفسير|تفسير)\s*$|دوره\s*علميه/.test(normTitle)) return '';
+    const safeUrl = this._getSafeSourceUrl(asg);
+    if (!safeUrl) return '';
+    const titleLabel = String(asg?.title || 'التكليف').trim();
+    return `
+      <a
+        href="${Utils.escapeHtml(safeUrl)}"
+        target="_blank"
+        rel="noopener noreferrer"
+        class="inline-source-link inline-flex items-center justify-center w-8 h-8 rounded-lg bg-transparent text-slate-500 hover:text-[#1e3a8a] active:scale-95 transition-all shrink-0"
+        title="معاينة مصدر التكليف قبل التسجيل"
+        aria-label="معاينة مصدر ${Utils.escapeHtml(titleLabel)}"
+      >
+        ${this._magnifyingGlassIconSvg('w-[17px] h-[17px] shrink-0')}
+      </a>
+    `;
+  },
+
+  /**
+   * Render optional "معاينة المصدر" button (or subtle clarification if description mentions المصادر without URL)
+   */
+  _renderSourceActionHtml(asg, { skipIfInlinePreview = false } = {}) {
     const safeUrl = this._getSafeSourceUrl(asg);
     if (safeUrl) {
+      if (skipIfInlinePreview) return '';
       return `
         <div class="mt-2">
           <a
@@ -71,12 +196,10 @@ export const StudentRegistrationWizard = {
             target="_blank"
             rel="noopener noreferrer"
             class="inline-source-link inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-lg border border-blue-200 bg-blue-50/80 hover:bg-blue-100 text-blue-900 text-xs font-extrabold transition-colors whitespace-nowrap"
-            title="فتح المصادر المرفقة في نافذة جديدة"
+            title="معاينة مصدر التكليف في نافذة جديدة"
           >
-            <span>فتح المصادر</span>
-            <svg class="w-3.5 h-3.5 text-blue-700 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"/>
-            </svg>
+            ${this._magnifyingGlassIconSvg('w-3.5 h-3.5 text-blue-700 shrink-0')}
+            <span>معاينة المصدر</span>
           </a>
         </div>
       `;
@@ -207,43 +330,30 @@ export const StudentRegistrationWizard = {
   },
 
   /**
-   * Render inline title HTML with optional muted 12px author suffix («العنوان · المؤلف»)
+   * Render inline title HTML with weight 600 and optional muted author suffix («العنوان · المؤلف»)
    */
   _renderTitleWithAuthorHtml(rawTitle) {
     const { mainTitle, author } = this._splitTitleAndAuthor(rawTitle);
-    return `<span class="font-bold">${Utils.escapeHtml(mainTitle)}</span>${
-      author ? `<span class="text-[12px] font-medium text-slate-500"> · ${Utils.escapeHtml(author)}</span>` : ''
+    return `<span class="font-semibold">${Utils.escapeHtml(mainTitle)}</span>${
+      author ? `<span class="text-[13px] font-normal text-slate-500"> · ${Utils.escapeHtml(author)}</span>` : ''
     }`;
   },
 
   /**
-   * Toggle a selection row's expanded/collapsed single-line state in-place with aria-expanded
+   * Toggle a selection row's extra details block in-place with aria-expanded
    */
   _toggleRowTitleExpand(rowEl, st) {
     if (!rowEl || !st) return;
     const id = rowEl.dataset.rowId;
     if (!id) return;
+    const extraEl = rowEl.querySelector('.inline-row-extra');
+    if (!extraEl) return;
     const willExpand = !st.expandedTitleIds.has(id);
     if (willExpand) st.expandedTitleIds.add(id);
     else st.expandedTitleIds.delete(id);
 
     rowEl.setAttribute('aria-expanded', willExpand ? 'true' : 'false');
-    rowEl.classList.toggle('items-start', willExpand);
-    rowEl.classList.toggle('items-center', !willExpand);
-
-    const titleEl = rowEl.querySelector('.inline-row-title');
-    if (titleEl) {
-      titleEl.classList.toggle('whitespace-normal', willExpand);
-      titleEl.classList.toggle('break-words', willExpand);
-      titleEl.classList.toggle('whitespace-nowrap', !willExpand);
-      titleEl.classList.toggle('overflow-hidden', !willExpand);
-      titleEl.classList.toggle('text-ellipsis', !willExpand);
-    }
-
-    const extraEl = rowEl.querySelector('.inline-row-extra');
-    if (extraEl) {
-      extraEl.classList.toggle('hidden', !willExpand);
-    }
+    extraEl.classList.toggle('hidden', !willExpand);
   },
 
   /**
@@ -372,6 +482,7 @@ export const StudentRegistrationWizard = {
       mandatorySelected: initialMandatory,
       rlSelected: initialRL,
       memSelected: initialMem,
+      threeMemConfirmed: Boolean(prevSame?.threeMemConfirmed && initialMem.size >= 3),
       hasSavedDraft: Boolean(prevSame?.hasSavedDraft || (!previewMode && draft)),
       submitting: false,
       errorMessage: ''
@@ -590,7 +701,7 @@ export const StudentRegistrationWizard = {
               </span>
               <div class="flex-1 min-w-0">
                 <div class="flex items-start justify-between gap-2.5">
-                  <div class="text-sm font-bold text-slate-900 leading-6">${Utils.escapeHtml(asg.title)}</div>
+                  <div class="text-sm font-bold text-slate-900 leading-6 min-w-0">${Utils.escapeHtml(asg.title)}</div>
                   <span class="self-start mt-[1px] inline-flex items-center text-[11px] leading-5 font-extrabold cat-hours-badge px-2 py-0.5 rounded-md tabular-nums shrink-0 whitespace-nowrap">
                     ${AssignmentService.formatHoursLabel(asg.hours)}
                   </span>
@@ -634,10 +745,17 @@ export const StudentRegistrationWizard = {
       ? st._prevRLPct
       : rlPct;
 
+    const topHeaderEl = typeof document !== 'undefined' ? document.getElementById('app-top-header') : null;
+    const stickyTopPx = topHeaderEl && topHeaderEl.offsetHeight > 0 ? topHeaderEl.offsetHeight : 60;
+
     return `
       <section class="bg-[#f1f5f9]">
-        <!-- Single Sticky Unified Bar: Progress + «اختياراتي ▾» (count hidden at 0) -->
-        <div class="sticky top-[56px] sm:top-[64px] z-10 bg-white/95 backdrop-blur-sm border-b border-stone-200">
+        <!-- Single Sticky Unified Bar: Always visible while scrolling («اخترت N من 12 ساعة» + «اختياراتي ▾») -->
+        <div
+          id="inline-rl-sticky-counter"
+          class="sticky z-20 bg-white/95 backdrop-blur-sm border-b border-stone-200 shadow-[0_2px_10px_rgba(15,23,42,0.06)]"
+          style="top:${stickyTopPx}px"
+        >
           <button
             type="button"
             id="inline-rl-my-picks-toggle"
@@ -646,10 +764,10 @@ export const StudentRegistrationWizard = {
           >
             <div class="flex items-center gap-2 min-w-0 flex-wrap text-xs sm:text-sm font-extrabold">
               <span class="tabular-nums ${rlDone ? 'text-emerald-700' : 'text-blue-950'}">
-                ${rlDone ? '✓ ' : ''}${this._formatHoursRatio(rlSelectedHours, rlTargetHours)}
+                ${rlDone ? '✓ ' : ''}اخترت ${this._formatHoursRatio(rlSelectedHours, rlTargetHours)}
               </span>
               <span class="text-stone-300" aria-hidden="true">·</span>
-              <span class="text-slate-800 inline-flex items-center gap-1 whitespace-nowrap">
+              <span class="text-slate-700 inline-flex items-center gap-1 whitespace-nowrap">
                 <span>اختياراتي${picksCount > 0 ? ` (<span class="tabular-nums">${picksCount}</span>)` : ''}</span>
                 <svg class="w-4 h-4 text-stone-500 transition-transform duration-200 ${isPicksOpen ? 'rotate-180 text-blue-900' : ''}" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M19 9l-7 7-7-7"/>
@@ -657,11 +775,11 @@ export const StudentRegistrationWizard = {
               </span>
             </div>
             ${!rlDone ? `
-              <span class="hidden sm:inline text-[11px] font-bold text-stone-500 tabular-nums shrink-0">
-                متبقي ${AssignmentService.formatHoursLabel(rlRemainingHours)}
+              <span class="text-[11px] font-bold text-stone-500 tabular-nums shrink-0 whitespace-nowrap">
+                متبقي ${AssignmentService.formatHoursNumber(rlRemainingHours)} س
               </span>
             ` : `
-              <span class="hidden sm:inline text-[11px] font-extrabold text-emerald-700 shrink-0">اكتمل النصاب</span>
+              <span class="text-[11px] font-extrabold text-emerald-700 shrink-0 whitespace-nowrap">اكتمل النصاب ✓</span>
             `}
           </button>
 
@@ -695,11 +813,14 @@ export const StudentRegistrationWizard = {
                           </span>
                         </div>
                       </div>
-                      <button
-                        type="button"
-                        data-remove-rl-id="${item.id}"
-                        class="inline-remove-pick-btn min-h-[44px] px-3 py-1.5 rounded-lg border border-stone-200 bg-white hover:bg-rose-50 hover:border-rose-200 hover:text-rose-800 text-xs font-bold text-stone-600 transition-colors cursor-pointer shrink-0 whitespace-nowrap"
-                      >إزالة</button>
+                      <div class="flex items-center gap-1.5 shrink-0">
+                        ${this._renderPreviewButtonHtml(item)}
+                        <button
+                          type="button"
+                          data-remove-rl-id="${item.id}"
+                          class="inline-remove-pick-btn min-h-[44px] px-3 py-1.5 rounded-lg border border-stone-200 bg-white hover:bg-rose-50 hover:border-rose-200 hover:text-rose-800 text-xs font-bold text-stone-600 transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+                        >إزالة</button>
+                      </div>
                     </li>
                   `).join('')}
                 </ul>
@@ -857,21 +978,22 @@ export const StudentRegistrationWizard = {
             const justChecked = isSelected && st._justCheckedMemId === asg.id;
             const hoursShort = `${AssignmentService.formatHoursNumber(asg.hours)} س`;
             const hoursFullLabel = AssignmentService.formatHoursLabel(asg.hours);
+            const previewBtnHtml = this._renderPreviewButtonHtml(asg);
             const extraHtml = !isLocked
-              ? `${this._renderCollapsibleDescriptionHtml(asg, st)}${this._renderSourceActionHtml(asg)}`
+              ? `${this._renderCollapsibleDescriptionHtml(asg, st)}${this._renderSourceActionHtml(asg, { skipIfInlinePreview: true })}`
               : '';
             const hasExtra = Boolean(extraHtml.trim());
 
             return `
               <div
-                class="inline-mem-row cat-theme-memorize rounded-[12px] min-h-[48px] px-[12px] py-[10px] border flex ${isExpanded ? 'items-start' : 'items-center'} gap-[10px] transition-all duration-150 cursor-pointer ${
+                class="inline-mem-row cat-theme-memorize rounded-[12px] min-h-[50px] px-[12px] py-[11px] border flex items-start gap-[10px] transition-all duration-150 ${
                   isPrevDone
-                    ? 'bg-emerald-50/45 border-emerald-200/80 opacity-80'
+                    ? 'bg-emerald-50/45 border-emerald-200/80 opacity-85 cursor-default'
                     : (isSelected
-                        ? 'cat-box-selected shadow-[0_1px_4px_rgba(109,40,217,0.10)]'
+                        ? 'cat-box-selected cursor-pointer'
                         : (isLimitLocked
-                            ? 'bg-white border-[#e6e9f2] opacity-45'
-                            : 'bg-white border-[#e6e9f2] hover:border-[var(--cat-color)]/45'))
+                            ? 'bg-slate-50/95 border-slate-200/90 cursor-not-allowed'
+                            : 'bg-white border-[#e6e9f2] hover:border-[var(--cat-color)]/45 cursor-pointer'))
                 }"
                 data-row-id="${asg.id}"
                 data-disabled="${isLocked ? 'true' : 'false'}"
@@ -888,7 +1010,7 @@ export const StudentRegistrationWizard = {
                   aria-label="${Utils.escapeHtml(asg.title)}"
                   data-id="${asg.id}"
                   ${isLocked ? 'disabled' : ''}
-                  class="inline-mem-chk-btn flex-none w-[44px] h-[44px] -my-[10px] -mr-[10px] -ml-[4px] flex items-center justify-center ${
+                  class="inline-mem-chk-btn flex-none w-[44px] h-[44px] -mt-[10px] -mb-[10px] -mr-[10px] -ml-[4px] flex items-center justify-center ${
                     isLocked ? 'cursor-not-allowed' : 'cursor-pointer'
                   }"
                 >
@@ -899,7 +1021,7 @@ export const StudentRegistrationWizard = {
                         ? 'bg-emerald-600 border-emerald-600 text-white'
                         : (isSelected
                             ? 'cat-check-selected'
-                            : (isLimitLocked ? 'bg-slate-100 border-slate-200' : 'bg-white border-slate-300'))
+                            : (isLimitLocked ? 'bg-slate-100 border-slate-300/80' : 'bg-white border-slate-300'))
                     }"
                   >
                     ${isSelected || isPrevDone ? `
@@ -910,24 +1032,29 @@ export const StudentRegistrationWizard = {
                   </span>
                 </button>
 
-                <!-- Single-line Title (expands on row tap) + Optional Extra Details -->
+                <!-- Cleanly Wrapped 15px/600/1.6 Title + Optional Status & Extra Details -->
                 <div class="flex-1 min-w-0">
-                  <div class="inline-row-title text-[clamp(13px,3.7vw,15px)] leading-[1.45] ${
-                    isLocked ? 'text-slate-600' : 'text-slate-900'
-                  } ${
-                    isExpanded ? 'whitespace-normal break-words' : 'whitespace-nowrap overflow-hidden text-ellipsis'
+                  <div class="inline-row-title text-[15px] leading-[1.6] font-semibold whitespace-normal break-words ${
+                    isLimitLocked ? 'text-slate-400' : (isPrevDone ? 'text-slate-600' : 'text-slate-900')
                   }">${this._renderTitleWithAuthorHtml(asg.title)}</div>
                   ${isPrevDone
-                    ? '<div class="text-[11px] font-extrabold text-emerald-700 leading-tight mt-0.5">سبق اختياره ✓</div>'
-                    : (isLimitLocked ? `<div class="text-[11px] font-bold text-slate-500 leading-tight mt-0.5">تم بلوغ الحد الأقصى (${maxMem} متون)</div>` : '')}
+                    ? '<div class="text-[11px] font-bold text-emerald-700 leading-tight mt-0.5">سبق اختياره ✓</div>'
+                    : (isLimitLocked ? `<div class="text-[11px] font-semibold text-slate-500 leading-tight mt-0.5">بلغت الحد الأقصى (${maxMem} متون)</div>` : '')}
                   ${hasExtra ? `<div class="inline-row-extra ${isExpanded ? '' : 'hidden'}">${extraHtml}</div>` : ''}
                 </div>
 
-                ${!uniformWeight ? `
-                  <span
-                    aria-label="${Utils.escapeHtml(hoursFullLabel)}"
-                    class="flex-none px-2 py-0.5 rounded-md text-[11px] leading-4 font-extrabold cat-hours-badge tabular-nums whitespace-nowrap"
-                  ><bdi dir="rtl">${hoursShort}</bdi></span>
+                ${(previewBtnHtml || !uniformWeight) ? `
+                  <div class="flex items-center gap-1 flex-none self-start -mt-[4px]">
+                    ${previewBtnHtml}
+                    ${!uniformWeight ? `
+                      <span
+                        aria-label="${Utils.escapeHtml(hoursFullLabel)}"
+                        class="flex-none px-2 py-0.5 rounded-md text-[11px] leading-4 font-extrabold tabular-nums whitespace-nowrap ${
+                          isLimitLocked ? 'bg-slate-100 text-slate-400' : 'cat-hours-badge'
+                        }"
+                      ><bdi dir="rtl">${hoursShort}</bdi></span>
+                    ` : ''}
+                  </div>
                 ` : ''}
               </div>
             `;
@@ -1033,13 +1160,16 @@ export const StudentRegistrationWizard = {
       `;
     }
 
-    // Row renderer: borderless rows separated by thin dividers, category-tinted hours badge
+    // Row renderer: borderless rows separated by thin dividers, preview link + category-tinted hours badge
     const renderReviewItemRow = (asg) => `
       <div class="${AssignmentService.getTypeThemeClass(asg)} flex items-center justify-between gap-2.5 py-2.5 min-w-0">
         <span class="text-xs sm:text-[13px] font-bold text-slate-900 leading-5 break-words min-w-0">${Utils.escapeHtml(asg.title)}</span>
-        <span class="inline-flex items-center justify-center min-w-[64px] text-[11px] leading-4 font-extrabold cat-hours-badge px-2 py-1 rounded-md tabular-nums shrink-0 whitespace-nowrap">
-          ${AssignmentService.formatHoursLabel(asg.hours)}
-        </span>
+        <div class="flex items-center gap-1.5 shrink-0">
+          ${this._renderPreviewButtonHtml(asg)}
+          <span class="inline-flex items-center justify-center min-w-[64px] text-[11px] leading-4 font-extrabold cat-hours-badge px-2 py-1 rounded-md tabular-nums shrink-0 whitespace-nowrap">
+            ${AssignmentService.formatHoursLabel(asg.hours)}
+          </span>
+        </div>
       </div>
     `;
 
@@ -1755,14 +1885,14 @@ export const StudentRegistrationWizard = {
   },
 
   /**
-   * Render a compact single-line mobile card-row for a Reading/Listening item:
-   * - flex items-center gap-[10px] px-[12px] py-[10px] min-h-[48px]
-   * - 44x44px checkbox tap button housing 22px custom navy checkbox
-   * - Single-line title (clamp 13px..15px) with «العنوان · المؤلف» split; tapping row outside checkbox expands full title (aria-expanded)
-   * - Minimal 12px gray «N س» hours text (padding 2px 8px, flex:none, no clock icon/capsule)
-   * - Overflow items at 45% opacity with «يتجاوز المتبقي» and non-selectable checkbox
+   * Render a clean mobile card-row for a Reading/Listening item:
+   * - 44x44px checkbox tap button housing 22px custom filled category checkbox
+   * - Weight 600, 15px, line-height 1.6 title wrapping cleanly
+   * - Fixed-position backgroundless magnifying glass preview icon (for items with sourceUrl)
+   * - Hours badge hidden when matching folder uniform/dominant hours; shown only for differing items
+   * - Clearly disabled overflow items with concise remaining-hours reason
    */
-  _renderRLCardRow(asg, st, rlSelectedUnits, rlTargetUnits, rlTargetHours, rlRemainingHours) {
+  _renderRLCardRow(asg, st, rlSelectedUnits, rlTargetUnits, rlTargetHours, rlRemainingHours, { folderDefaultUnits = null } = {}) {
     const isPrevDone = Boolean(st.previousAssignmentIds?.has(asg.id));
     const isSelected = !isPrevDone && st.rlSelected.has(asg.id);
     const itemUnits = AssignmentService.toHourUnits(asg.hours);
@@ -1772,29 +1902,35 @@ export const StudentRegistrationWizard = {
     const justChecked = isSelected && st._justCheckedRLId === asg.id;
     const hoursShort = `${AssignmentService.formatHoursNumber(asg.hours)} س`;
     const hoursFullLabel = AssignmentService.formatHoursLabel(asg.hours);
+    const showHoursBadge = folderDefaultUnits === null || itemUnits !== folderDefaultUnits;
+    const previewBtnHtml = this._renderPreviewButtonHtml(asg);
     const extraHtml = !isLocked
-      ? `${this._renderCollapsibleDescriptionHtml(asg, st)}${this._renderSourceActionHtml(asg)}`
+      ? `${this._renderCollapsibleDescriptionHtml(asg, st)}${this._renderSourceActionHtml(asg, { skipIfInlinePreview: true })}`
       : '';
     const hasExtra = Boolean(extraHtml.trim());
+
+    const overflowReasonText = rlRemainingHours <= 0
+      ? `اكتمل النصاب (${AssignmentService.formatHoursLabel(rlTargetHours)})`
+      : `يتجاوز المتبقي (متبقي ${AssignmentService.formatHoursLabel(rlRemainingHours)})`;
 
     const themeClass = AssignmentService.getTypeThemeClass(asg);
 
     return `
       <div
-        class="inline-rl-row ${themeClass} rounded-[12px] min-h-[48px] px-[12px] py-[10px] border flex ${isExpanded ? 'items-start' : 'items-center'} gap-[10px] transition-all duration-150 cursor-pointer ${
+        class="inline-rl-row ${themeClass} rounded-[12px] min-h-[50px] px-[12px] py-[11px] border flex items-start gap-[10px] transition-all duration-150 ${
           isPrevDone
-            ? 'bg-emerald-50/45 border-emerald-200/80 opacity-80'
+            ? 'bg-emerald-50/45 border-emerald-200/80 opacity-85 cursor-default'
             : (isSelected
-                ? 'cat-box-selected shadow-[0_1px_4px_rgba(15,23,42,0.06)]'
+                ? 'cat-box-selected cursor-pointer'
                 : (wouldExceed
-                  ? 'bg-white border-[#e6e9f2] opacity-45'
-                  : 'bg-white border-[#e6e9f2] hover:border-[var(--cat-color)]/45'))
+                  ? 'bg-slate-50/95 border-slate-200/90 cursor-not-allowed'
+                  : 'bg-white border-[#e6e9f2] hover:border-[var(--cat-color)]/45 cursor-pointer'))
         }"
         data-row-id="${asg.id}"
         data-disabled="${isLocked ? 'true' : 'false'}"
         data-prev-done="${isPrevDone ? 'true' : 'false'}"
         aria-expanded="${isExpanded ? 'true' : 'false'}"
-        ${isPrevDone ? 'title="سبق إنجازه في دورة سابقة"' : (wouldExceed ? 'title="يتجاوز المتبقي"' : '')}
+        ${isPrevDone ? 'title="سبق إنجازه في دورة سابقة"' : (wouldExceed ? `title="${Utils.escapeHtml(overflowReasonText)}"` : '')}
       >
         <!-- 44x44px Tap Area housing 22px Custom Checkbox -->
         <button
@@ -1805,7 +1941,7 @@ export const StudentRegistrationWizard = {
           aria-label="${Utils.escapeHtml(asg.title)}"
           data-id="${asg.id}"
           ${isLocked ? 'disabled' : ''}
-          class="inline-rl-chk-btn flex-none w-[44px] h-[44px] -my-[10px] -mr-[10px] -ml-[4px] flex items-center justify-center ${
+          class="inline-rl-chk-btn flex-none w-[44px] h-[44px] -mt-[10px] -mb-[10px] -mr-[10px] -ml-[4px] flex items-center justify-center ${
             isLocked ? 'cursor-not-allowed' : 'cursor-pointer'
           }"
         >
@@ -1816,7 +1952,7 @@ export const StudentRegistrationWizard = {
                 ? 'bg-emerald-600 border-emerald-600 text-white'
                 : (isSelected
                     ? 'cat-check-selected'
-                    : (wouldExceed ? 'bg-slate-100 border-slate-200' : 'bg-white border-slate-300'))
+                    : (wouldExceed ? 'bg-slate-100 border-slate-300/80' : 'bg-white border-slate-300'))
             }"
           >
             ${isSelected || isPrevDone ? `
@@ -1827,25 +1963,32 @@ export const StudentRegistrationWizard = {
           </span>
         </button>
 
-        <!-- Single-Line Title (expands on row tap) + Completed / Overflow / Extra Details -->
+        <!-- Cleanly Wrapped 15px/600/1.6 Title + Completed / Overflow Reason / Extra Details -->
         <div class="flex-1 min-w-0">
-          <div class="inline-row-title text-[clamp(13px,3.7vw,15px)] leading-[1.45] ${
-            isLocked ? 'text-slate-600' : 'text-slate-900'
-          } ${
-            isExpanded ? 'whitespace-normal break-words' : 'whitespace-nowrap overflow-hidden text-ellipsis'
+          <div class="inline-row-title text-[15px] leading-[1.6] font-semibold whitespace-normal break-words ${
+            wouldExceed ? 'text-slate-400' : (isPrevDone ? 'text-slate-600' : 'text-slate-900')
           }">${this._renderTitleWithAuthorHtml(asg.title)}</div>
 
           ${isPrevDone
-            ? '<div class="text-[11px] font-extrabold text-emerald-700 leading-tight mt-0.5">سبق إنجازه ✓</div>'
-            : (wouldExceed ? '<div class="text-[11px] font-bold text-slate-500 leading-tight mt-0.5">يتجاوز المتبقي</div>' : '')}
+            ? '<div class="text-[11px] font-bold text-emerald-700 leading-tight mt-0.5">سبق إنجازه ✓</div>'
+            : (wouldExceed ? `<div class="text-[11px] font-semibold text-slate-500 leading-tight mt-0.5">${Utils.escapeHtml(overflowReasonText)}</div>` : '')}
           ${hasExtra ? `<div class="inline-row-extra ${isExpanded ? '' : 'hidden'}">${extraHtml}</div>` : ''}
         </div>
 
-        <!-- Category-Colored Hours Badge («N س») -->
-        <span
-          aria-label="${Utils.escapeHtml(hoursFullLabel)}"
-          class="flex-none px-2 py-0.5 rounded-md text-[11px] leading-4 font-extrabold cat-hours-badge tabular-nums whitespace-nowrap"
-        ><bdi dir="rtl">${hoursShort}</bdi></span>
+        <!-- Fixed Trailing Slot: Optional Different-Hours Badge + Backgroundless Magnifying Glass Icon -->
+        ${(previewBtnHtml || showHoursBadge) ? `
+          <div class="flex items-center gap-1 flex-none self-start -mt-[4px]">
+            ${showHoursBadge ? `
+              <span
+                aria-label="${Utils.escapeHtml(hoursFullLabel)}"
+                class="flex-none px-2 py-0.5 rounded-md text-[11px] leading-4 font-extrabold tabular-nums whitespace-nowrap ${
+                  wouldExceed ? 'bg-slate-100 text-slate-400' : 'cat-hours-badge'
+                }"
+              ><bdi dir="rtl">${hoursShort}</bdi></span>
+            ` : ''}
+            ${previewBtnHtml}
+          </div>
+        ` : ''}
       </div>
     `;
   },
@@ -1959,6 +2102,36 @@ export const StudentRegistrationWizard = {
       const selHours = AssignmentService.roundHours(selUnits / 100);
       const prevDoneCount = folder.allItems.filter(a => st.previousAssignmentIds?.has(a.id)).length;
 
+      // Determine uniform or dominant hours per item in this folder
+      const unitsFreq = new Map();
+      for (const item of folder.allItems) {
+        const u = AssignmentService.toHourUnits(item.hours);
+        unitsFreq.set(u, (unitsFreq.get(u) || 0) + 1);
+      }
+      let folderDefaultUnits = null;
+      let folderHoursNote = '';
+      const unitSingular = isReadingTab ? 'كتاب' : 'مادة';
+      if (unitsFreq.size === 1 && folder.allItems.length > 0) {
+        const [onlyUnits] = unitsFreq.keys();
+        const commonHours = AssignmentService.roundHours(onlyUnits / 100);
+        folderDefaultUnits = onlyUnits;
+        folderHoursNote = ` = ${AssignmentService.formatHoursLabel(commonHours)} لكل ${unitSingular}`;
+      } else if (unitsFreq.size > 1 && folder.allItems.length >= 3) {
+        let bestUnits = null;
+        let bestCount = 0;
+        for (const [u, cnt] of unitsFreq.entries()) {
+          if (cnt > bestCount) {
+            bestUnits = u;
+            bestCount = cnt;
+          }
+        }
+        if (bestUnits !== null && bestCount >= Math.ceil(folder.allItems.length * 0.65)) {
+          const dominantHours = AssignmentService.roundHours(bestUnits / 100);
+          folderDefaultUnits = bestUnits;
+          folderHoursNote = ` · الأغلب ${AssignmentService.formatHoursLabel(dominantHours)} لكل ${unitSingular}`;
+        }
+      }
+
       return `
         <div class="rl-folder-card ${tabThemeClass} cat-accent-rail ${isOpen ? 'is-open' : ''}" data-folder-card="${Utils.escapeHtml(folder.key)}">
           <button
@@ -1975,14 +2148,14 @@ export const StudentRegistrationWizard = {
                 </svg>
               </span>
 
-              <!-- Folder Title (dark) + Small Gray Item Count + Cool Category Selection Pill -->
+              <!-- Folder Title (dark) + Item Count & Uniform Hours Note + Selection Pill -->
               <div class="min-w-0 flex-1 space-y-0.5">
                 <div class="text-sm sm:text-[15px] font-black text-slate-900 leading-snug break-words">
                   ${Utils.escapeHtml(folder.label)}
                 </div>
                 <div class="flex items-center gap-2 flex-wrap">
                   <span class="text-[11px] font-semibold text-slate-500 tabular-nums">
-                    ${formatItemsCount(folder.visibleItems.length)}${prevDoneCount > 0 ? ` · أُنجز ${prevDoneCount}` : ''}
+                    ${formatItemsCount(folder.visibleItems.length)}${folderHoursNote}${prevDoneCount > 0 ? ` · أُنجز ${prevDoneCount}` : ''}
                   </span>
                   ${selCount > 0 ? `
                     <span class="inline-flex items-center px-2 py-0.5 rounded-full cat-pill text-[11px] font-extrabold tabular-nums whitespace-nowrap">
@@ -2005,7 +2178,7 @@ export const StudentRegistrationWizard = {
           <div class="rl-accordion-panel">
             <div class="rl-accordion-panel-inner">
               <div class="bg-[#f8fafc] p-[8px] border-t border-[#e6e9f2] space-y-[6px]">
-                ${folder.visibleItems.map(asg => this._renderRLCardRow(asg, st, rlSelectedUnits, rlTargetUnits, rlTargetHours, rlRemainingHours)).join('')}
+                ${folder.visibleItems.map(asg => this._renderRLCardRow(asg, st, rlSelectedUnits, rlTargetUnits, rlTargetHours, rlRemainingHours, { folderDefaultUnits })).join('')}
               </div>
             </div>
           </div>
@@ -2115,11 +2288,16 @@ export const StudentRegistrationWizard = {
       });
     });
 
-    // Clicking row body (outside checkbox) toggles single-line vs expanded full title in-place
+    // Clicking row body toggles extra details if present; otherwise toggles selection on enabled rows
     scopeEl.querySelectorAll('.inline-rl-row').forEach(row => {
       row.addEventListener('click', (e) => {
         if (e.target.closest('.inline-rl-chk-btn') || e.target.closest('a') || e.target.closest('button')) return;
-        this._toggleRowTitleExpand(row, st);
+        if (row.querySelector('.inline-row-extra')) {
+          this._toggleRowTitleExpand(row, st);
+          return;
+        }
+        if (row.dataset.disabled === 'true') return;
+        toggleRL(row.dataset.rowId);
       });
     });
   },
@@ -2383,6 +2561,27 @@ export const StudentRegistrationWizard = {
     }
 
     // Memorization checkbox toggle + row body tap-to-expand
+    const applyMemToggle = (id, willSelect) => {
+      if (willSelect) {
+        st.memSelected.add(id);
+        st._justCheckedMemId = id;
+      } else {
+        st.memSelected.delete(id);
+        st._justCheckedMemId = null;
+        if (st.memSelected.size < 3) {
+          st.threeMemConfirmed = false;
+        }
+      }
+      const prefersReducedMotion = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+      if (!prefersReducedMotion && typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+        try { navigator.vibrate(10); } catch (_) {}
+      }
+      st.pledgeAccepted = false;
+      st.errorMessage = '';
+      this._saveDraftNow();
+      this._renderInline(container);
+    };
+
     const toggleMem = (id) => {
       if (!id || st.previousAssignmentIds?.has(id) || st.previousMemorizationIds?.has(id)) return;
       const willSelect = !st.memSelected.has(id);
@@ -2398,20 +2597,18 @@ export const StudentRegistrationWizard = {
           );
           return;
         }
-        st.memSelected.add(id);
-        st._justCheckedMemId = id;
-      } else {
-        st.memSelected.delete(id);
-        st._justCheckedMemId = null;
+        // Prompt with confirmation popup when selecting 3 memorization texts at once in the same month
+        if (st.memSelected.size + 1 >= 3 && !st.threeMemConfirmed) {
+          this._showThreeMemWarningModal({
+            onConfirm: () => {
+              st.threeMemConfirmed = true;
+              applyMemToggle(id, true);
+            }
+          });
+          return;
+        }
       }
-      const prefersReducedMotion = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-      if (!prefersReducedMotion && typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-        try { navigator.vibrate(10); } catch (_) {}
-      }
-      st.pledgeAccepted = false;
-      st.errorMessage = '';
-      this._saveDraftNow();
-      this._renderInline(container);
+      applyMemToggle(id, willSelect);
     };
 
     container.querySelectorAll('.inline-mem-chk-btn').forEach(btn => {
@@ -2425,7 +2622,12 @@ export const StudentRegistrationWizard = {
     container.querySelectorAll('.inline-mem-row').forEach(row => {
       row.addEventListener('click', (e) => {
         if (e.target.closest('.inline-mem-chk-btn') || e.target.closest('a') || e.target.closest('button')) return;
-        this._toggleRowTitleExpand(row, st);
+        if (row.querySelector('.inline-row-extra')) {
+          this._toggleRowTitleExpand(row, st);
+          return;
+        }
+        if (row.dataset.disabled === 'true') return;
+        toggleMem(row.dataset.rowId);
       });
     });
 
@@ -2438,6 +2640,16 @@ export const StudentRegistrationWizard = {
           Utils.showToast(`يرجى إكمال قسم «${stepName}» أولاً قبل المراجعة والتأكيد`, 'info');
           goToStep(firstMissingIdx, { returnToReview: false });
         }
+        return;
+      }
+
+      if (st.memSelected.size >= 3 && !st.threeMemConfirmed) {
+        this._showThreeMemWarningModal({
+          onConfirm: () => {
+            st.threeMemConfirmed = true;
+            openReview();
+          }
+        });
         return;
       }
 

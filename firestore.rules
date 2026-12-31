@@ -94,7 +94,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'id', 'title', 'assignmentType', 'category', 'hours', 'level', 'published', 'order',
           'description', 'sourceType', 'sourceUrl',
-          'startDate', 'endDate', 'points', 'active', 'subtasks', 'updatedAt'
+          'startDate', 'endDate', 'points', 'active', 'subtasks', 'imageRequiredSubtaskIds', 'updatedAt'
         ]) &&
         data.id is string && data.id.size() <= 128 &&
         data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
@@ -112,6 +112,7 @@ service cloud.firestore {
         (!('endDate' in data) || (data.endDate is string && data.endDate.size() <= 30)) &&
         (!('active' in data) || data.active is bool) &&
         (!('subtasks' in data) || (data.subtasks is list && data.subtasks.size() <= 100)) &&
+        (!('imageRequiredSubtaskIds' in data) || (data.imageRequiredSubtaskIds is list && data.imageRequiredSubtaskIds.size() <= 100)) &&
         (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
     }
 
@@ -357,6 +358,16 @@ service cloud.firestore {
           (data.attachedSubtaskIds.size() == 0 || data.attachedSubtaskIds[0] is string)
         )) &&
         (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
+    }
+
+    // A completed subtask that requires an image must be listed in attachedSubtaskIds.
+    // One set comparison against the assignment's imageRequiredSubtaskIds (written by the supervisor app);
+    // looping over subtasks here exceeded Firestore's 1000-expression limit and blocked progress saves.
+    function allRequiredSubtaskImagesAttached(data) {
+      let asgPath = /databases/$(database)/documents/assignments/$(data.assignmentId);
+      let required = exists(asgPath) ? get(asgPath).data.get('imageRequiredSubtaskIds', []) : [];
+      let attached = data.get('attachedSubtaskIds', []);
+      return data.completedSubtaskIds.toSet().intersection(required.toSet()).difference(attached.toSet()).size() == 0;
     }
 
     function isValidPushSubscription(data) {
@@ -708,22 +719,24 @@ service cloud.firestore {
         isSupervisor() ||
         isMahadSupervisor();
 
-      // المشرف ينشئ أي سجل، والطالب المعتمد يسجل إنجاز نفسه فقط
+      // المشرف ينشئ أي سجل، والطالب المعتمد يسجل إنجاز نفسه فقط مع التحقق من إرفاق الصور المطلوبة
       allow create: if isValidId(progressId) && isValidProgress(request.resource.data) && (
         isSupervisor() || (
           isAuthenticated() &&
           request.resource.data.studentId == request.auth.uid &&
-          isRegisteredStudent()
+          isRegisteredStudent() &&
+          allRequiredSubtaskImagesAttached(request.resource.data)
         )
       );
 
-      // التعديل: المشرف، أو الطالب لنفس سجله دون إمكانية تغيير معرف الطالب أو التكليف
+      // التعديل: المشرف، أو الطالب لنفس سجله دون إمكانية تغيير معرف الطالب أو التكليف مع التحقق من الصور المطلوبة
       allow update: if isValidId(progressId) && isValidProgress(request.resource.data) && (
         isSupervisor() || (
           isAuthenticated() &&
           resource.data.studentId == request.auth.uid &&
           request.resource.data.studentId == request.auth.uid &&
-          request.resource.data.assignmentId == resource.data.assignmentId
+          request.resource.data.assignmentId == resource.data.assignmentId &&
+          allRequiredSubtaskImagesAttached(request.resource.data)
         )
       );
 

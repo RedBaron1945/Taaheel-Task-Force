@@ -50,21 +50,25 @@
   /* نظام ألوان الفئات الأربع (ألوان باردة بعيدة عن ألوان الحالة: الأخضر/العنبري/الأحمر) */
   --cat-mandatory: #1E3A8A;
   --cat-mandatory-bg: #E8EDF9;
+  --cat-mandatory-selected: #EEF2FC;
   --cat-mandatory-tint: rgba(30, 58, 138, 0.05);
   --cat-mandatory-border: rgba(30, 58, 138, 0.24);
 
   --cat-read: #0369A1;
   --cat-read-bg: #E0F2FE;
+  --cat-read-selected: #EDF8FF;
   --cat-read-tint: rgba(3, 105, 161, 0.05);
   --cat-read-border: rgba(3, 105, 161, 0.24);
 
   --cat-listen: #0F766E;
   --cat-listen-bg: #D9F5F0;
+  --cat-listen-selected: #E9FAF7;
   --cat-listen-tint: rgba(15, 118, 110, 0.05);
   --cat-listen-border: rgba(15, 118, 110, 0.24);
 
   --cat-memorize: #6D28D9;
   --cat-memorize-bg: #EDE9FE;
+  --cat-memorize-selected: #F3EEFF;
   --cat-memorize-tint: rgba(109, 40, 217, 0.05);
   --cat-memorize-border: rgba(109, 40, 217, 0.24);
 }
@@ -73,24 +77,28 @@
 .cat-theme-mandatory {
   --cat-color: var(--cat-mandatory);
   --cat-bg: var(--cat-mandatory-bg);
+  --cat-selected-bg: var(--cat-mandatory-selected);
   --cat-tint: var(--cat-mandatory-tint);
   --cat-border: var(--cat-mandatory-border);
 }
 .cat-theme-read {
   --cat-color: var(--cat-read);
   --cat-bg: var(--cat-read-bg);
+  --cat-selected-bg: var(--cat-read-selected);
   --cat-tint: var(--cat-read-tint);
   --cat-border: var(--cat-read-border);
 }
 .cat-theme-listen {
   --cat-color: var(--cat-listen);
   --cat-bg: var(--cat-listen-bg);
+  --cat-selected-bg: var(--cat-listen-selected);
   --cat-tint: var(--cat-listen-tint);
   --cat-border: var(--cat-listen-border);
 }
 .cat-theme-memorize {
   --cat-color: var(--cat-memorize);
   --cat-bg: var(--cat-memorize-bg);
+  --cat-selected-bg: var(--cat-memorize-selected);
   --cat-tint: var(--cat-memorize-tint);
   --cat-border: var(--cat-memorize-border);
 }
@@ -129,8 +137,10 @@
   background-color: var(--cat-color);
 }
 .cat-box-selected {
-  background-color: var(--cat-tint);
+  background-color: var(--cat-selected-bg, var(--cat-bg));
   border-color: var(--cat-color);
+  border-width: 1.5px;
+  box-shadow: 0 1px 4px var(--cat-border);
 }
 .cat-check-selected {
   background-color: var(--cat-color);

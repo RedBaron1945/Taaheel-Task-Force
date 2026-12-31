@@ -3,7 +3,7 @@
  * Manages assignments and their subtasks with full Cloud Firestore real-time synchronization.
  */
 
-import { Storage } from './storage.js';
+import { Storage, isDeletedStudent } from './storage.js';
 import { Utils } from './utils.js';
 import { NotificationService } from './notificationService.js';
 import { 
@@ -531,11 +531,32 @@ export const AssignmentService = {
   },
 
   /**
+   * Resolve a student's authoritative enrolled assignment IDs:
+   * prioritizes confirmed assignment_registrations doc, clears on reopened cycle,
+   * and falls back to users/{uid}.enrolledAssignmentIds.
+   */
+  getStudentEffectiveEnrolledIds(student, registration = null) {
+    if (registration && typeof registration === 'object') {
+      if (registration.reopened === true || registration.status === 'reopened') {
+        return [];
+      }
+      if (registration.status === 'confirmed' && Array.isArray(registration.allAssignmentIds)) {
+        return registration.allAssignmentIds.filter(Boolean);
+      }
+    }
+    return Array.isArray(student?.enrolledAssignmentIds)
+      ? student.enrolledAssignmentIds.filter(Boolean)
+      : [];
+  },
+
+  /**
    * Check whether a student is enrolled in a specific assignment ID
    */
-  isStudentEnrolledIn(student, assignmentId) {
-    if (!student || !assignmentId) return false;
-    return Array.isArray(student.enrolledAssignmentIds) && student.enrolledAssignmentIds.includes(assignmentId);
+  isStudentEnrolledIn(student, assignmentId, registration = null) {
+    if (!assignmentId) return false;
+    if (!student && !registration) return false;
+    const ids = this.getStudentEffectiveEnrolledIds(student, registration);
+    return ids.includes(assignmentId);
   },
 
   /**
@@ -665,23 +686,54 @@ export const AssignmentService = {
   },
 
   /**
-   * Build Map<assignmentId, Array<student>> for supervisor enrollment counts & inspection
+   * Build Map<assignmentId, Array<student>> for supervisor enrollment counts & inspection.
+   * Uses confirmed assignment_registrations (registrationsMap) as authoritative source
+   * and falls back to student.enrolledAssignmentIds when no registration doc exists.
    */
-  getEnrollmentMap(students = [], assignments = []) {
+  getEnrollmentMap(students = [], assignments = [], registrationsMap = null) {
     const map = new Map();
     (Array.isArray(assignments) ? assignments : []).forEach(a => {
       if (a?.id) map.set(a.id, []);
     });
-    (Array.isArray(students) ? students : []).forEach(st => {
-      if (!st || !Array.isArray(st.enrolledAssignmentIds)) return;
+
+    const regs = (registrationsMap && typeof registrationsMap === 'object') ? registrationsMap : {};
+    const handledStudentIds = new Set();
+
+    const addStudentAssignments = (studentObj, asgIds) => {
+      if (!studentObj || !Array.isArray(asgIds) || asgIds.length === 0) return;
       const seen = new Set();
-      st.enrolledAssignmentIds.forEach(asgId => {
+      asgIds.forEach(asgId => {
         if (!asgId || seen.has(asgId)) return;
         seen.add(asgId);
         if (!map.has(asgId)) map.set(asgId, []);
-        map.get(asgId).push(st);
+        map.get(asgId).push(studentObj);
       });
+    };
+
+    (Array.isArray(students) ? students : []).forEach(st => {
+      if (!st) return;
+      const sid = st.id || st.uid || '';
+      if (sid) handledStudentIds.add(sid);
+      const reg = (sid && regs[sid]) || (st.uid && regs[st.uid]) || null;
+      const effectiveIds = this.getStudentEffectiveEnrolledIds(st, reg);
+      addStudentAssignments(st, effectiveIds);
     });
+
+    // Include any confirmed non-deleted registrant present in registrationsMap even if not yet in local students cache
+    Object.entries(regs).forEach(([regStudentId, reg]) => {
+      if (!reg || handledStudentIds.has(regStudentId)) return;
+      if (isDeletedStudent(regStudentId)) return;
+      if (reg.status !== 'confirmed' || reg.reopened === true || !Array.isArray(reg.allAssignmentIds)) return;
+      const fallbackStudent = {
+        id: regStudentId,
+        name: reg.studentName || 'طالب مسجّل',
+        mahadId: reg.mahadId || '',
+        mahadName: reg.mahadName || '',
+        enrolledAssignmentIds: reg.allAssignmentIds
+      };
+      addStudentAssignments(fallbackStudent, reg.allAssignmentIds);
+    });
+
     return map;
   },
 
@@ -984,6 +1036,8 @@ export const AssignmentService = {
         : [],
       updatedAt: new Date().toISOString()
     };
+    // Lets Firestore rules check required images with one set comparison instead of looping over subtasks
+    payload.imageRequiredSubtaskIds = payload.subtasks.filter(st => st.allowImageUpload).map(st => st.id);
     const parsedHours = this.getAssignmentHours(asg);
     if (parsedHours !== null) {
       payload.hours = parsedHours;

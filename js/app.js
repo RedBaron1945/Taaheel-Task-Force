@@ -88,7 +88,7 @@ export const App = {
           safeMountCurrentSection(['assignments', 'hub', 'dashboard']);
         });
         const u3 = ProgressService.subscribeToProgress(() => {
-          safeMountCurrentSection(['hub', 'dashboard']);
+          safeMountCurrentSection(['students', 'hub', 'dashboard']);
         });
         const u4 = AttendanceService.subscribeToAttendance(() => {
           safeMountCurrentSection(['hub', 'dashboard']);
@@ -100,7 +100,7 @@ export const App = {
           safeMountCurrentSection(['assignments', 'hub', 'dashboard']);
         });
         const u8 = AssignmentRegistrationService.subscribeToAllRegistrations(() => {
-          safeMountCurrentSection(['assignments', 'hub', 'dashboard']);
+          safeMountCurrentSection(['students', 'assignments', 'hub', 'dashboard']);
         });
         // Exams & submissions are fetched on-demand with TTL cache when opening the exams section
         this.realtimeUnsubs.push(u1, u2, u3, u4, u7, u8);
@@ -132,6 +132,7 @@ export const App = {
         const u2 = AssignmentService.subscribeToAssignments(triggerLivePortalRefresh);
         const u3 = ProgressService.subscribeToProgress(triggerLivePortalRefresh);
         const u4 = AttendanceService.subscribeToAttendance(triggerLivePortalRefresh);
+        const u5 = AssignmentRegistrationService.subscribeToAllRegistrations(triggerLivePortalRefresh);
         const handleCrossTabStorage = (e) => {
           if (!e.key || e.key.startsWith('taheel_')) {
             triggerLivePortalRefresh();
@@ -139,7 +140,7 @@ export const App = {
         };
         window.addEventListener('storage', handleCrossTabStorage);
         const uStorage = () => window.removeEventListener('storage', handleCrossTabStorage);
-        this.realtimeUnsubs.push(u1, u2, u3, u4, uStorage);
+        this.realtimeUnsubs.push(u1, u2, u3, u4, u5, uStorage);
       } else if (user.role === 'attendance' || user.role === 'attendanceAdmin') {
         const uAtt = AttendanceService.subscribeToAttendance(() => {
           if (window.AttendanceView && typeof window.AttendanceView.refreshDataSilently === 'function') {
