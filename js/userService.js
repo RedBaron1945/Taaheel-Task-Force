@@ -12,6 +12,7 @@ import {
   getDoc, 
   setDoc, 
   getDocs, 
+  getDocsFromServer,
   query, 
   where, 
   onSnapshot, 
@@ -20,6 +21,7 @@ import {
   deleteDoc 
 } from './firebase.js';
 import { INITIAL_DATA } from './data.js';
+import { Utils } from './utils.js';
 
 const OLD_BAWAZEER_UID = '2il7BvfDzhebZOUxUG1og0pxlS53';
 const NEW_BAWAZEER_UID = '8GqPbLceefR8mfVBLzKPCMGmIUj2';
@@ -89,6 +91,32 @@ function normalizeLegacyUserRecord(userObj) {
     updated = copy;
   }
 
+  if (updated.lastLoginAt !== undefined) {
+    const normalizedLastLogin = Utils.normalizeTimestampToIso(updated.lastLoginAt);
+    if (normalizedLastLogin !== updated.lastLoginAt) {
+      const copy = { ...updated };
+      if (normalizedLastLogin) {
+        copy.lastLoginAt = normalizedLastLogin;
+      } else {
+        delete copy.lastLoginAt;
+      }
+      updated = copy;
+    }
+  }
+
+  if (updated.updatedAt !== undefined) {
+    const normalizedUpdatedAt = Utils.normalizeTimestampToIso(updated.updatedAt);
+    if (normalizedUpdatedAt !== updated.updatedAt) {
+      const copy = { ...updated };
+      if (normalizedUpdatedAt) {
+        copy.updatedAt = normalizedUpdatedAt;
+      } else {
+        delete copy.updatedAt;
+      }
+      updated = copy;
+    }
+  }
+
   return updated;
 }
 
@@ -119,11 +147,12 @@ export const UserService = {
     // 2. Merge local storage students
     localUsers.filter(u => u.role === 'student').forEach(u => {
       if (u.id === OLD_BAWAZEER_UID || isDeletedStudent(u)) return;
-      const existing = studentsMap.get(u.id) || {};
-      studentsMap.set(u.id, {
+      const cleanLocal = normalizeLegacyUserRecord(u);
+      const existing = studentsMap.get(cleanLocal.id) || {};
+      studentsMap.set(cleanLocal.id, {
         ...existing,
-        ...u,
-        phone: u.phone || existing.phone || ''
+        ...cleanLocal,
+        phone: cleanLocal.phone || existing.phone || ''
       });
     });
 
@@ -145,7 +174,10 @@ export const UserService = {
             return studentsInFlight;
           }
           const q = query(collection(db, 'users'), where('role', '==', 'student'));
-          const run = getDocs(q).finally(() => {
+          const queryPromise = forceRefresh
+            ? getDocsFromServer(q).catch(() => getDocs(q))
+            : getDocs(q);
+          const run = queryPromise.finally(() => {
             if (studentsInFlight === run) studentsInFlight = null;
           });
           studentsInFlight = run;
@@ -357,7 +389,7 @@ export const UserService = {
 
             const merged = Array.from(userMap.values());
             const studentList = merged.filter(u => u.role === 'student');
-            const newHash = JSON.stringify(studentList.map(s => `${s.id}:${s.name}:${s.mahadId}:${s.phone || ''}:${(s.enrolledAssignmentIds || []).join(',')}`));
+            const newHash = JSON.stringify(studentList.map(s => `${s.id}:${s.name}:${s.mahadId}:${s.phone || ''}:${s.lastLoginAt || ''}:${(s.enrolledAssignmentIds || []).join(',')}`));
 
             if (newHash !== lastStudentsHash) {
               lastStudentsHash = newHash;
@@ -385,7 +417,7 @@ export const UserService = {
     const handleLocalUpdate = () => {
       const allUsers = Storage.getUsers();
       const studentList = allUsers.filter(u => u.role === 'student');
-      const newHash = JSON.stringify(studentList.map(s => `${s.id}:${s.name}:${s.mahadId}:${s.phone || ''}:${(s.enrolledAssignmentIds || []).join(',')}`));
+      const newHash = JSON.stringify(studentList.map(s => `${s.id}:${s.name}:${s.mahadId}:${s.phone || ''}:${s.lastLoginAt || ''}:${(s.enrolledAssignmentIds || []).join(',')}`));
       if (newHash !== lastStudentsHash) {
         lastStudentsHash = newHash;
         if (callback) callback(studentList);
@@ -698,21 +730,21 @@ export const UserService = {
       try {
         const docSnap = await getDoc(doc(db, 'users', raw));
         if (docSnap.exists()) {
-          const remoteUser = { id: docSnap.id, ...docSnap.data() };
+          const remoteUser = normalizeLegacyUserRecord({ id: docSnap.id, ...docSnap.data() });
           Storage.addStudent(remoteUser);
           return remoteUser;
         }
         const q1 = query(collection(db, 'users'), where('email', '==', clean));
         const snap1 = await getDocs(q1);
         if (!snap1.empty) {
-          const remoteUser = { id: snap1.docs[0].id, ...snap1.docs[0].data() };
+          const remoteUser = normalizeLegacyUserRecord({ id: snap1.docs[0].id, ...snap1.docs[0].data() });
           Storage.addStudent(remoteUser);
           return remoteUser;
         }
         const q2 = query(collection(db, 'users'), where('aliases', 'array-contains', clean));
         const snap2 = await getDocs(q2);
         if (!snap2.empty) {
-          const remoteUser = { id: snap2.docs[0].id, ...snap2.docs[0].data() };
+          const remoteUser = normalizeLegacyUserRecord({ id: snap2.docs[0].id, ...snap2.docs[0].data() });
           Storage.addStudent(remoteUser);
           return remoteUser;
         }
@@ -724,7 +756,7 @@ export const UserService = {
           const dEmail = (data.email || '').toLowerCase();
           const dAliases = Array.isArray(data.aliases) ? data.aliases.map(a => a.toLowerCase()) : [];
           if (dId === clean || dId === prefix || dEmail === clean || dAliases.includes(clean) || dAliases.includes(prefix)) {
-            const remoteUser = { id: d.id, ...data };
+            const remoteUser = normalizeLegacyUserRecord({ id: d.id, ...data });
             Storage.addStudent(remoteUser);
             return remoteUser;
           }

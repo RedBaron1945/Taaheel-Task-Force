@@ -20,6 +20,7 @@ import { ProgressService } from './progressService.js';
 import { AttendanceService } from './attendanceService.js';
 import { AchievementService } from './achievementService.js';
 import { NotificationService, DEFAULT_AUTO_RULES } from './notificationService.js';
+import { ActivityLogView } from './activityLogView.js';
 import { Utils } from './utils.js';
 import { INITIAL_DATA } from './data.js';
 import * as XLSX from 'xlsx';
@@ -354,7 +355,8 @@ export const SupervisorView = {
       leaderboard: false,
       mahaden_comparison: false,
       assignments_breakdown: false,
-      statistics: false
+      statistics: false,
+      activity_log: true
     };
 
     const tiles = document.querySelectorAll('#sup-analysis-tiles .sup-analysis-tile');
@@ -362,18 +364,19 @@ export const SupervisorView = {
       const tabKey = tile.dataset.tab;
       const hasData = Boolean(avail[tabKey]);
       const isActive = hasData && this.activeTab === tabKey;
+      const spanCls = tabKey === 'activity_log' ? ' col-span-2' : '';
 
       tile.disabled = !hasData;
       if (!hasData) {
         tile.setAttribute('aria-disabled', 'true');
         tile.setAttribute('aria-expanded', 'false');
-        tile.className = 'sup-analysis-tile min-h-[60px] px-3 py-3 sm:p-3.5 rounded-2xl border border-stone-200/80 bg-stone-50/90 flex items-center justify-between gap-2 text-right transition-colors cursor-not-allowed select-none';
+        tile.className = `sup-analysis-tile${spanCls} min-h-[60px] px-3 py-3 sm:p-3.5 rounded-2xl border border-stone-200/80 bg-stone-50/90 flex items-center justify-between gap-2 text-right transition-colors cursor-not-allowed select-none`;
       } else {
         tile.removeAttribute('aria-disabled');
         tile.setAttribute('aria-expanded', isActive ? 'true' : 'false');
         tile.className = isActive
-          ? 'sup-analysis-tile group min-h-[60px] px-3 py-3 sm:p-3.5 rounded-2xl border border-blue-900 bg-blue-950/[0.03] ring-1 ring-blue-900/15 shadow-2xs flex items-center justify-between gap-2 text-right transition-all cursor-pointer'
-          : 'sup-analysis-tile group min-h-[60px] px-3 py-3 sm:p-3.5 rounded-2xl border border-stone-200 bg-white hover:border-blue-900/35 hover:shadow-xs shadow-2xs flex items-center justify-between gap-2 text-right transition-all cursor-pointer';
+          ? `sup-analysis-tile${spanCls} group min-h-[60px] px-3 py-3 sm:p-3.5 rounded-2xl border border-blue-900 bg-blue-950/[0.03] ring-1 ring-blue-900/15 shadow-2xs flex items-center justify-between gap-2 text-right transition-all cursor-pointer`
+          : `sup-analysis-tile${spanCls} group min-h-[60px] px-3 py-3 sm:p-3.5 rounded-2xl border border-stone-200 bg-white hover:border-blue-900/35 hover:shadow-xs shadow-2xs flex items-center justify-between gap-2 text-right transition-all cursor-pointer`;
       }
 
       const iconWrap = tile.querySelector('.tile-icon-wrap');
@@ -517,6 +520,19 @@ export const SupervisorView = {
               </span>
               <div class="min-w-0">
                 <span class="tile-title block text-xs sm:text-sm font-extrabold text-slate-900 leading-snug truncate">الحضور</span>
+                <span class="tile-empty-sub hidden">لا بيانات بعد</span>
+              </div>
+            </div>
+            <svg class="tile-arrow w-4 h-4 text-stone-400 group-hover:text-blue-900 shrink-0 transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"/></svg>
+          </button>
+
+          <button type="button" data-tab="activity_log" class="sup-analysis-tile col-span-2 group min-h-[60px] px-3 py-3 sm:p-3.5 rounded-2xl border border-stone-200 bg-white hover:border-blue-900/35 shadow-2xs flex items-center justify-between gap-2 text-right transition-all cursor-pointer">
+            <div class="flex items-center gap-2.5 min-w-0">
+              <span class="tile-icon-wrap w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-blue-950/[0.06] text-blue-900 flex items-center justify-center shrink-0 transition-colors" aria-hidden="true">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+              </span>
+              <div class="min-w-0">
+                <span class="tile-title block text-xs sm:text-sm font-extrabold text-slate-900 leading-snug truncate">سجل نشاط الطلبة</span>
                 <span class="tile-empty-sub hidden">لا بيانات بعد</span>
               </div>
             </div>
@@ -746,11 +762,6 @@ export const SupervisorView = {
    * all service calls resolve instantaneously from cache with 0 extra Firestore reads.
    */
   async loadAll({ forceRefresh = false } = {}) {
-    const didOneTimeReset = await AssignmentRegistrationService.runOneTimeBasilResetIfNeeded();
-    if (didOneTimeReset) {
-      forceRefresh = true;
-    }
-
     // Phase 1: Fast Cache First (0ms instant render for command room)
     const localUsers = Storage.getUsers() || [];
     const cachedStudents = localUsers.filter(u => u && u.role === 'student' && !UserService.isDeletedStudent?.(u));
@@ -874,9 +885,9 @@ export const SupervisorView = {
       const assignmentDetails = [];
 
       const studentRegDoc = (this.cachedRegistrationsMap && this.cachedRegistrationsMap[student.id]) || null;
-      if (studentRegDoc && studentRegDoc.status === 'confirmed' && studentRegDoc.reopened !== true && Array.isArray(studentRegDoc.allAssignmentIds)) {
+      if (studentRegDoc && AssignmentRegistrationService.isEffectivelyConfirmed(studentRegDoc) && Array.isArray(studentRegDoc.allAssignmentIds)) {
         student.enrolledAssignmentIds = [...studentRegDoc.allAssignmentIds];
-      } else if (studentRegDoc && (studentRegDoc.reopened === true || studentRegDoc.status === 'reopened')) {
+      } else if (studentRegDoc && AssignmentRegistrationService.isEffectivelyReopened(studentRegDoc)) {
         student.enrolledAssignmentIds = [];
       }
       const regEval = AssignmentRegistrationService.evaluateStudentState(assignments, config, studentRegDoc);
@@ -1270,7 +1281,8 @@ export const SupervisorView = {
       leaderboard: students.length > 0,
       mahaden_comparison: mahadenStats.length > 0 && students.length > 0,
       assignments_breakdown: hasProgressData || hasAchievementData || students.length > 0,
-      statistics: totalSessions > 0
+      statistics: totalSessions > 0,
+      activity_log: true
     };
 
     this.updateFollowUpBadge();
@@ -1340,7 +1352,8 @@ export const SupervisorView = {
       leaderboard: 'الترتيب العام',
       mahaden_comparison: `مقارنة المحاضن (${mahadenCount})`,
       assignments_breakdown: 'أرشيف التكاليف',
-      statistics: 'إحصائيات الحضور'
+      statistics: 'إحصائيات الحضور',
+      activity_log: 'سجل نشاط الطلبة'
     };
 
     // Sync disabled/enabled & active states of the 2x2 analysis tiles & Progress KPI card
@@ -1364,6 +1377,8 @@ export const SupervisorView = {
           this.renderMahadenComparison(content);
         } else if (this.activeTab === 'statistics') {
           this.renderStatistics(content);
+        } else if (this.activeTab === 'activity_log') {
+          ActivityLogView.render(content, { canDelete: false, showRefreshButton: true });
         }
       } else {
         backdrop.classList.add('hidden');
@@ -5297,8 +5312,8 @@ export const SupervisorView = {
 
     const canManageEnrollment = !this.isMahadPortalMode && window.App?.currentUser?.role === 'supervisor';
     const prevArchivedCount = Array.isArray(studentReg?.previousAssignmentIds) ? studentReg.previousAssignmentIds.length : 0;
-    const isReopenedReg = Boolean(studentReg && (studentReg.reopened === true || studentReg.status === 'reopened'));
-    const isConfirmedReg = Boolean(studentReg && studentReg.status === 'confirmed' && !isReopenedReg);
+    const isReopenedReg = AssignmentRegistrationService.isEffectivelyReopened(studentReg);
+    const isConfirmedReg = AssignmentRegistrationService.isEffectivelyConfirmed(studentReg);
     const isEnrolled = isConfirmedReg || (!isReopenedReg && Array.isArray(student.enrolledAssignmentIds) && student.enrolledAssignmentIds.length > 0);
 
     modalContent.innerHTML = `
@@ -5320,23 +5335,6 @@ export const SupervisorView = {
                 </span>
               ` : ''}
             </div>
-            ${canManageEnrollment && (isEnrolled || isConfirmedReg || prevArchivedCount > 0 || Boolean(studentReg)) ? `
-              <div class="flex items-center gap-1.5 flex-wrap">
-                ${(isEnrolled || isConfirmedReg) ? `
-                  <button type="button" id="sup-reset-student-enrollment-btn" class="px-2.5 py-1 rounded-lg text-[11px] font-bold border border-stone-300 bg-white hover:bg-stone-100 text-slate-700 transition-colors cursor-pointer">
-                    إعادة فتح لتعديل الدورة الحالية
-                  </button>
-                ` : ''}
-                ${isConfirmedReg ? `
-                  <button type="button" id="sup-new-cycle-student-btn" class="px-2.5 py-1 rounded-lg text-[11px] font-bold border border-blue-300 bg-blue-50 hover:bg-blue-100 text-blue-950 transition-colors cursor-pointer">
-                    أرشفة وبدء دورة جديدة للطالب
-                  </button>
-                ` : ''}
-                <button type="button" id="sup-hard-reset-student-btn" class="px-2.5 py-1 rounded-lg text-[11px] font-bold border border-rose-300 bg-rose-50 hover:bg-rose-100 text-rose-900 transition-colors cursor-pointer">
-                  محو كامل والبدء من الصفر
-                </button>
-              </div>
-            ` : ''}
           </div>
           <div class="flex items-center gap-3 shrink-0">
             <div class="text-left">
@@ -5585,54 +5583,6 @@ export const SupervisorView = {
           if (breakdownContent) this.renderAssignmentsBreakdown(breakdownContent);
         }
       });
-    });
-
-    // Hook Supervisor Reset Student Enrollment Button (edit current cycle)
-    modalContent.querySelector('#sup-reset-student-enrollment-btn')?.addEventListener('click', async () => {
-      const ok = await Utils.confirm(`هل ترغب في إعادة فتح تسجيل الدورة الحالية للطالب «${student.name}» ليتمكن من تعديل اختياراته؟`, 'إعادة فتح التعديل');
-      if (!ok) return;
-      try {
-        await AssignmentRegistrationService.reopenRegistration(student.id, { archiveAsNewCycle: false });
-        Utils.showToast('تمت إعادة فتح التسجيل للطالب بنجاح ✓', 'success');
-        await this.loadAll();
-        await this.openStudentDetailModal(student.id);
-      } catch (err) {
-        Utils.showToast(err?.message || 'تعذّر إعادة فتح التسجيل', 'error');
-      }
-    });
-
-    // Hook Supervisor Archive & Start New Cycle Button for this Student
-    modalContent.querySelector('#sup-new-cycle-student-btn')?.addEventListener('click', async () => {
-      const ok = await Utils.confirm(
-        `سيتم أرشفة تكاليف الدورة الحالية للطالب «${student.name}» بشكل دائم وإقفالها فلا يختارها مجدداً، ثم فتح دورة تسجيل جديدة له لاختيار تكاليف جديدة من القائمة. هل تريد المتابعة؟`,
-        'بدء دورة تسجيل جديدة للطالب'
-      );
-      if (!ok) return;
-      try {
-        await AssignmentRegistrationService.startNewCycleForStudent(student.id, studentReg);
-        Utils.showToast('تمت أرشفة الدورة السابقة وفتح دورة تسجيل جديدة للطالب ✓', 'success');
-        await this.loadAll();
-        await this.openStudentDetailModal(student.id);
-      } catch (err) {
-        Utils.showToast(err?.message || 'تعذّر بدء دورة جديدة للطالب', 'error');
-      }
-    });
-
-    // Hook Supervisor Full From-Scratch Reset Button (wipes registration, archived history, and task progress)
-    modalContent.querySelector('#sup-hard-reset-student-btn')?.addEventListener('click', async () => {
-      const ok = await Utils.confirm(
-        `سيتم محو جميع اختيارات الطالب «${student.name}» السابقة والحالية، وسجل الدورات المؤرشفة، وإنجاز المهام والمرفقات نهائياً لإعادته من الصفر تماماً (الدورة الأولى). هل أنت متأكد؟`,
-        'محو كامل والبدء من الصفر'
-      );
-      if (!ok) return;
-      try {
-        await AssignmentRegistrationService.resetStudentRegistrationFromScratch(student.id);
-        Utils.showToast(`تم محو اختيارات «${student.name}» وإعادته من الصفر بنجاح ✓`, 'success');
-        await this.loadAll({ forceRefresh: true });
-        await this.openStudentDetailModal(student.id);
-      } catch (err) {
-        Utils.showToast(err?.message || 'تعذّر محو اختيارات الطالب', 'error');
-      }
     });
 
     // Hook Absence Dates Dropdown Toggle
@@ -8393,11 +8343,6 @@ export const SupervisorView = {
                       : ''}
                   </div>
                 </div>
-                ${currentTab === 'registered' ? `
-                  <button type="button" class="btn-reopen-student-reg px-2.5 py-1 text-[11px] font-bold text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded-lg cursor-pointer shrink-0" data-student-id="${st.id}" data-student-name="${Utils.escapeHtml(st.name || '')}">
-                    إعادة فتح
-                  </button>
-                ` : ''}
               </div>
             `).join('')}
           </div>
@@ -8409,22 +8354,6 @@ export const SupervisorView = {
         btn.addEventListener('click', () => {
           currentTab = btn.dataset.regTab;
           renderBody();
-        });
-      });
-      modal.querySelectorAll('.btn-reopen-student-reg').forEach(btn => {
-        btn.addEventListener('click', async () => {
-          const sid = btn.dataset.studentId;
-          const sname = btn.dataset.studentName;
-          const ok = await Utils.confirm(`إعادة فتح اختيار التكاليف للطالب «${sname}»؟`, 'إعادة فتح التسجيل');
-          if (!ok) return;
-          try {
-            await UserService.resetStudentEnrollment(sid);
-            Utils.showToast('تمت إعادة فتح التسجيل للطالب ✓', 'success');
-            await this.loadAll();
-            renderBody();
-          } catch (err) {
-            Utils.showToast(err?.message || 'تعذّر إعادة فتح التسجيل', 'error');
-          }
         });
       });
     };

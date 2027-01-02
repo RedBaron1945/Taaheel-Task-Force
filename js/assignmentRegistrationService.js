@@ -15,13 +15,17 @@ import {
   doc,
   setDoc,
   getDoc,
+  getDocFromServer,
   getDocs,
+  getDocsFromServer,
   deleteDoc,
   onSnapshot
 } from './firebase.js';
 import { AssignmentService } from './assignmentService.js';
 import { UserService } from './userService.js';
 import { ProgressService } from './progressService.js';
+import { TechSupportService } from './techSupportService.js';
+import { ActivityLogService, ACTIVITY_TYPES } from './activityLogService.js';
 
 const CONFIG_CACHE_KEY = 'taheel_assignments_config_v2';
 const REGS_ALL_CACHE_KEY = 'taheel_assignment_regs_all_v2';
@@ -48,10 +52,8 @@ const CONFIG_TTL_MS = 120000;
 const SINGLE_REG_TTL_MS = 60000;
 const ALL_REGS_TTL_MS = 45000;
 
-const BASIL_STUDENT_UID = 'tpNwAC13RsZs3RB7hfBRefwzedH2';
 const BASIL_RESET_SENTINEL_ID = 'migration_reset_basil_v1';
 const BASIL_RESET_LOCAL_FLAG = 'taheel_mig_reset_basil_v1';
-const BASIL_RESET_AUTHORIZED_UIDS = ['O83e55HQuyajVh3Ji4FJltobyg63', 'tpNwAC13RsZs3RB7hfBRefwzedH2'];
 let basilResetInFlight = null;
 
 function withTimeout(promise, ms = WRITE_TIMEOUT_MS, message = 'انتهت مهلة الاتصال بالخادم، تم حفظ اختياراتك محلياً ويمكنك إعادة المحاولة.') {
@@ -215,6 +217,7 @@ export const AssignmentRegistrationService = {
         mandatoryIds: Array.isArray(draft.mandatoryIds) ? draft.mandatoryIds : [],
         readingListeningIds: Array.isArray(draft.readingListeningIds) ? draft.readingListeningIds : [],
         memorizationIds: Array.isArray(draft.memorizationIds) ? draft.memorizationIds : [],
+        reopenToken: String(draft.reopenToken || ''),
         savedAt: new Date().toISOString()
       }));
     } catch (_) {}
@@ -282,14 +285,39 @@ export const AssignmentRegistrationService = {
       return singleRegInFlight[studentId];
     }
     const run = (async () => {
+      const docRef = doc(db, 'assignment_registrations', studentId);
       try {
-        const snap = await getDoc(doc(db, 'assignment_registrations', studentId));
-        singleRegLastFetchedAt[studentId] = Date.now();
+        const snap = forceRefresh
+          ? await getDocFromServer(docRef)
+          : await getDoc(docRef);
+
         if (snap.exists()) {
+          singleRegLastFetchedAt[studentId] = Date.now();
           const data = { studentId: snap.id, ...snap.data() };
           this._cacheStudentRegistration(studentId, data);
           return data;
         }
+
+        // Never trust an IndexedDB cache-only miss (snap.exists() === false && fromCache === true)
+        // or wipe a locally cached registration without explicit server confirmation.
+        if (snap.metadata?.fromCache || cached) {
+          try {
+            const serverSnap = await getDocFromServer(docRef);
+            singleRegLastFetchedAt[studentId] = Date.now();
+            if (serverSnap.exists()) {
+              const serverData = { studentId: serverSnap.id, ...serverSnap.data() };
+              this._cacheStudentRegistration(studentId, serverData);
+              return serverData;
+            }
+            this._cacheStudentRegistration(studentId, null);
+            return null;
+          } catch (serverErr) {
+            console.warn('getStudentRegistration server verification notice:', serverErr);
+            return cached;
+          }
+        }
+
+        singleRegLastFetchedAt[studentId] = Date.now();
         this._cacheStudentRegistration(studentId, null);
         return null;
       } catch (err) {
@@ -316,8 +344,23 @@ export const AssignmentRegistrationService = {
     }
     const run = (async () => {
       try {
-        const snap = await getDocs(collection(db, 'assignment_registrations'));
-        allRegsLastFetchedAt = Date.now();
+        const colRef = collection(db, 'assignment_registrations');
+        let snap;
+        if (forceRefresh) {
+          try {
+            snap = await getDocsFromServer(colRef);
+          } catch (_) {
+            snap = await getDocs(colRef);
+          }
+        } else {
+          snap = await getDocs(colRef);
+        }
+        if (snap.empty && snap.metadata?.fromCache && Object.keys(cached).length > 0) {
+          return cached;
+        }
+        if (!snap.metadata?.fromCache) {
+          allRegsLastFetchedAt = Date.now();
+        }
         const result = {};
         snap.forEach(d => {
           result[d.id] = { studentId: d.id, ...d.data() };
@@ -346,11 +389,31 @@ export const AssignmentRegistrationService = {
     singleRegUnsub = onSnapshot(
       doc(db, 'assignment_registrations', studentId),
       (snap) => {
-        const reg = snap.exists() ? { studentId: snap.id, ...snap.data() } : null;
-        singleRegLiveUid = studentId;
-        singleRegLastFetchedAt[studentId] = Date.now();
+        const fromCache = Boolean(snap.metadata?.fromCache);
+        if (!snap.exists()) {
+          // Ignore cache-only empty snapshots (e.g., new device, iOS cache eviction, or transient offline)
+          // so an already-registered student is never falsely kicked back to the registration wizard.
+          if (fromCache) {
+            return;
+          }
+          singleRegLiveUid = studentId;
+          singleRegLastFetchedAt[studentId] = Date.now();
+          this._cacheStudentRegistration(studentId, null);
+          const nextHash = 'null';
+          if (nextHash !== lastHash) {
+            lastHash = nextHash;
+            if (callback) callback(null);
+          }
+          return;
+        }
+
+        const reg = { studentId: snap.id, ...snap.data() };
+        if (!fromCache) {
+          singleRegLiveUid = studentId;
+          singleRegLastFetchedAt[studentId] = Date.now();
+        }
         this._cacheStudentRegistration(studentId, reg);
-        const nextHash = JSON.stringify(reg || null);
+        const nextHash = JSON.stringify(reg);
         if (nextHash !== lastHash) {
           lastHash = nextHash;
           if (callback) callback(reg);
@@ -380,12 +443,18 @@ export const AssignmentRegistrationService = {
     allRegsUnsub = onSnapshot(
       collection(db, 'assignment_registrations'),
       (snap) => {
+        const fromCache = Boolean(snap.metadata?.fromCache);
+        if (snap.empty && fromCache) {
+          return;
+        }
         const mapObj = {};
         snap.forEach(d => {
           mapObj[d.id] = { studentId: d.id, ...d.data() };
         });
-        allRegsLiveSynced = true;
-        allRegsLastFetchedAt = Date.now();
+        if (!fromCache) {
+          allRegsLiveSynced = true;
+          allRegsLastFetchedAt = Date.now();
+        }
         this._cacheAllRegistrations(mapObj);
         const nextHash = JSON.stringify(
           Object.values(mapObj).map(r => `${r.studentId}:${r.status}:${r.reopened}:${r.cycleNumber || 1}:${r.updatedAt || ''}`)
@@ -444,10 +513,60 @@ export const AssignmentRegistrationService = {
   },
 
   /**
+   * Resolve reopen deadline epoch milliseconds (or null if no deadline set)
+   */
+  getReopenExpiresAtMs(registration) {
+    if (!registration || typeof registration !== 'object') return null;
+    if (typeof registration.reopenExpiresAtMs === 'number' && Number.isFinite(registration.reopenExpiresAtMs) && registration.reopenExpiresAtMs > 0) {
+      return registration.reopenExpiresAtMs;
+    }
+    if (registration.reopenExpiresAt) {
+      const parsed = new Date(registration.reopenExpiresAt).getTime();
+      if (Number.isFinite(parsed) && parsed > 0) return parsed;
+    }
+    return null;
+  },
+
+  /**
+   * True when a current-cycle reopen window had a deadline that has now passed
+   * and the student still has their previously confirmed choices stored intact.
+   */
+  isReopenExpired(registration, nowMs = Date.now()) {
+    if (!registration || typeof registration !== 'object') return false;
+    const rawReopened = Boolean(registration.reopened === true || registration.status === 'reopened');
+    if (!rawReopened) return false;
+    if (registration.isNewCycle === true) return false;
+    const expiresMs = this.getReopenExpiresAtMs(registration);
+    if (!expiresMs) return false;
+    const hasSavedChoices = Array.isArray(registration.allAssignmentIds) && registration.allAssignmentIds.length > 0;
+    return hasSavedChoices && nowMs > expiresMs;
+  },
+
+  /**
+   * True when the student is actively allowed to edit/register in a reopened window.
+   */
+  isEffectivelyReopened(registration, nowMs = Date.now()) {
+    if (!registration || typeof registration !== 'object') return false;
+    const rawReopened = Boolean(registration.reopened === true || registration.status === 'reopened');
+    if (!rawReopened) return false;
+    return !this.isReopenExpired(registration, nowMs);
+  },
+
+  /**
+   * True when the registration is confirmed OR its current-cycle reopen deadline expired
+   * without edits (so previous choices remain locked and unchanged).
+   */
+  isEffectivelyConfirmed(registration, nowMs = Date.now()) {
+    if (!registration || typeof registration !== 'object') return false;
+    if (registration.status === 'confirmed' && registration.reopened !== true) return true;
+    return this.isReopenExpired(registration, nowMs);
+  },
+
+  /**
    * Evaluate a student's registration status:
-   * - 'not_registered': no confirmed registration yet (or reopened by supervisor)
+   * - 'not_registered': no confirmed registration yet (or actively reopened by support)
    * - 'missing_new_mandatory': confirmed registration exists, but supervisor added new mandatory assignment(s)
-   * - 'registered': confirmed registration & has all current mandatory assignments
+   * - 'registered': confirmed registration (or auto-closed after reopen deadline) & has all current mandatory assignments
    */
   evaluateStudentState(allAssignments = [], config = null, registration = null) {
     const catalog = this.partitionCatalog(allAssignments);
@@ -455,8 +574,22 @@ export const AssignmentRegistrationService = {
     const requiredMemHours = null;
 
     const hasDoc = Boolean(registration && typeof registration === 'object');
-    const isReopened = Boolean(hasDoc && (registration.reopened === true || registration.status === 'reopened'));
-    const isConfirmed = Boolean(hasDoc && registration.status === 'confirmed' && !isReopened);
+    const autoClosedAfterDeadline = Boolean(hasDoc && this.isReopenExpired(registration));
+    const isReopened = Boolean(hasDoc && this.isEffectivelyReopened(registration));
+    const isConfirmed = Boolean(hasDoc && this.isEffectivelyConfirmed(registration));
+    const reopenExpiresAtMs = isReopened ? this.getReopenExpiresAtMs(registration) : null;
+    const reopenExpiresAt = reopenExpiresAtMs ? new Date(reopenExpiresAtMs).toISOString() : null;
+    const effectiveRegistration = autoClosedAfterDeadline
+      ? {
+          ...registration,
+          status: 'confirmed',
+          reopened: false,
+          reopenExpiresAt: null,
+          reopenExpiresAtMs: null,
+          _autoClosedAfterDeadline: true
+        }
+      : (hasDoc ? registration : null);
+
     const previousAssignmentIds = Array.isArray(registration?.previousAssignmentIds)
       ? Array.from(new Set(registration.previousAssignmentIds.filter(Boolean)))
       : [];
@@ -464,7 +597,7 @@ export const AssignmentRegistrationService = {
       ? Array.from(new Set(registration.previousMemorizationIds.filter(Boolean)))
       : [];
     const cycleNumber = Number(registration?.cycleNumber) >= 1 ? Math.floor(Number(registration.cycleNumber)) : 1;
-    const isNewCycle = Boolean(registration?.isNewCycle);
+    const isNewCycle = Boolean(registration?.isNewCycle && isReopened);
 
     if (!isConfirmed) {
       return {
@@ -472,6 +605,9 @@ export const AssignmentRegistrationService = {
         statusLabel: 'لم يسجّل',
         isReopened,
         isNewCycle,
+        reopenExpiresAt,
+        reopenExpiresAtMs,
+        autoClosedAfterDeadline: false,
         cycleNumber,
         previousAssignmentIds,
         previousMemorizationIds,
@@ -479,11 +615,11 @@ export const AssignmentRegistrationService = {
         requiredReadingListeningHours,
         requiredMemHours,
         missingMandatory: catalog.mandatory,
-        registration: hasDoc ? registration : null
+        registration: effectiveRegistration
       };
     }
 
-    const registeredMandatoryIds = new Set(Array.isArray(registration.mandatoryIds) ? registration.mandatoryIds : []);
+    const registeredMandatoryIds = new Set(Array.isArray(effectiveRegistration.mandatoryIds) ? effectiveRegistration.mandatoryIds : []);
     const missingMandatory = catalog.mandatory.filter(m => !registeredMandatoryIds.has(m.id));
 
     if (missingMandatory.length > 0) {
@@ -492,6 +628,9 @@ export const AssignmentRegistrationService = {
         statusLabel: 'سجّلوا وينقصهم تكليف من المسار الإلزامي',
         isReopened: false,
         isNewCycle: false,
+        reopenExpiresAt: null,
+        reopenExpiresAtMs: null,
+        autoClosedAfterDeadline,
         cycleNumber,
         previousAssignmentIds,
         previousMemorizationIds,
@@ -499,7 +638,7 @@ export const AssignmentRegistrationService = {
         requiredReadingListeningHours,
         requiredMemHours,
         missingMandatory,
-        registration
+        registration: effectiveRegistration
       };
     }
 
@@ -508,6 +647,9 @@ export const AssignmentRegistrationService = {
       statusLabel: 'مكتمل',
       isReopened: false,
       isNewCycle: false,
+      reopenExpiresAt: null,
+      reopenExpiresAtMs: null,
+      autoClosedAfterDeadline,
       cycleNumber,
       previousAssignmentIds,
       previousMemorizationIds,
@@ -515,7 +657,7 @@ export const AssignmentRegistrationService = {
       requiredReadingListeningHours,
       requiredMemHours,
       missingMandatory: [],
-      registration
+      registration: effectiveRegistration
     };
   },
 
@@ -556,6 +698,13 @@ export const AssignmentRegistrationService = {
     const uid = this.getEffectiveStudentUid(student);
     if (!uid || !auth.currentUser || auth.currentUser.uid !== uid) {
       throw new Error('تعذّر التحقق من جلسة حسابك. يرجى إعادة تسجيل الدخول والمحاولة مجدداً.');
+    }
+
+    // If the timed reopen window expired before the student submitted, lock & keep previous choices untouched
+    if (existingRegistration && this.isReopenExpired(existingRegistration)) {
+      this.clearDraft(uid);
+      window.dispatchEvent(new CustomEvent('assignment-registration-updated', { detail: existingRegistration }));
+      throw new Error('انتهت مهلة التعديل وأُغلق التسجيل تلقائياً، وبقيت اختياراتك السابقة كما هي دون تغيير.');
     }
 
     const catalog = this.partitionCatalog(allAssignments);
@@ -666,6 +815,8 @@ export const AssignmentRegistrationService = {
       status: 'confirmed',
       reopened: false,
       isNewCycle: false,
+      reopenExpiresAt: null,
+      reopenExpiresAtMs: null,
       cycleNumber,
       previousAssignmentIds,
       previousMemorizationIds,
@@ -681,43 +832,114 @@ export const AssignmentRegistrationService = {
       memorizationTotalHours,
       requiredReadingListeningHours: reqRL,
       requiredMemorizationHours: 0,
-      registeredAt: existingRegistration?.registeredAt && existingRegistration?.reopened !== true
+      registeredAt: existingRegistration?.registeredAt && existingRegistration?.isNewCycle !== true
         ? existingRegistration.registeredAt
         : nowIso,
       updatedAt: nowIso
     };
 
     // Confirmed server write to assignment_registrations/{uid}
-    const writeRegistrationDoc = () => withTimeout(
-      setDoc(doc(db, 'assignment_registrations', uid), payload),
+    const writeRegistrationDoc = (docPayload = payload) => withTimeout(
+      setDoc(doc(db, 'assignment_registrations', uid), docPayload),
       WRITE_TIMEOUT_MS,
       'انقطع الاتصال قبل تأكيد الحفظ في الخادم. اختياراتك محفوظة محلياً ويمكنك إعادة المحاولة الآن.'
     );
 
+    let finalPayload = payload;
     try {
-      await writeRegistrationDoc();
+      await writeRegistrationDoc(finalPayload);
     } catch (err) {
       if (err?.code === 'permission-denied') {
         let retriedAndSucceeded = false;
+
+        // 1. Check authoritative server registration first:
+        //    - If already confirmed (e.g. stale cache falsely showed wizard), recover seamlessly!
+        //    - If reopened with a newer cycleNumber/previousAssignmentIds than local state had, sync & retry!
         try {
-          const userDocRef = doc(db, 'users', uid);
-          const userSnap = await getDoc(userDocRef);
-          if (!userSnap.exists()) {
-            const healPayload = {
-              id: uid,
-              name: String(student?.name || '').trim().slice(0, 120),
-              email: String(auth.currentUser?.email || student?.email || '').trim().slice(0, 120),
-              role: 'student',
-              mahadId: String(student?.mahadId || '').trim().slice(0, 80),
-              mahadName: String(student?.mahadName || '').trim().slice(0, 120),
-              createdAt: String(student?.createdAt || nowIso).slice(0, 64),
-              updatedAt: nowIso
-            };
-            await setDoc(userDocRef, healPayload, { merge: true });
-            await writeRegistrationDoc();
-            retriedAndSucceeded = true;
+          const serverRegSnap = await getDocFromServer(doc(db, 'assignment_registrations', uid));
+          if (serverRegSnap.exists()) {
+            const serverReg = { studentId: serverRegSnap.id, ...serverRegSnap.data() };
+            if (this.isReopenExpired(serverReg)) {
+              singleRegLastFetchedAt[uid] = Date.now();
+              this._cacheStudentRegistration(uid, serverReg);
+              this.clearDraft(uid);
+              window.dispatchEvent(new CustomEvent('assignment-registration-updated', { detail: serverReg }));
+              throw new Error('انتهت مهلة التعديل وأُغلق التسجيل تلقائياً، وبقيت اختياراتك السابقة كما هي دون تغيير.');
+            }
+
+            if (serverReg.status === 'confirmed' && serverReg.reopened !== true) {
+              singleRegLastFetchedAt[uid] = Date.now();
+              this._cacheStudentRegistration(uid, serverReg);
+              this.clearDraft(uid);
+              window.dispatchEvent(new CustomEvent('assignment-registration-updated', { detail: serverReg }));
+              return { ...serverReg, _recoveredExisting: true };
+            }
+
+            if (this.isEffectivelyReopened(serverReg)) {
+              const serverPrevIds = Array.isArray(serverReg.previousAssignmentIds)
+                ? Array.from(new Set(serverReg.previousAssignmentIds.filter(Boolean))).slice(0, 200)
+                : [];
+              const serverPrevMemIds = Array.isArray(serverReg.previousMemorizationIds)
+                ? Array.from(new Set(serverReg.previousMemorizationIds.filter(Boolean))).slice(0, 50)
+                : [];
+              const serverCycle = Number(serverReg.cycleNumber) >= 1
+                ? Math.min(100, Math.floor(Number(serverReg.cycleNumber)))
+                : 1;
+
+              if (serverPrevIds.length > 0) {
+                const prevSet = new Set(serverPrevIds);
+                if (uniqueRLIds.some(id => prevSet.has(id)) || uniqueMemIds.some(id => prevSet.has(id))) {
+                  this._cacheStudentRegistration(uid, serverReg);
+                  throw new Error('لا يمكن اختيار تكليف سبق تسجيله أو إنجازه في دورة سابقة. يرجى تحديث الصفحة ومراجعة اختياراتك.');
+                }
+              }
+              if (uniqueMemIds.length > 0 && serverPrevMemIds.length + uniqueMemIds.length > maxMemCount) {
+                this._cacheStudentRegistration(uid, serverReg);
+                throw new Error(`الحد الأقصى للمحفوظ هو ${maxMemCount} متون إجمالاً على مدى مرحلة التأهيل.`);
+              }
+
+              finalPayload = {
+                ...payload,
+                cycleNumber: serverCycle,
+                previousAssignmentIds: serverPrevIds,
+                previousMemorizationIds: serverPrevMemIds
+              };
+              await writeRegistrationDoc(finalPayload);
+              retriedAndSucceeded = true;
+            }
           }
-        } catch (_) {}
+        } catch (regCheckErr) {
+          if (regCheckErr?.message && (
+            regCheckErr.message.includes('دورة سابقة') ||
+            regCheckErr.message.includes('الحد الأقصى للمحفوظ') ||
+            regCheckErr.message.includes('انتهت مهلة التعديل')
+          )) {
+            throw regCheckErr;
+          }
+        }
+
+        // 2. Self-heal missing users/{uid} document if student profile wasn't persisted yet
+        if (!retriedAndSucceeded) {
+          try {
+            const userDocRef = doc(db, 'users', uid);
+            const userSnap = await getDocFromServer(userDocRef);
+            if (!userSnap.exists()) {
+              const healPayload = {
+                id: uid,
+                name: String(student?.name || '').trim().slice(0, 120),
+                email: String(auth.currentUser?.email || student?.email || '').trim().slice(0, 120),
+                role: 'student',
+                mahadId: String(student?.mahadId || '').trim().slice(0, 80),
+                mahadName: String(student?.mahadName || '').trim().slice(0, 120),
+                createdAt: String(student?.createdAt || nowIso).slice(0, 64),
+                updatedAt: nowIso
+              };
+              await setDoc(userDocRef, healPayload, { merge: true });
+              await writeRegistrationDoc(finalPayload);
+              retriedAndSucceeded = true;
+            }
+          } catch (_) {}
+        }
 
         if (!retriedAndSucceeded) {
           try {
@@ -729,16 +951,28 @@ export const AssignmentRegistrationService = {
           } catch (cfgErr) {
             if (cfgErr?.message && cfgErr.message.includes('نصاب ساعات')) throw cfgErr;
           }
+          TechSupportService.logError({
+            category: 'registration',
+            code: err?.code || 'permission-denied',
+            message: err?.message || 'Registration confirmation rejected by server',
+            context: `studentId=${uid} cycle=${cycleNumber} rlHours=${readingListeningTotalHours}`
+          });
           throw new Error('تعذّر اعتماد التسجيل في الخادم بسبب صلاحيات الحفظ أو وجود تسجيل سابق مؤكد. يرجى تحديث الصفحة والمحاولة مجدداً (اختياراتك محفوظة محلياً).');
         }
       } else {
+        TechSupportService.logError({
+          category: 'registration',
+          code: err?.code || 'registration_error',
+          message: err?.message || 'Registration confirmation failed',
+          context: `studentId=${uid} cycle=${cycleNumber}`
+        });
         throw err;
       }
     }
 
     // Save permanent per-cycle archive snapshot to assignment_registrations/{uid}/history/cycle_{cycleNumber}
     try {
-      await this._writeCycleHistoryEntry(uid, payload, nowIso);
+      await this._writeCycleHistoryEntry(uid, finalPayload, nowIso);
     } catch (histErr) {
       console.warn('Non-blocking registration cycle history archive notice:', histErr);
     }
@@ -752,10 +986,32 @@ export const AssignmentRegistrationService = {
 
     // Only AFTER Firestore confirms do we cache & clear local draft
     singleRegLastFetchedAt[uid] = Date.now();
-    this._cacheStudentRegistration(uid, payload);
+    this._cacheStudentRegistration(uid, finalPayload);
     this.clearDraft(uid);
-    window.dispatchEvent(new CustomEvent('assignment-registration-updated', { detail: payload }));
-    return payload;
+    window.dispatchEvent(new CustomEvent('assignment-registration-updated', { detail: finalPayload }));
+
+    const isUpdateExisting = Boolean(
+      existingRegistration &&
+      existingRegistration.isNewCycle !== true &&
+      (existingRegistration.reopened === true || existingRegistration.status === 'confirmed')
+    );
+    const mCount = (finalPayload.mandatoryIds || []).length;
+    const rlCount = (finalPayload.readingListeningIds || []).length;
+    const memCount = (finalPayload.memorizationIds || []).length;
+    const rlHoursText = AssignmentService.formatHoursNumber(finalPayload.readingListeningTotalHours || 0);
+    const regCycle = finalPayload.cycleNumber || 1;
+    ActivityLogService.logActivity({
+      studentId: uid,
+      student,
+      actorRole: 'student',
+      type: isUpdateExisting ? ACTIVITY_TYPES.REGISTRATION_UPDATED : ACTIVITY_TYPES.REGISTRATION_CONFIRMED,
+      title: isUpdateExisting
+        ? `حدّث تسجيل تكاليفه (الدورة ${regCycle})`
+        : `سجّل تكاليفه (الدورة ${regCycle})`,
+      details: `إجباري: ${mCount} · مقروء ومسموع: ${rlCount} (${rlHoursText} س) · محفوظ: ${memCount}`
+    }).catch(() => {});
+
+    return finalPayload;
   },
 
   /**
@@ -824,7 +1080,7 @@ export const AssignmentRegistrationService = {
     if (!uid || !auth.currentUser || auth.currentUser.uid !== uid) {
       throw new Error('تعذّر التحقق من جلسة حسابك.');
     }
-    if (!existingRegistration || existingRegistration.status !== 'confirmed') {
+    if (!existingRegistration || !this.isEffectivelyConfirmed(existingRegistration)) {
       throw new Error('لم يتم العثور على تسجيل سابق مؤكد.');
     }
 
@@ -879,6 +1135,8 @@ export const AssignmentRegistrationService = {
       status: 'confirmed',
       reopened: false,
       isNewCycle: false,
+      reopenExpiresAt: null,
+      reopenExpiresAtMs: null,
       cycleNumber,
       previousAssignmentIds,
       previousMemorizationIds,
@@ -927,7 +1185,7 @@ export const AssignmentRegistrationService = {
    * All Reading, Listening, and Memorization assignments chosen in the finished cycle are permanently
    * recorded in `previousAssignmentIds` (and in `history/cycle_N`) so they cannot be picked again.
    */
-  async startNewCycleForStudent(studentId, existingSnapshot = null) {
+  async startNewCycleForStudent(studentId, existingSnapshot = null, { skipAuditLog = false } = {}) {
     if (!studentId) throw new Error('معرّف الطالب غير صالح.');
     if (!auth.currentUser) throw new Error('يجب تسجيل الدخول كمشرف.');
 
@@ -940,8 +1198,8 @@ export const AssignmentRegistrationService = {
       existing = snap.data();
     }
 
-    // Only archive & advance when the student actually confirmed their current cycle
-    if (existing.status !== 'confirmed' || existing.reopened === true) {
+    // Only archive & advance when the student actually confirmed their current cycle (or expired reopen kept choices)
+    if (!this.isEffectivelyConfirmed(existing)) {
       return false;
     }
 
@@ -971,6 +1229,8 @@ export const AssignmentRegistrationService = {
       reopened: true,
       isNewCycle: true,
       reopenedAt: nowIso,
+      reopenExpiresAt: null,
+      reopenExpiresAtMs: null,
       cycleNumber: nextCycle,
       previousAssignmentIds: nextPreviousAssignmentIds,
       previousMemorizationIds: nextPreviousMemorizationIds,
@@ -996,47 +1256,102 @@ export const AssignmentRegistrationService = {
     }
 
     window.dispatchEvent(new CustomEvent('assignment-registration-reopened', { detail: { studentId, isNewCycle: true } }));
+    if (!skipAuditLog) {
+      TechSupportService.logSupportAction({
+        action: 'أرشفة وبدء دورة جديدة',
+        targetStudentId: studentId,
+        targetStudentName: existing.studentName || '',
+        details: `الدورة السابقة #${currentCycle} ← الدورة الجديدة #${nextCycle}`
+      });
+    }
     return true;
   },
 
   /**
-   * Supervisor batch action: Archive every currently confirmed student registration
+   * Tech Support batch action: Archive & start a new cycle for specific selected students.
+   */
+  async startNewCycleForStudents(studentIds = [], registrationsMap = null) {
+    if (!auth.currentUser) throw new Error('يجب تسجيل الدخول بحساب الدعم الفني.');
+    const ids = Array.from(new Set((studentIds || []).filter(Boolean)));
+    const mapObj = registrationsMap || await this.getAllRegistrations({ forceRefresh: true });
+    let archivedCount = 0;
+    for (const studentId of ids) {
+      const reg = mapObj?.[studentId];
+      if (!this.isEffectivelyConfirmed(reg)) continue;
+      const ok = await this.startNewCycleForStudent(studentId, reg);
+      if (ok) archivedCount++;
+    }
+    return { archivedCount, totalChecked: ids.length };
+  },
+
+  /**
+   * Tech Support batch action: Archive every currently confirmed student registration
    * and open a brand-new registration cycle for all students.
    */
   async startNewCycleForAllStudents(registrationsMap = null) {
-    if (!auth.currentUser) throw new Error('يجب تسجيل الدخول كمشرف.');
-    const mapObj = registrationsMap || await this.getAllRegistrations();
+    if (!auth.currentUser) throw new Error('يجب تسجيل الدخول بحساب الدعم الفني.');
+    const mapObj = registrationsMap || await this.getAllRegistrations({ forceRefresh: true });
     const confirmedEntries = Object.entries(mapObj || {}).filter(
-      ([, reg]) => reg && reg.status === 'confirmed' && reg.reopened !== true
+      ([, reg]) => this.isEffectivelyConfirmed(reg)
     );
 
     let archivedCount = 0;
     for (const [studentId, reg] of confirmedEntries) {
-      const ok = await this.startNewCycleForStudent(studentId, reg);
+      const ok = await this.startNewCycleForStudent(studentId, reg, { skipAuditLog: true });
       if (ok) archivedCount++;
     }
+
+    TechSupportService.logSupportAction({
+      action: 'أرشفة وبدء دورة جديدة للجميع',
+      details: `تمت أرشفة وفتح دورة جديدة لـ ${archivedCount} طالب`
+    });
 
     return { archivedCount, totalChecked: confirmedEntries.length };
   },
 
   /**
-   * Supervisor action: reopen registration for a student
-   * - archiveAsNewCycle = false (default): lets student edit their CURRENT cycle without locking current choices
+   * Normalize optional reopen deadline input (ISO string, Date, or epoch ms) into { iso, ms }
+   */
+  _normalizeReopenDeadline(reopenExpiresAt = null) {
+    if (!reopenExpiresAt) return { iso: null, ms: null };
+    const ms = typeof reopenExpiresAt === 'number'
+      ? reopenExpiresAt
+      : (reopenExpiresAt instanceof Date ? reopenExpiresAt.getTime() : new Date(reopenExpiresAt).getTime());
+    if (!Number.isFinite(ms) || ms <= Date.now()) {
+      return { iso: null, ms: null };
+    }
+    const roundedMs = Math.floor(ms);
+    return { iso: new Date(roundedMs).toISOString(), ms: roundedMs };
+  },
+
+  /**
+   * Tech Support action: reopen registration for a student
+   * - archiveAsNewCycle = false (default): lets student edit their CURRENT cycle without locking current choices.
+   *   Keeps previous choices intact so if a deadline (`reopenExpiresAt`) passes without edits, editing closes
+   *   automatically and the student's previous choices remain completely unchanged.
    * - archiveAsNewCycle = true: archives current cycle into history & locks its choices as previously completed
    */
-  async reopenRegistration(studentId, { archiveAsNewCycle = false } = {}) {
+  async reopenRegistration(studentId, { archiveAsNewCycle = false, reopenExpiresAt = null, skipAuditLog = false, existingSnapshot = null } = {}) {
     if (archiveAsNewCycle) {
-      return this.startNewCycleForStudent(studentId);
+      return this.startNewCycleForStudent(studentId, existingSnapshot, { skipAuditLog });
     }
     if (!studentId) throw new Error('معرّف الطالب غير صالح.');
-    if (!auth.currentUser) throw new Error('يجب تسجيل الدخول كمشرف.');
+    if (!auth.currentUser) throw new Error('يجب تسجيل الدخول بحساب الدعم الفني.');
 
     const nowIso = new Date().toISOString();
+    const { iso: expiresIso, ms: expiresMs } = this._normalizeReopenDeadline(reopenExpiresAt);
     const docRef = doc(db, 'assignment_registrations', studentId);
-    const snap = await getDoc(docRef);
+    let existing = existingSnapshot || this.getCachedStudentRegistration(studentId) || this.getCachedAllRegistrations()?.[studentId] || null;
+    if (!existing) {
+      const snap = await getDoc(docRef);
+      if (snap.exists()) {
+        existing = snap.data();
+      }
+    }
+    let studentName = '';
 
-    if (snap.exists()) {
-      const existing = snap.data();
+    if (existing) {
+      studentName = existing.studentName || '';
       const updated = {
         ...existing,
         studentId,
@@ -1044,6 +1359,8 @@ export const AssignmentRegistrationService = {
         reopened: true,
         isNewCycle: false,
         reopenedAt: nowIso,
+        reopenExpiresAt: expiresIso,
+        reopenExpiresAtMs: expiresMs,
         updatedAt: nowIso
       };
       await withTimeout(
@@ -1057,25 +1374,393 @@ export const AssignmentRegistrationService = {
       this._cacheAllRegistrations(cachedAll);
     }
 
-    // Clear mirrored enrolledAssignmentIds on users/{studentId}
-    try {
-      await UserService.resetStudentEnrollment(studentId);
-    } catch (err) {
-      console.warn('Reset user enrollment mirror notice:', err);
-    }
+    // NOTE: Do NOT wipe users/{studentId}.enrolledAssignmentIds when reopening current cycle editing,
+    // so if the deadline passes without edits, the student's previous choices remain intact everywhere.
 
-    window.dispatchEvent(new CustomEvent('assignment-registration-reopened', { detail: { studentId, isNewCycle: false } }));
+    window.dispatchEvent(new CustomEvent('assignment-registration-reopened', { detail: { studentId, isNewCycle: false, reopenExpiresAt: expiresIso } }));
+    if (!skipAuditLog) {
+      TechSupportService.logSupportAction({
+        action: 'إعادة فتح تعديل الدورة الحالية',
+        targetStudentId: studentId,
+        targetStudentName: studentName,
+        details: expiresIso
+          ? `إتاحة تعديل التكاليف بمهلة تنتهي في ${expiresIso}`
+          : 'إتاحة تعديل التكاليف للطالب بنفسه'
+      });
+    }
     return true;
   },
 
   /**
-   * Supervisor action: Completely wipe a student's registration, archived cycle history,
+   * Tech Support batch action: reopen current cycle editing for specific students.
+   */
+  async reopenRegistrationForStudents(studentIds = [], { reopenExpiresAt = null, registrationsMap = null } = {}) {
+    if (!auth.currentUser) throw new Error('يجب تسجيل الدخول بحساب الدعم الفني.');
+    const ids = Array.from(new Set((studentIds || []).filter(Boolean)));
+    const mapObj = registrationsMap || this.getCachedAllRegistrations() || {};
+    let reopenedCount = 0;
+    for (const studentId of ids) {
+      const ok = await this.reopenRegistration(studentId, {
+        archiveAsNewCycle: false,
+        reopenExpiresAt,
+        existingSnapshot: mapObj[studentId] || null
+      });
+      if (ok) reopenedCount++;
+    }
+    return { reopenedCount, totalChecked: ids.length };
+  },
+
+  /**
+   * Tech Support batch action: reopen current cycle editing for ALL confirmed registered students,
+   * with an optional auto-closing deadline (`reopenExpiresAt`) after which untouched students keep
+   * their previous confirmed choices automatically.
+   */
+  async reopenRegistrationForAllStudents(registrationsMap = null, { reopenExpiresAt = null } = {}) {
+    if (!auth.currentUser) throw new Error('يجب تسجيل الدخول بحساب الدعم الفني.');
+    const mapObj = registrationsMap || await this.getAllRegistrations({ forceRefresh: false });
+    const confirmedEntries = Object.entries(mapObj || {})
+      .filter(([, reg]) => this.isEffectivelyConfirmed(reg));
+
+    const { iso: expiresIso } = this._normalizeReopenDeadline(reopenExpiresAt);
+    let reopenedCount = 0;
+    for (const [studentId, existing] of confirmedEntries) {
+      const ok = await this.reopenRegistration(studentId, {
+        archiveAsNewCycle: false,
+        reopenExpiresAt: expiresIso,
+        skipAuditLog: true,
+        existingSnapshot: existing
+      });
+      if (ok) reopenedCount++;
+    }
+
+    TechSupportService.logSupportAction({
+      action: 'إعادة فتح التعديل للجميع',
+      details: expiresIso
+        ? `تم فتح التعديل لـ ${reopenedCount} طالب · يُغلق تلقائياً في ${expiresIso}`
+        : `تم فتح التعديل لـ ${reopenedCount} طالب (بلا مهلة تلقائية)`
+    });
+
+    return { reopenedCount, totalChecked: confirmedEntries.length, reopenExpiresAt: expiresIso };
+  },
+
+  /**
+   * Helper: check if a registration has an open current-cycle edit window with preserved previous choices
+   */
+  canCloseReopen(reg) {
+    return Boolean(
+      reg &&
+      (reg.reopened === true || reg.status === 'reopened') &&
+      reg.isNewCycle !== true &&
+      Array.isArray(reg.allAssignmentIds) &&
+      reg.allAssignmentIds.length > 0
+    );
+  },
+
+  /**
+   * Tech Support action: manually close an open current-cycle edit window for a single student,
+   * preserving their previous confirmed choices intact.
+   */
+  async closeReopenRegistration(studentId, { skipAuditLog = false, existingSnapshot = null } = {}) {
+    if (!studentId) throw new Error('معرّف الطالب غير صالح.');
+    if (!auth.currentUser) throw new Error('يجب تسجيل الدخول بحساب الدعم الفني.');
+
+    const docRef = doc(db, 'assignment_registrations', studentId);
+    let existing = existingSnapshot || this.getCachedStudentRegistration(studentId) || this.getCachedAllRegistrations()?.[studentId] || null;
+    if (!existing) {
+      const snap = await getDoc(docRef);
+      if (snap.exists()) existing = snap.data();
+    }
+    if (!this.canCloseReopen(existing)) {
+      return false;
+    }
+
+    const nowIso = new Date().toISOString();
+    const updated = {
+      ...existing,
+      studentId,
+      status: 'confirmed',
+      reopened: false,
+      isNewCycle: false,
+      reopenExpiresAt: null,
+      reopenExpiresAtMs: null,
+      updatedAt: nowIso
+    };
+
+    await withTimeout(
+      setDoc(docRef, updated),
+      WRITE_TIMEOUT_MS,
+      'تعذّر إغلاق التعديل بسبب مشكلة في الاتصال.'
+    );
+
+    this._cacheStudentRegistration(studentId, updated);
+    const cachedAll = this.getCachedAllRegistrations();
+    cachedAll[studentId] = updated;
+    this._cacheAllRegistrations(cachedAll);
+
+    window.dispatchEvent(new CustomEvent('assignment-registration-updated', { detail: updated }));
+    if (!skipAuditLog) {
+      TechSupportService.logSupportAction({
+        action: 'إغلاق تعديل الدورة الحالية',
+        targetStudentId: studentId,
+        targetStudentName: existing.studentName || '',
+        details: 'تم إغلاق التعديل يدوياً وتثبيت الاختيارات السابقة'
+      });
+    }
+    return true;
+  },
+
+  /**
+   * Tech Support batch action: manually close open current-cycle edit windows for specific students.
+   */
+  async closeReopenForStudents(studentIds = [], { registrationsMap = null } = {}) {
+    if (!auth.currentUser) throw new Error('يجب تسجيل الدخول بحساب الدعم الفني.');
+    const ids = Array.from(new Set((studentIds || []).filter(Boolean)));
+    const mapObj = registrationsMap || this.getCachedAllRegistrations() || {};
+    let closedCount = 0;
+    for (const studentId of ids) {
+      const existing = mapObj[studentId] || null;
+      if (existing && !this.canCloseReopen(existing)) continue;
+      const ok = await this.closeReopenRegistration(studentId, {
+        skipAuditLog: true,
+        existingSnapshot: existing
+      });
+      if (ok) closedCount++;
+    }
+    if (closedCount > 0) {
+      TechSupportService.logSupportAction({
+        action: 'إغلاق التعديل للمحددين',
+        details: `تم إغلاق التعديل وتثبيت الاختيارات السابقة لـ ${closedCount} طالب`
+      });
+    }
+    return { closedCount, totalChecked: ids.length };
+  },
+
+  /**
+   * Tech Support batch action: close any currently open current-cycle edit windows immediately,
+   * preserving each untouched student's previous confirmed choices intact.
+   */
+  async closeReopenForAllStudents(registrationsMap = null) {
+    if (!auth.currentUser) throw new Error('يجب تسجيل الدخول بحساب الدعم الفني.');
+    const mapObj = registrationsMap || await this.getAllRegistrations({ forceRefresh: false });
+    const openEntries = Object.entries(mapObj || {}).filter(([, reg]) => this.canCloseReopen(reg));
+
+    const nowIso = new Date().toISOString();
+    const cachedAll = this.getCachedAllRegistrations();
+    let closedCount = 0;
+
+    for (const [studentId, existing] of openEntries) {
+      const updated = {
+        ...existing,
+        studentId,
+        status: 'confirmed',
+        reopened: false,
+        isNewCycle: false,
+        reopenExpiresAt: null,
+        reopenExpiresAtMs: null,
+        updatedAt: nowIso
+      };
+      await withTimeout(
+        setDoc(doc(db, 'assignment_registrations', studentId), updated),
+        WRITE_TIMEOUT_MS,
+        'تعذّر إغلاق التعديل بسبب مشكلة في الاتصال.'
+      );
+      this._cacheStudentRegistration(studentId, updated);
+      cachedAll[studentId] = updated;
+      closedCount++;
+    }
+
+    this._cacheAllRegistrations(cachedAll);
+
+    TechSupportService.logSupportAction({
+      action: 'إغلاق التعديل للجميع',
+      details: `تم إغلاق التعديل وتثبيت الاختيارات السابقة لـ ${closedCount} طالب`
+    });
+
+    return { closedCount, totalChecked: openEntries.length };
+  },
+
+  /**
+   * Tech Support direct administrative override: directly edit and confirm a student's
+   * registered assignments (mandatory, reading/listening, memorization) in Firestore.
+   */
+  async techSupportUpdateStudentRegistration({
+    student,
+    allAssignments = [],
+    mandatoryIds = [],
+    readingListeningIds = [],
+    memorizationIds = [],
+    existingRegistration = null
+  }) {
+    if (!student?.id) throw new Error('بيانات الطالب غير مكتملة.');
+    if (!auth.currentUser) throw new Error('يجب تسجيل الدخول بحساب الدعم الفني.');
+
+    const uid = String(student.id);
+    const byId = new Map((allAssignments || []).map(a => [a.id, a]));
+    const config = await this.getConfig().catch(() => ({ requiredReadingListeningHours: this.READING_LISTENING_TARGET_HOURS }));
+    const reqRL = this.getRequiredReadingListeningHours(config);
+
+    // Deduplicate across all three buckets (priority: mandatory -> readingListening -> memorization)
+    const seen = new Set();
+    const pickUnique = (ids) => {
+      const res = [];
+      for (const id of (ids || [])) {
+        if (!id || seen.has(id)) continue;
+        const asg = byId.get(id);
+        if (!asg) continue;
+        seen.add(id);
+        res.push(asg);
+      }
+      return res;
+    };
+
+    const mItems = pickUnique(mandatoryIds).map(a => this._toSnapshotItem(a));
+    const rlItems = pickUnique(readingListeningIds).map(a => this._toSnapshotItem(a));
+    const memItems = pickUnique(memorizationIds).map(a => this._toSnapshotItem(a));
+
+    const mIds = mItems.map(i => i.id);
+    const rlIds = rlItems.map(i => i.id);
+    const memIds = memItems.map(i => i.id);
+    const allIds = [...mIds, ...rlIds, ...memIds];
+
+    const sumHours = (items) => AssignmentService.roundHours(
+      items.reduce((sum, it) => sum + AssignmentService.toHourUnits(it.hours), 0) / 100
+    );
+
+    const nowIso = new Date().toISOString();
+    const cycleNumber = Number(existingRegistration?.cycleNumber) >= 1
+      ? Math.min(100, Math.floor(Number(existingRegistration.cycleNumber)))
+      : 1;
+    const prevIds = Array.isArray(existingRegistration?.previousAssignmentIds)
+      ? Array.from(new Set(existingRegistration.previousAssignmentIds.filter(Boolean))).slice(0, 200)
+      : [];
+    const prevMemIds = Array.isArray(existingRegistration?.previousMemorizationIds)
+      ? Array.from(new Set(existingRegistration.previousMemorizationIds.filter(Boolean))).slice(0, 50)
+      : [];
+
+    const payload = {
+      studentId: uid,
+      studentName: String(student.name || existingRegistration?.studentName || '').trim().slice(0, 120),
+      mahadId: String(student.mahadId || existingRegistration?.mahadId || '').trim().slice(0, 80),
+      mahadName: String(student.mahadName || existingRegistration?.mahadName || '').trim().slice(0, 120),
+      status: 'confirmed',
+      reopened: false,
+      isNewCycle: false,
+      reopenExpiresAt: null,
+      reopenExpiresAtMs: null,
+      cycleNumber,
+      previousAssignmentIds: prevIds,
+      previousMemorizationIds: prevMemIds,
+      mandatoryIds: mIds,
+      readingListeningIds: rlIds,
+      memorizationIds: memIds,
+      allAssignmentIds: allIds,
+      mandatoryItems: mItems,
+      readingListeningItems: rlItems,
+      memorizationItems: memItems,
+      mandatoryTotalHours: sumHours(mItems),
+      readingListeningTotalHours: sumHours(rlItems),
+      memorizationTotalHours: sumHours(memItems),
+      requiredReadingListeningHours: reqRL,
+      requiredMemorizationHours: 0,
+      registeredAt: String(existingRegistration?.registeredAt || nowIso).slice(0, 64),
+      updatedAt: nowIso
+    };
+
+    await withTimeout(
+      setDoc(doc(db, 'assignment_registrations', uid), payload),
+      WRITE_TIMEOUT_MS,
+      'تعذّر حفظ تعديل تكاليف الطالب في الخادم.'
+    );
+
+    try {
+      await this._writeCycleHistoryEntry(uid, payload, nowIso);
+    } catch (histErr) {
+      console.warn('Non-blocking tech support history sync notice:', histErr);
+    }
+
+    try {
+      await UserService.enrollStudentAssignments(uid, allIds);
+    } catch (syncErr) {
+      console.warn('Non-blocking tech support user enrollment sync notice:', syncErr);
+    }
+
+    singleRegLastFetchedAt[uid] = Date.now();
+    this._cacheStudentRegistration(uid, payload);
+    const cachedAll = this.getCachedAllRegistrations();
+    cachedAll[uid] = payload;
+    this._cacheAllRegistrations(cachedAll);
+    window.dispatchEvent(new CustomEvent('assignment-registration-updated', { detail: payload }));
+
+    TechSupportService.logSupportAction({
+      action: 'تعديل تكاليف طالب مباشرة',
+      targetStudentId: uid,
+      targetStudentName: student.name || '',
+      details: `إجباري: ${mIds.length} | مقروء/مسموع: ${rlIds.length} (${payload.readingListeningTotalHours} س) | محفوظ: ${memIds.length}`
+    });
+
+    ActivityLogService.logActivity({
+      studentId: uid,
+      student,
+      actorRole: 'tech_support',
+      type: ACTIVITY_TYPES.REGISTRATION_UPDATED,
+      title: `تم تعديل تكاليف الطالب (الدورة ${cycleNumber})`,
+      details: `إجباري: ${mIds.length} · مقروء ومسموع: ${rlIds.length} (${AssignmentService.formatHoursNumber(payload.readingListeningTotalHours || 0)} س) · محفوظ: ${memIds.length}`
+    }).catch(() => {});
+
+    return payload;
+  },
+
+  /**
+   * Tech Support action: Delete ONLY the previous-cycle archive (history/* + previousAssignmentIds/previousMemorizationIds)
+   * while keeping the student's current active cycle intact (reset to cycleNumber: 1).
+   */
+  async clearStudentHistoryArchive(studentId, { studentName = '' } = {}) {
+    if (!studentId) throw new Error('معرّف الطالب غير صالح.');
+    if (!auth.currentUser) throw new Error('يجب تسجيل الدخول بحساب الدعم الفني.');
+
+    const historySnap = await getDocs(collection(db, 'assignment_registrations', studentId, 'history'));
+    if (!historySnap.empty) {
+      await Promise.all(historySnap.docs.map(d => deleteDoc(d.ref)));
+    }
+
+    const docRef = doc(db, 'assignment_registrations', studentId);
+    const snap = await getDoc(docRef);
+    if (snap.exists()) {
+      const existing = snap.data();
+      const nowIso = new Date().toISOString();
+      const updated = {
+        ...existing,
+        studentId,
+        cycleNumber: 1,
+        previousAssignmentIds: [],
+        previousMemorizationIds: [],
+        updatedAt: nowIso
+      };
+      await setDoc(docRef, updated);
+      this._cacheStudentRegistration(studentId, updated);
+      const cachedAll = this.getCachedAllRegistrations();
+      cachedAll[studentId] = updated;
+      this._cacheAllRegistrations(cachedAll);
+      window.dispatchEvent(new CustomEvent('assignment-registration-updated', { detail: updated }));
+    }
+
+    TechSupportService.logSupportAction({
+      action: 'حذف أرشيف الدورات السابقة لطالب',
+      targetStudentId: studentId,
+      targetStudentName: studentName,
+      details: `تم حذف ${historySnap.size} سجل أرشيف وتصفير سجل التكاليف السابقة`
+    });
+    return historySnap.size;
+  },
+
+  /**
+   * Tech Support action: Completely wipe a student's registration, archived cycle history,
    * task progress, subtask attachments, local draft, and enrolledAssignmentIds mirror
    * so the student starts completely fresh from scratch (Cycle 1, 0 previous choices).
    */
-  async resetStudentRegistrationFromScratch(studentId) {
+  async resetStudentRegistrationFromScratch(studentId, { studentName = '', skipAuditLog = false } = {}) {
     if (!studentId) throw new Error('معرّف الطالب غير صالح.');
-    if (!auth.currentUser) throw new Error('يجب تسجيل الدخول كمشرف.');
+    if (!auth.currentUser) throw new Error('يجب تسجيل الدخول بحساب الدعم الفني.');
 
     // 1. Delete all archived cycle history documents under assignment_registrations/{studentId}/history
     try {
@@ -1122,12 +1807,57 @@ export const AssignmentRegistrationService = {
     window.dispatchEvent(new CustomEvent('assignment-registration-reopened', {
       detail: { studentId, isNewCycle: false, resetFromScratch: true }
     }));
+
+    if (!skipAuditLog) {
+      TechSupportService.logSupportAction({
+        action: 'محو كامل والبدء من الصفر لطالب',
+        targetStudentId: studentId,
+        targetStudentName: studentName,
+        details: 'حذف التسجيل والأرشيف والإنجاز والمرفقات'
+      });
+    }
     return true;
   },
 
   /**
-   * One-time automatic reset from scratch for student «بسيل خالد» (tpNwAC13RsZs3RB7hfBRefwzedH2)
-   * Guarded by Firestore sentinel settings/migration_reset_basil_v1 + localStorage flag (0 reads after completion).
+   * Tech Support global danger-zone action: Completely wipe registrations, archived histories,
+   * progress, attachments, and enrolledAssignmentIds for ALL students to start from scratch.
+   */
+  async resetAllStudentsFromScratch(students = [], registrationsMap = null, onProgress = null) {
+    if (!auth.currentUser) throw new Error('يجب تسجيل الدخول بحساب الدعم الفني.');
+    const mapObj = registrationsMap || await this.getAllRegistrations({ forceRefresh: true });
+    const idSet = new Set([
+      ...(students || []).map(s => s?.id).filter(Boolean),
+      ...Object.keys(mapObj || {})
+    ]);
+    const ids = Array.from(idSet);
+    let wipedCount = 0;
+    let failedCount = 0;
+
+    for (let i = 0; i < ids.length; i++) {
+      const sid = ids[i];
+      try {
+        await this.resetStudentRegistrationFromScratch(sid, { skipAuditLog: true });
+        wipedCount++;
+      } catch (err) {
+        failedCount++;
+        console.warn(`Global reset failed for ${sid}:`, err);
+      }
+      if (typeof onProgress === 'function') {
+        try { onProgress({ done: i + 1, total: ids.length, wipedCount, failedCount }); } catch (_) {}
+      }
+    }
+
+    TechSupportService.logSupportAction({
+      action: 'حذف الأرشيف بالكامل والبدء من الصفر للجميع',
+      details: `تمت إعادة ضبط ${wipedCount} طالب (فشل: ${failedCount})`
+    });
+
+    return { wipedCount, failedCount, total: ids.length };
+  },
+
+  /**
+   * Legacy one-time automatic reset check (restricted to tech_support role now).
    */
   async runOneTimeBasilResetIfNeeded() {
     if (!auth.currentUser) return false;
@@ -1135,15 +1865,8 @@ export const AssignmentRegistrationService = {
       if (localStorage.getItem(BASIL_RESET_LOCAL_FLAG) === 'done') return false;
     } catch (_) {}
 
-    const currentUid = auth.currentUser.uid;
-    const currentEmail = String(auth.currentUser.email || '').trim().toLowerCase();
     const currentRole = String(window.App?.currentUser?.role || '').trim().toLowerCase();
-    const isAuthorized =
-      BASIL_RESET_AUTHORIZED_UIDS.includes(currentUid) ||
-      currentEmail === 'bbrys005@gmail.com' ||
-      currentRole === 'supervisor' ||
-      currentRole === 'admin';
-    if (!isAuthorized) return false;
+    if (currentRole !== 'tech_support') return false;
 
     if (basilResetInFlight) return basilResetInFlight;
 
@@ -1153,35 +1876,11 @@ export const AssignmentRegistrationService = {
         const sentinelSnap = await getDoc(sentinelRef);
 
         if (sentinelSnap.exists()) {
-          // Already executed remotely on another session/device; clear any stale pre-reset local cache on this device
-          const completedAt = String(sentinelSnap.data()?.completedAt || '');
-          const cachedReg = this.getCachedStudentRegistration(BASIL_STUDENT_UID);
-          const cachedTs = String(cachedReg?.updatedAt || cachedReg?.confirmedAt || '');
-          if (cachedReg && (!completedAt || !cachedTs || cachedTs <= completedAt)) {
-            this.clearDraft(BASIL_STUDENT_UID);
-            this._cacheStudentRegistration(BASIL_STUDENT_UID, null);
-            const cachedAll = this.getCachedAllRegistrations();
-            if (Object.prototype.hasOwnProperty.call(cachedAll, BASIL_STUDENT_UID)) {
-              delete cachedAll[BASIL_STUDENT_UID];
-              this._cacheAllRegistrations(cachedAll);
-            }
-            delete singleRegLastFetchedAt[BASIL_STUDENT_UID];
-          }
           try { localStorage.setItem(BASIL_RESET_LOCAL_FLAG, 'done'); } catch (_) {}
           return false;
         }
-
-        await this.resetStudentRegistrationFromScratch(BASIL_STUDENT_UID);
-        await setDoc(sentinelRef, {
-          id: BASIL_RESET_SENTINEL_ID,
-          studentId: BASIL_STUDENT_UID,
-          executedBy: currentUid,
-          completedAt: new Date().toISOString()
-        });
-        try { localStorage.setItem(BASIL_RESET_LOCAL_FLAG, 'done'); } catch (_) {}
-        return true;
-      } catch (err) {
-        console.warn('runOneTimeBasilResetIfNeeded notice:', err);
+        return false;
+      } catch (_) {
         return false;
       } finally {
         if (basilResetInFlight === run) basilResetInFlight = null;

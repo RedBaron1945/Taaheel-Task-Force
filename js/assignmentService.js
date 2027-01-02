@@ -618,10 +618,24 @@ export const AssignmentService = {
    * so later supervisor edits to the catalog do not alter the student's historical record.
    */
   getStudentEffectiveAssignments(allAssignments = [], student = null, registration = null) {
+    const expiresMs = registration
+      ? (typeof registration.reopenExpiresAtMs === 'number' && Number.isFinite(registration.reopenExpiresAtMs)
+          ? registration.reopenExpiresAtMs
+          : (registration.reopenExpiresAt ? new Date(registration.reopenExpiresAt).getTime() : null))
+      : null;
+    const isExpiredReopenWithChoices = Boolean(
+      registration &&
+      (registration.reopened === true || registration.status === 'reopened') &&
+      registration.isNewCycle !== true &&
+      Number.isFinite(expiresMs) &&
+      Date.now() > expiresMs &&
+      Array.isArray(registration.allAssignmentIds) &&
+      registration.allAssignmentIds.length > 0
+    );
+
     const hasConfirmedReg = Boolean(
       registration &&
-      registration.status === 'confirmed' &&
-      registration.reopened !== true &&
+      ((registration.status === 'confirmed' && registration.reopened !== true) || isExpiredReopenWithChoices) &&
       Array.isArray(registration.allAssignmentIds) &&
       registration.allAssignmentIds.length > 0
     );
@@ -1011,6 +1025,17 @@ export const AssignmentService = {
   buildFirestorePayload(asg) {
     const normalizedType = this.getAssignmentType(asg);
     const cleanCategory = this.sanitizeCategory(asg.category, normalizedType);
+    const cleanSubtasks = Array.isArray(asg.subtasks)
+      ? asg.subtasks.map((st, idx) => ({
+          id: String(st?.id || `sub_${asg.id}_${idx + 1}`),
+          title: String(st?.title || '').trim(),
+          points: Math.max(0, Number(st?.points) || 0),
+          ...(st?.allowImageUpload ? { allowImageUpload: true } : {})
+        }))
+      : [];
+    const imageRequiredSubtaskIds = cleanSubtasks
+      .filter(st => st.allowImageUpload === true)
+      .map(st => st.id);
     const payload = {
       id: String(asg.id),
       title: String(asg.title || '').trim(),
@@ -1026,14 +1051,8 @@ export const AssignmentService = {
       endDate: String(asg.endDate || ''),
       points: Math.max(0, Number(asg.points) || 0),
       active: asg.active !== false,
-      subtasks: Array.isArray(asg.subtasks)
-        ? asg.subtasks.map((st, idx) => ({
-            id: String(st?.id || `sub_${asg.id}_${idx + 1}`),
-            title: String(st?.title || '').trim(),
-            points: Math.max(0, Number(st?.points) || 0),
-            ...(st?.allowImageUpload ? { allowImageUpload: true } : {})
-          }))
-        : [],
+      subtasks: cleanSubtasks,
+      imageRequiredSubtaskIds,
       updatedAt: new Date().toISOString()
     };
     // Lets Firestore rules check required images with one set comparison instead of looping over subtasks

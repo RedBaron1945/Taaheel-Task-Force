@@ -7,7 +7,9 @@ import { Storage, DELETED_STUDENT_UIDS, isDeletedStudent } from './storage.js';
 import { AssignmentService } from './assignmentService.js';
 import { UserService } from './userService.js';
 import { Utils } from './utils.js';
-import { db, auth, collection, doc, getDoc, setDoc, deleteDoc, getDocs, query, where, onSnapshot } from './firebase.js';
+import { TechSupportService } from './techSupportService.js';
+import { ActivityLogService, ACTIVITY_TYPES } from './activityLogService.js';
+import { db, auth, collection, doc, getDoc, getDocFromServer, setDoc, deleteDoc, getDocs, getDocsFromServer, query, where, onSnapshot } from './firebase.js';
 
 let progressLiveSynced = false;
 let allProgressLastFetchedAt = 0;
@@ -15,6 +17,43 @@ let allProgressInFlight = null;
 const studentProgressLastFetchedAt = {};
 const studentProgressInFlight = {};
 const PROGRESS_CACHE_TTL_MS = 60000;
+const PROGRESS_WRITE_TIMEOUT_MS = 15000;
+
+// Persistent queue of progress writes not yet confirmed by Firestore (survives tab close / offline)
+const PENDING_PROGRESS_WRITES_KEY = 'taaheel_pending_progress_writes_v1';
+const loadPendingProgressWrites = () => {
+  try {
+    const raw = localStorage.getItem(PENDING_PROGRESS_WRITES_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return (parsed && typeof parsed === 'object') ? parsed : {};
+  } catch (_) {
+    return {};
+  }
+};
+const savePendingProgressWrites = (map) => {
+  try {
+    if (!map || Object.keys(map).length === 0) {
+      localStorage.removeItem(PENDING_PROGRESS_WRITES_KEY);
+    } else {
+      localStorage.setItem(PENDING_PROGRESS_WRITES_KEY, JSON.stringify(map));
+    }
+  } catch (_) {}
+};
+let pendingProgressWrites = loadPendingProgressWrites();
+const progressWriteChains = {};
+let flushPendingInFlight = null;
+
+function withProgressWriteTimeout(promise, ms = PROGRESS_WRITE_TIMEOUT_MS) {
+  let timer;
+  const timeoutPromise = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      const err = new Error('PROGRESS_WRITE_TIMEOUT');
+      err.code = 'deadline-exceeded';
+      reject(err);
+    }, ms);
+  });
+  return Promise.race([promise, timeoutPromise]).finally(() => clearTimeout(timer));
+}
 
 // Lightweight index of which subtasks have an attached image (tiny ID strings only, synced via progress docs = 0 extra reads)
 const ATTACHED_SUBTASK_IDS_STORAGE_KEY = 'taaheel_attached_subtask_ids_v1';
@@ -42,6 +81,261 @@ const MAX_ATTACHMENT_BYTES = 230000;
 
 export const ProgressService = {
   /**
+   * Resolve canonical UID for writes: students always write under their authenticated Firebase UID
+   */
+  _resolveEffectiveStudentId(studentId) {
+    const role = String(window.App?.currentUser?.role || '').trim().toLowerCase();
+    if (auth.currentUser?.uid && (!role || role === 'student')) {
+      return auth.currentUser.uid;
+    }
+    return String(studentId || auth.currentUser?.uid || '');
+  },
+
+  hasPendingWrites(studentId = null) {
+    const entries = Object.values(pendingProgressWrites || {});
+    if (!studentId) return entries.length > 0;
+    return entries.some(e => e && e.studentId === studentId);
+  },
+
+  /**
+   * Merge any unsynced local pending writes on top of a student's remote progress map
+   * so an in-flight or offline toggle is NEVER wiped out by an older Firestore read.
+   */
+  _applyPendingWritesOverlay(studentId, studentProgressMap) {
+    const result = { ...(studentProgressMap || {}) };
+    for (const entry of Object.values(pendingProgressWrites || {})) {
+      if (entry && entry.studentId === studentId && entry.assignmentId) {
+        result[entry.assignmentId] = Array.isArray(entry.completedSubtaskIds)
+          ? [...entry.completedSubtaskIds]
+          : [];
+      }
+    }
+    return result;
+  },
+
+  /**
+   * Persist a single progress/{studentId}_{assignmentId} document durably to Firestore:
+   * - Queues locally BEFORE network I/O so tab-close/offline never loses progress
+   * - Serializes writes per doc ID so rapid checkbox clicks never write out of order
+   * - Self-heals missing users/{uid} docs and recovers server-side attachedSubtaskIds on permission-denied
+   * - Throws on genuine server rejection so caller can revert UI and inform the user
+   */
+  async _persistProgressDoc({ studentId, assignmentId, completedSubtaskIds, student = null, assignmentObj = null }) {
+    const effectiveStudentId = this._resolveEffectiveStudentId(studentId);
+    const asgId = String(assignmentId || '');
+    if (!effectiveStudentId || !asgId) {
+      throw new Error('بيانات الطالب أو التكليف غير صالحة.');
+    }
+
+    const progressDocId = `${effectiveStudentId}_${asgId}`;
+    const nowIso = new Date().toISOString();
+    const cleanCompleted = Array.isArray(completedSubtaskIds)
+      ? Array.from(new Set(completedSubtaskIds.filter(id => typeof id === 'string' && id.trim())))
+      : [];
+
+    // 1. Record in persistent pending queue BEFORE attempting network write
+    pendingProgressWrites[progressDocId] = {
+      studentId: effectiveStudentId,
+      assignmentId: asgId,
+      completedSubtaskIds: cleanCompleted,
+      updatedAt: nowIso
+    };
+    savePendingProgressWrites(pendingProgressWrites);
+
+    const runSerialized = async () => {
+      const latest = pendingProgressWrites[progressDocId];
+      if (!latest) {
+        return { list: cleanCompleted, synced: true, pending: false };
+      }
+
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        return { list: [...latest.completedSubtaskIds], synced: false, pending: true };
+      }
+
+      if (!auth.currentUser && typeof auth.authStateReady === 'function') {
+        try { await auth.authStateReady(); } catch (_) {}
+      }
+      if (!auth.currentUser) {
+        return { list: [...latest.completedSubtaskIds], synced: false, pending: true };
+      }
+
+      const buildPayload = (completedList, attachedList) => {
+        const p = {
+          id: progressDocId,
+          studentId: effectiveStudentId,
+          assignmentId: asgId,
+          completedSubtaskIds: [...completedList],
+          updatedAt: latest.updatedAt || new Date().toISOString()
+        };
+        if (Array.isArray(attachedList) && attachedList.length > 0) {
+          p.attachedSubtaskIds = [...attachedList];
+        }
+        return p;
+      };
+
+      const docRef = doc(db, 'progress', progressDocId);
+      let currentCompleted = [...latest.completedSubtaskIds];
+      let currentAttached = this._getAttachedSubtaskIds(effectiveStudentId, asgId);
+      let payload = buildPayload(currentCompleted, currentAttached);
+
+      try {
+        await withProgressWriteTimeout(setDoc(docRef, payload));
+      } catch (writeErr) {
+        const code = String(writeErr?.code || '');
+        if (code === 'permission-denied') {
+          let retried = false;
+
+          // Self-heal A: ensure users/{uid} profile doc exists in Firestore (required by isRegisteredStudent() on create)
+          if (auth.currentUser.uid === effectiveStudentId) {
+            try {
+              const userDocRef = doc(db, 'users', effectiveStudentId);
+              const userSnap = await getDocFromServer(userDocRef);
+              if (!userSnap.exists()) {
+                const profile = student || window.App?.currentUser || {};
+                await withProgressWriteTimeout(setDoc(userDocRef, {
+                  id: effectiveStudentId,
+                  name: String(profile.name || auth.currentUser.displayName || 'طالب').trim().slice(0, 120),
+                  email: String(auth.currentUser.email || profile.email || '').trim().slice(0, 120),
+                  role: 'student',
+                  mahadId: String(profile.mahadId || '').trim().slice(0, 80),
+                  mahadName: String(profile.mahadName || '').trim().slice(0, 120),
+                  createdAt: String(profile.createdAt || nowIso).slice(0, 64),
+                  updatedAt: nowIso
+                }, { merge: true }));
+              }
+            } catch (healUserErr) {
+              console.warn('Progress users/{uid} self-heal notice:', healUserErr);
+            }
+          }
+
+          // Self-heal B: recover any server-side attachedSubtaskIds that weren't in local memory yet
+          try {
+            const serverProgSnap = await getDocFromServer(docRef);
+            if (serverProgSnap.exists()) {
+              const serverAttached = Array.isArray(serverProgSnap.data()?.attachedSubtaskIds)
+                ? serverProgSnap.data().attachedSubtaskIds.filter(id => typeof id === 'string' && id.trim())
+                : [];
+              if (serverAttached.length > 0) {
+                currentAttached = this._setAttachedSubtaskIds(
+                  effectiveStudentId,
+                  asgId,
+                  [...currentAttached, ...serverAttached]
+                );
+              }
+            }
+          } catch (_) {}
+
+          // Verify whether a required image is genuinely missing after merging server attachments
+          const asg = assignmentObj || await AssignmentService.getAssignmentById(asgId).catch(() => null);
+          const filtered = this._filterCompletedByRequiredImages(effectiveStudentId, asgId, currentCompleted, asg);
+          if (filtered.length < currentCompleted.length) {
+            if (pendingProgressWrites[progressDocId]?.updatedAt === latest.updatedAt) {
+              delete pendingProgressWrites[progressDocId];
+              savePendingProgressWrites(pendingProgressWrites);
+            }
+            const imgErr = new Error('يلزم إرفاق الصورة المطلوبة أولاً قبل تسجيل إنجاز هذه الخطوة.');
+            imgErr.code = 'missing-required-image';
+            throw imgErr;
+          }
+
+          payload = buildPayload(currentCompleted, currentAttached);
+          try {
+            await withProgressWriteTimeout(setDoc(docRef, payload));
+            retried = true;
+          } catch (retryErr) {
+            console.error('Progress Firestore write rejected after self-heal:', retryErr);
+            if (pendingProgressWrites[progressDocId]?.updatedAt === latest.updatedAt) {
+              delete pendingProgressWrites[progressDocId];
+              savePendingProgressWrites(pendingProgressWrites);
+            }
+            TechSupportService.logError({
+              category: 'progress',
+              code: 'permission-denied',
+              message: writeErr?.message || 'Permission denied saving student progress',
+              context: `studentId=${effectiveStudentId} assignmentId=${assignmentId} count=${currentCompleted.length}`
+            });
+            const permErr = new Error('تعذّر حفظ الإنجاز في الخادم بسبب الصلاحيات. يرجى تحديث الصفحة أو إعادة تسجيل الدخول والمحاولة مجدداً.');
+            permErr.code = 'permission-denied';
+            throw permErr;
+          }
+
+          if (!retried) {
+            TechSupportService.logError({
+              category: 'progress',
+              code: writeErr?.code || 'progress_write_error',
+              message: writeErr?.message || 'Failed saving student progress',
+              context: `studentId=${effectiveStudentId} assignmentId=${assignmentId}`
+            });
+            throw writeErr;
+          }
+        } else {
+          // Transient offline / timeout / unavailable error: keep queued in localStorage for automatic flush
+          console.warn('Progress write deferred to pending queue:', writeErr);
+          return { list: currentCompleted, synced: false, pending: true };
+        }
+      }
+
+      // Confirmed by Firestore: clear from pending queue ONLY if no newer edit superseded it
+      if (pendingProgressWrites[progressDocId]?.updatedAt === latest.updatedAt) {
+        delete pendingProgressWrites[progressDocId];
+        savePendingProgressWrites(pendingProgressWrites);
+      }
+      studentProgressLastFetchedAt[effectiveStudentId] = Date.now();
+      return { list: currentCompleted, synced: true, pending: false };
+    };
+
+    const prevChain = progressWriteChains[progressDocId] || Promise.resolve();
+    const nextChain = prevChain.catch(() => {}).then(runSerialized);
+    progressWriteChains[progressDocId] = nextChain.finally(() => {
+      if (progressWriteChains[progressDocId] === nextChain) {
+        delete progressWriteChains[progressDocId];
+      }
+    });
+    return nextChain;
+  },
+
+  /**
+   * Flush all pending local progress writes to Firestore (called on startup, refresh, and 'online' event)
+   */
+  async flushPendingProgressWrites(studentId = null) {
+    const entries = Object.values(pendingProgressWrites || {}).filter(e =>
+      e && e.studentId && e.assignmentId && (!studentId || e.studentId === studentId)
+    );
+    if (entries.length === 0) return { flushed: 0, remaining: 0 };
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return { flushed: 0, remaining: entries.length };
+    }
+    if (!auth.currentUser) return { flushed: 0, remaining: entries.length };
+
+    if (flushPendingInFlight) return flushPendingInFlight;
+
+    const run = (async () => {
+      let flushed = 0;
+      for (const entry of entries) {
+        try {
+          const res = await this._persistProgressDoc({
+            studentId: entry.studentId,
+            assignmentId: entry.assignmentId,
+            completedSubtaskIds: entry.completedSubtaskIds
+          });
+          if (res?.synced) flushed++;
+        } catch (err) {
+          console.warn('Pending progress flush item notice:', err);
+        }
+      }
+      const remaining = Object.keys(pendingProgressWrites || {}).length;
+      if (flushed > 0) {
+        window.dispatchEvent(new CustomEvent('progress-updated', { detail: { synced: true, flushed } }));
+      }
+      return { flushed, remaining };
+    })().finally(() => {
+      flushPendingInFlight = null;
+    });
+
+    flushPendingInFlight = run;
+    return run;
+  },
+  /**
    * Get all progress mappings: { [studentId]: { [assignmentId]: [subtaskId, ...] } }
    * Reuses live snapshot cache (0 reads) when subscribeToProgress is active.
    */
@@ -60,8 +354,23 @@ export const ProgressService = {
 
     const fetchRemote = async () => {
       try {
-        const snapshot = await getDocs(collection(db, 'progress'));
-        allProgressLastFetchedAt = Date.now();
+        const colRef = collection(db, 'progress');
+        let snapshot;
+        if (forceRefresh) {
+          try {
+            snapshot = await getDocsFromServer(colRef);
+          } catch (_) {
+            snapshot = await getDocs(colRef);
+          }
+        } else {
+          snapshot = await getDocs(colRef);
+        }
+        if (snapshot.empty && snapshot.metadata?.fromCache && Object.keys(local).length > 0) {
+          return local;
+        }
+        if (!snapshot.metadata?.fromCache) {
+          allProgressLastFetchedAt = Date.now();
+        }
         const remoteProgress = {};
         const remoteAttached = {};
         snapshot.forEach(docSnap => {
@@ -131,10 +440,16 @@ export const ProgressService = {
    */
   async getStudentProgress(studentId, { forceRefresh = false } = {}) {
     if (!studentId) return {};
+    const effectiveId = this._resolveEffectiveStudentId(studentId);
     const local = Storage.getProgress() || {};
-    const localStudent = local[studentId] || {};
+    const localStudent = this._applyPendingWritesOverlay(effectiveId, local[effectiveId] || local[studentId] || {});
 
-    if (!forceRefresh && (progressLiveSynced || (studentProgressLastFetchedAt[studentId] && Date.now() - studentProgressLastFetchedAt[studentId] < PROGRESS_CACHE_TTL_MS))) {
+    // Always try to flush any locally queued writes first so server reflects latest student checkmarks
+    if (auth.currentUser && this.hasPendingWrites(effectiveId)) {
+      await this.flushPendingProgressWrites(effectiveId).catch(() => {});
+    }
+
+    if (!forceRefresh && (progressLiveSynced || (studentProgressLastFetchedAt[effectiveId] && Date.now() - studentProgressLastFetchedAt[effectiveId] < PROGRESS_CACHE_TTL_MS))) {
       return localStudent;
     }
 
@@ -142,84 +457,355 @@ export const ProgressService = {
       return localStudent;
     }
 
-    if (!forceRefresh && studentProgressInFlight[studentId]) {
-      return studentProgressInFlight[studentId];
+    if (!forceRefresh && studentProgressInFlight[effectiveId]) {
+      return studentProgressInFlight[effectiveId];
     }
 
+    let timedOut = false;
     const fetchRemote = async () => {
       try {
-        const q = query(collection(db, 'progress'), where('studentId', '==', studentId));
+        const q = query(collection(db, 'progress'), where('studentId', '==', effectiveId));
         const snapshot = await getDocs(q);
-        studentProgressLastFetchedAt[studentId] = Date.now();
+        // Never overwrite local progress or attached image index from an empty cache-only snapshot
+        if (snapshot.empty && snapshot.metadata?.fromCache) {
+          return localStudent;
+        }
+        studentProgressLastFetchedAt[effectiveId] = Date.now();
         const studentRemote = {};
         const studentRemoteAttached = {};
         snapshot.forEach(docSnap => {
           const data = docSnap.data();
-          if (data.studentId === studentId && data.assignmentId) {
+          if (data.studentId === effectiveId && data.assignmentId) {
             studentRemote[data.assignmentId] = data.completedSubtaskIds || [];
             if (Array.isArray(data.attachedSubtaskIds) && data.attachedSubtaskIds.length > 0) {
               studentRemoteAttached[data.assignmentId] = data.attachedSubtaskIds.filter(id => typeof id === 'string');
             }
           }
         });
-        attachedSubtaskIdsByStudent[studentId] = studentRemoteAttached;
+        attachedSubtaskIdsByStudent[effectiveId] = studentRemoteAttached;
         saveLocalAttachedSubtaskIds(attachedSubtaskIdsByStudent);
 
         const currentLocal = Storage.getProgress() || {};
-        const mergedStudent = Object.keys(studentRemote).length > 0
+        const baseStudent = Object.keys(studentRemote).length > 0
           ? studentRemote
-          : (currentLocal[studentId] || {});
-        currentLocal[studentId] = mergedStudent;
+          : (currentLocal[effectiveId] || {});
+        const mergedStudent = this._applyPendingWritesOverlay(effectiveId, baseStudent);
+        currentLocal[effectiveId] = mergedStudent;
         Storage.saveProgress(currentLocal);
+        if (timedOut) {
+          window.dispatchEvent(new CustomEvent('progress-updated', { detail: { studentId: effectiveId, synced: true } }));
+        }
         return mergedStudent;
       } catch (_) {
         return localStudent;
       }
     };
 
+    if (forceRefresh) {
+      const runForce = fetchRemote()
+        .catch(() => localStudent)
+        .finally(() => {
+          if (studentProgressInFlight[effectiveId] === runForce) delete studentProgressInFlight[effectiveId];
+        });
+      studentProgressInFlight[effectiveId] = runForce;
+      return runForce;
+    }
+
     const hasLocal = localStudent && Object.keys(localStudent).length > 0;
-    const timeoutMs = hasLocal ? 300 : 1200;
-    const timeout = new Promise((resolve) => setTimeout(() => resolve(localStudent), timeoutMs));
+    const timeoutMs = hasLocal ? 450 : 1800;
+    const timeout = new Promise((resolve) => setTimeout(() => {
+      timedOut = true;
+      resolve(localStudent);
+    }, timeoutMs));
 
     const run = Promise.race([fetchRemote(), timeout])
       .catch(() => localStudent)
       .finally(() => {
-        if (studentProgressInFlight[studentId] === run) delete studentProgressInFlight[studentId];
+        if (studentProgressInFlight[effectiveId] === run) delete studentProgressInFlight[effectiveId];
       });
-    studentProgressInFlight[studentId] = run;
+    studentProgressInFlight[effectiveId] = run;
     return run;
   },
 
   /**
    * Save explicit list of completed subtasks for an assignment
    */
-  async saveAssignmentSubtasks(studentId, assignmentId, completedIds) {
+  async saveAssignmentSubtasks(studentId, assignmentId, completedIds, { student = null } = {}) {
+    const effectiveStudentId = this._resolveEffectiveStudentId(studentId);
     const all = Storage.getProgress() || {};
-    if (!all[studentId]) all[studentId] = {};
+    if (!all[effectiveStudentId]) all[effectiveStudentId] = {};
+    const prevList = Array.isArray(all[effectiveStudentId][assignmentId])
+      ? [...all[effectiveStudentId][assignmentId]]
+      : [];
+
     const assignment = await AssignmentService.getAssignmentById(assignmentId).catch(() => null);
-    const list = this._filterCompletedByRequiredImages(studentId, assignmentId, completedIds, assignment);
-    all[studentId][assignmentId] = list;
+    if (assignment && AssignmentService.isExpired(assignment) && auth.currentUser?.uid === effectiveStudentId) {
+      throw new Error('عذراً، انتهى وقت تسليم هذا التكليف وأصبح للقراءة فقط.');
+    }
+
+    const list = this._filterCompletedByRequiredImages(effectiveStudentId, assignmentId, completedIds, assignment);
+    all[effectiveStudentId][assignmentId] = list;
+    studentProgressLastFetchedAt[effectiveStudentId] = Date.now();
 
     Storage.saveProgress(all);
-    window.dispatchEvent(new CustomEvent('progress-updated', { detail: { studentId, assignmentId, list } }));
+    window.dispatchEvent(new CustomEvent('progress-updated', { detail: { studentId: effectiveStudentId, assignmentId, list } }));
 
-    const progressDocId = `${studentId}_${assignmentId}`;
-    const attachedSubtaskIds = this._getAttachedSubtaskIds(studentId, assignmentId);
-    const progressPayload = {
-      id: progressDocId,
-      studentId,
-      assignmentId,
-      completedSubtaskIds: list,
-      updatedAt: new Date().toISOString()
-    };
-    if (attachedSubtaskIds.length > 0) {
-      progressPayload.attachedSubtaskIds = attachedSubtaskIds;
+    try {
+      const result = await this._persistProgressDoc({
+        studentId: effectiveStudentId,
+        assignmentId,
+        completedSubtaskIds: list,
+        student,
+        assignmentObj: assignment
+      });
+      this._logProgressActivity({
+        studentId: effectiveStudentId,
+        student,
+        assignment,
+        prevList,
+        nextList: list,
+        actorRole: 'student'
+      });
+      return result;
+    } catch (persistErr) {
+      // Revert local storage to previous confirmed list if Firestore rejected the write
+      const rollback = Storage.getProgress() || {};
+      if (!rollback[effectiveStudentId]) rollback[effectiveStudentId] = {};
+      rollback[effectiveStudentId][assignmentId] = prevList;
+      Storage.saveProgress(rollback);
+      window.dispatchEvent(new CustomEvent('progress-updated', { detail: { studentId: effectiveStudentId, assignmentId, list: prevList } }));
+      throw persistErr;
     }
-    setDoc(doc(db, 'progress', progressDocId), progressPayload).catch(err => {
-      console.warn('Firestore progress write background notice:', err);
+  },
+
+  /**
+   * Non-blocking zero-read helper: records task/assignment/all-assignments activity milestones
+   * to Firestore `activity_logs` after progress persistence succeeds.
+   */
+  _logProgressActivity({
+    studentId,
+    student = null,
+    assignment = null,
+    assignmentId = '',
+    assignmentTitle = '',
+    prevList = [],
+    nextList = [],
+    triggeredSubtaskId = '',
+    actorRole = 'student'
+  } = {}) {
+    try {
+      const rawAssignments = Storage.getAssignments() || [];
+      const asg = assignment || rawAssignments.find(a => a && a.id === assignmentId) || null;
+      const resolvedAsgId = asg?.id || assignmentId || '';
+      const resolvedAsgTitle = asg?.title || assignmentTitle || 'تكليف';
+      const resolvedAsgType = asg ? AssignmentService.getAssignmentType(asg) : '';
+      const subtasks = Array.isArray(asg?.subtasks) ? asg.subtasks : [];
+      const subtaskIdSet = new Set(subtasks.map(s => s.id));
+
+      const prevValid = Array.from(new Set((Array.isArray(prevList) ? prevList : []).filter(id => subtasks.length === 0 || subtaskIdSet.has(id))));
+      const nextValid = Array.from(new Set((Array.isArray(nextList) ? nextList : []).filter(id => subtasks.length === 0 || subtaskIdSet.has(id))));
+      const prevSet = new Set(prevValid);
+      const nextSet = new Set(nextValid);
+
+      const addedIds = nextValid.filter(id => !prevSet.has(id));
+      const removedIds = prevValid.filter(id => !nextSet.has(id));
+      if (addedIds.length === 0 && removedIds.length === 0) return;
+
+      const totalSub = subtasks.length;
+      const wasAsgCompleted = totalSub > 0 && prevValid.length >= totalSub;
+      const isAsgCompleted = totalSub > 0 && nextValid.length >= totalSub;
+
+      const resolveSubtaskName = (id) => {
+        const found = subtasks.find(s => s && s.id === id);
+        return found?.title || 'مهمة';
+      };
+
+      const isTech = actorRole === 'tech_support';
+
+      if (!wasAsgCompleted && isAsgCompleted) {
+        ActivityLogService.logActivity({
+          studentId,
+          student,
+          actorRole,
+          type: ACTIVITY_TYPES.ASSIGNMENT_COMPLETED,
+          title: isTech
+            ? `تم اعتماد إتمام تكليف «${resolvedAsgTitle}»`
+            : `أتمّ تكليف «${resolvedAsgTitle}» بالكامل`,
+          details: totalSub > 0 ? `أنجز جميع المهام (${totalSub} من ${totalSub})` : '',
+          assignmentId: resolvedAsgId,
+          assignmentTitle: resolvedAsgTitle,
+          assignmentType: resolvedAsgType
+        }).catch(() => {});
+
+        // Zero-read local check: did the student just complete ALL of their effective assignments?
+        let resolvedStudent = (student && typeof student === 'object') ? student : null;
+        if (!resolvedStudent) {
+          resolvedStudent = (Storage.getUsers() || []).find(u => u && u.id === studentId)
+            || (window.App?.currentUser?.id === studentId ? window.App.currentUser : null);
+        }
+        let resolvedReg = null;
+        try {
+          const singleRaw = localStorage.getItem('taheel_assignment_reg_doc_v2_' + studentId);
+          if (singleRaw) {
+            const parsed = JSON.parse(singleRaw);
+            if (parsed && typeof parsed === 'object') resolvedReg = parsed;
+          }
+          if (!resolvedReg) {
+            const allRaw = localStorage.getItem('taheel_assignment_regs_all_v2');
+            if (allRaw) {
+              const parsedAll = JSON.parse(allRaw);
+              if (parsedAll && typeof parsedAll === 'object' && parsedAll[studentId]) {
+                resolvedReg = parsedAll[studentId];
+              }
+            }
+          }
+        } catch (_) {}
+
+        const effectiveAsgs = AssignmentService.getStudentEffectiveAssignments(rawAssignments, resolvedStudent, resolvedReg);
+        if (effectiveAsgs.length > 0 && effectiveAsgs.some(a => a.id === resolvedAsgId)) {
+          const allProg = (Storage.getProgress() || {})[studentId] || {};
+          const allDone = effectiveAsgs.every(a => {
+            const subs = Array.isArray(a.subtasks) ? a.subtasks : [];
+            if (subs.length === 0) return false;
+            const rawDone = a.id === resolvedAsgId ? nextValid : (allProg[a.id] || []);
+            const validDone = isTech
+              ? rawDone
+              : this._filterCompletedByRequiredImages(studentId, a.id, rawDone, a);
+            const subIds = new Set(subs.map(s => s.id));
+            const uniqueValidCount = new Set(validDone.filter(id => subIds.has(id))).size;
+            return uniqueValidCount >= subs.length;
+          });
+
+          if (allDone) {
+            ActivityLogService.logActivity({
+              studentId,
+              student: resolvedStudent,
+              actorRole,
+              type: ACTIVITY_TYPES.ALL_ASSIGNMENTS_COMPLETED,
+              title: isTech
+                ? 'تم إتمام كافة تكاليف الطالب بالكامل (100%)'
+                : 'أكمل كافة تكاليفه بالكامل (100%)',
+              details: `إجمالي التكاليف المنجزة: ${effectiveAsgs.length}`
+            }).catch(() => {});
+          }
+        }
+        return;
+      }
+
+      if (addedIds.length > 0 && removedIds.length === 0) {
+        const focusId = (triggeredSubtaskId && addedIds.includes(triggeredSubtaskId))
+          ? triggeredSubtaskId
+          : addedIds[addedIds.length - 1];
+        const subName = resolveSubtaskName(focusId);
+        const title = addedIds.length === 1
+          ? (isTech
+            ? `تم تحديد «${subName}» في «${resolvedAsgTitle}» كتم الإنجاز`
+            : `حدد «${subName}» في «${resolvedAsgTitle}» كتم الإنجاز`)
+          : (isTech
+            ? `تم تحديد ${addedIds.length} مهام في «${resolvedAsgTitle}» كتم الإنجاز`
+            : `أنجز ${addedIds.length} مهام في «${resolvedAsgTitle}»`);
+        ActivityLogService.logActivity({
+          studentId,
+          student,
+          actorRole,
+          type: ACTIVITY_TYPES.TASK_COMPLETED,
+          title,
+          details: totalSub > 0 ? `التقدم في التكليف: ${nextValid.length} من ${totalSub}` : '',
+          assignmentId: resolvedAsgId,
+          assignmentTitle: resolvedAsgTitle,
+          assignmentType: resolvedAsgType
+        }).catch(() => {});
+        return;
+      }
+
+      if (removedIds.length > 0) {
+        const focusId = (triggeredSubtaskId && removedIds.includes(triggeredSubtaskId))
+          ? triggeredSubtaskId
+          : removedIds[0];
+        const subName = resolveSubtaskName(focusId);
+        const title = removedIds.length === 1
+          ? (isTech
+            ? `تم إلغاء إنجاز «${subName}» في «${resolvedAsgTitle}»`
+            : `تراجع عن إنجاز «${subName}» في «${resolvedAsgTitle}»`)
+          : (isTech
+            ? `تم إلغاء إنجاز ${removedIds.length} مهام في «${resolvedAsgTitle}»`
+            : `تراجع عن إنجاز ${removedIds.length} مهام في «${resolvedAsgTitle}»`);
+        ActivityLogService.logActivity({
+          studentId,
+          student,
+          actorRole,
+          type: ACTIVITY_TYPES.TASK_UNCOMPLETED,
+          title,
+          details: totalSub > 0 ? `التقدم في التكليف: ${nextValid.length} من ${totalSub}` : '',
+          assignmentId: resolvedAsgId,
+          assignmentTitle: resolvedAsgTitle,
+          assignmentType: resolvedAsgType
+        }).catch(() => {});
+      }
+    } catch (_) {
+      // Never interrupt student progress saving
+    }
+  },
+
+  /**
+   * Technical Support administrative override: directly set completed subtasks for any student
+   * on any assignment (bypasses deadline and required-image client locks; enforced by isTechSupport() in rules).
+   */
+  async techSupportSetAssignmentSubtasks(studentId, assignmentId, completedIds, { studentName = '', assignmentTitle = '' } = {}) {
+    if (!studentId || !assignmentId) throw new Error('بيانات الطالب أو التكليف غير مكتملة.');
+    if (!auth.currentUser) throw new Error('يجب تسجيل الدخول بحساب الدعم الفني.');
+
+    const cleanList = Array.from(new Set((Array.isArray(completedIds) ? completedIds : []).filter(id => typeof id === 'string' && id.trim()))).slice(0, 100);
+    const attachedIds = this._getAttachedSubtaskIds(studentId, assignmentId);
+    const progressDocId = `${studentId}_${assignmentId}`;
+    const nowIso = new Date().toISOString();
+
+    const prevAll = Storage.getProgress() || {};
+    const prevList = Array.isArray(prevAll[studentId]?.[assignmentId])
+      ? [...prevAll[studentId][assignmentId]]
+      : [];
+
+    const payload = {
+      id: progressDocId,
+      studentId: String(studentId),
+      assignmentId: String(assignmentId),
+      completedSubtaskIds: cleanList,
+      updatedAt: nowIso
+    };
+    if (attachedIds.length > 0) {
+      payload.attachedSubtaskIds = attachedIds;
+    }
+
+    await setDoc(doc(db, 'progress', progressDocId), payload);
+
+    const all = Storage.getProgress() || {};
+    if (!all[studentId]) all[studentId] = {};
+    all[studentId][assignmentId] = cleanList;
+    Storage.saveProgress(all);
+    studentProgressLastFetchedAt[studentId] = Date.now();
+    allProgressLastFetchedAt = Date.now();
+
+    window.dispatchEvent(new CustomEvent('progress-updated', {
+      detail: { studentId, assignmentId, list: cleanList, techSupportOverride: true }
+    }));
+
+    TechSupportService.logSupportAction({
+      action: 'تعديل حالة إنجاز طالب',
+      targetStudentId: studentId,
+      targetStudentName: studentName,
+      details: `${assignmentTitle || assignmentId}: ${cleanList.length} مهمة منجزة`
     });
 
-    return list;
+    this._logProgressActivity({
+      studentId,
+      assignmentId,
+      assignmentTitle,
+      prevList,
+      nextList: cleanList,
+      actorRole: 'tech_support'
+    });
+
+    return cleanList;
   },
 
   /**
@@ -231,6 +817,10 @@ export const ProgressService = {
 
     try {
       unsubscribe = onSnapshot(collection(db, 'progress'), (snapshot) => {
+        const fromCache = Boolean(snapshot.metadata?.fromCache);
+        if (snapshot.empty && fromCache) {
+          return;
+        }
         const remoteProgress = {};
         const remoteAttached = {};
         snapshot.forEach(docSnap => {
@@ -246,8 +836,10 @@ export const ProgressService = {
         });
         attachedSubtaskIdsByStudent = remoteAttached;
         saveLocalAttachedSubtaskIds(attachedSubtaskIdsByStudent);
-        progressLiveSynced = true;
-        allProgressLastFetchedAt = Date.now();
+        if (!fromCache) {
+          progressLiveSynced = true;
+          allProgressLastFetchedAt = Date.now();
+        }
 
         const newHash = JSON.stringify(remoteProgress);
         if (newHash !== lastProgressHash) {
@@ -255,11 +847,11 @@ export const ProgressService = {
           Storage.saveProgress(remoteProgress);
           if (callback) callback(remoteProgress);
         }
-      }, () => {
-        // Handled silently
+      }, (err) => {
+        console.warn('subscribeToProgress Firestore notice:', err);
       });
-    } catch (_) {
-      // Handled silently
+    } catch (err) {
+      console.warn('subscribeToProgress init notice:', err);
     }
 
     const handleLocalUpdate = () => {
@@ -633,21 +1225,18 @@ export const ProgressService = {
    * so both student and supervisor UIs know a subtask has an image with 0 extra reads.
    */
   async _syncAttachedSubtaskIdsToProgress(studentId, assignmentId, nextAttachedIds, nowIso) {
-    const progressDocId = `${studentId}_${assignmentId}`;
+    const effectiveStudentId = this._resolveEffectiveStudentId(studentId);
     const allProg = Storage.getProgress() || {};
-    const completedSubtaskIds = Array.isArray(allProg[studentId]?.[assignmentId])
-      ? [...allProg[studentId][assignmentId]]
+    const completedSubtaskIds = Array.isArray(allProg[effectiveStudentId]?.[assignmentId])
+      ? [...allProg[effectiveStudentId][assignmentId]]
       : [];
-    const payload = {
-      id: progressDocId,
-      studentId: String(studentId),
-      assignmentId: String(assignmentId),
-      completedSubtaskIds,
-      attachedSubtaskIds: nextAttachedIds,
-      updatedAt: nowIso || new Date().toISOString()
-    };
+    this._setAttachedSubtaskIds(effectiveStudentId, assignmentId, nextAttachedIds);
     try {
-      await setDoc(doc(db, 'progress', progressDocId), payload);
+      await this._persistProgressDoc({
+        studentId: effectiveStudentId,
+        assignmentId,
+        completedSubtaskIds
+      });
     } catch (err) {
       console.warn('Progress attachedSubtaskIds sync notice:', err);
     }
@@ -810,6 +1399,17 @@ export const ProgressService = {
       if (key.startsWith(prefix)) delete attachmentByDocIdCache[key];
     });
 
+    let pendingChanged = false;
+    Object.keys(pendingProgressWrites || {}).forEach(key => {
+      if (pendingProgressWrites[key]?.studentId === studentId) {
+        delete pendingProgressWrites[key];
+        pendingChanged = true;
+      }
+    });
+    if (pendingChanged) {
+      savePendingProgressWrites(pendingProgressWrites);
+    }
+
     delete studentProgressLastFetchedAt[studentId];
     allProgressLastFetchedAt = 0;
 
@@ -876,3 +1476,9 @@ export const ProgressService = {
     });
   }
 };
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('online', () => {
+    ProgressService.flushPendingProgressWrites().catch(() => {});
+  });
+}

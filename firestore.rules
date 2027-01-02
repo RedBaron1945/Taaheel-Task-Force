@@ -28,6 +28,7 @@ service cloud.firestore {
         request.auth.uid in ['O83e55HQuyajVh3Ji4FJltobyg63', 'tpNwAC13RsZs3RB7hfBRefwzedH2'] ||
         (request.auth.token.email == 'bbrys005@gmail.com' && request.auth.token.email_verified == true) ||
         (
+          !(request.auth.uid in ['zUokcwFxwgTZHTZqH7il15ViarI2', 'TnCoR9ZTSibHTvIt15VPeQHfGFy1', 'OMMQ3zkyVFMVkNxf86pdJS7SHnL2']) &&
           exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['supervisor', 'admin']
         )
@@ -40,6 +41,7 @@ service cloud.firestore {
         request.auth.uid in ['TnCoR9ZTSibHTvIt15VPeQHfGFy1', 'O83e55HQuyajVh3Ji4FJltobyg63', 'tpNwAC13RsZs3RB7hfBRefwzedH2'] ||
         (request.auth.token.email == 'bbrys005@gmail.com' && request.auth.token.email_verified == true) ||
         (
+          !(request.auth.uid in ['zUokcwFxwgTZHTZqH7il15ViarI2', 'OMMQ3zkyVFMVkNxf86pdJS7SHnL2']) &&
           exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['attendance', 'attendanceAdmin', 'supervisor', 'admin']
         ) ||
@@ -58,6 +60,18 @@ service cloud.firestore {
       );
     }
 
+    // الدعم الفني (حساب منفصل لإدارة تسجيلات الطلبة والدورات وتعديل الإنجاز وسجل الأخطاء التقنية)
+    function isTechSupport() {
+      return isAuthenticated() && (
+        request.auth.uid == 'zUokcwFxwgTZHTZqH7il15ViarI2' ||
+        (request.auth.token.email == 'support@taaheeltaskforce.com' && request.auth.token.email_verified == true) ||
+        (
+          exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'tech_support'
+        )
+      );
+    }
+
     // التحقق التلقائي من أن الـ UID يخص مستخدماً مسجلاً في قاعدة البيانات
     function isRegisteredStudent() {
       return isAuthenticated() && exists(/databases/$(database)/documents/users/$(request.auth.uid));
@@ -67,12 +81,12 @@ service cloud.firestore {
       return data.keys().hasOnly([
           'id', 'name', 'email', 'role', 'avatar', 'mahadId', 'mahadName',
           'phone', 'aliases', 'enrolledAssignmentIds', 'enrolledAt',
-          'createdAt', 'hasAcknowledgedWelcomeNotice', 'updatedAt'
+          'createdAt', 'hasAcknowledgedWelcomeNotice', 'lastLoginAt', 'updatedAt'
         ]) &&
         (!('id' in data) || (data.id is string && data.id.size() <= 128)) &&
         (!('name' in data) || (data.name is string && data.name.size() <= 120)) &&
         (!('email' in data) || (data.email is string && data.email.size() <= 120)) &&
-        (!('role' in data) || data.role in ['supervisor', 'admin', 'attendance', 'attendanceAdmin', 'mahad_supervisor', 'student']) &&
+        (!('role' in data) || data.role in ['supervisor', 'admin', 'tech_support', 'attendance', 'attendanceAdmin', 'mahad_supervisor', 'student']) &&
         (!('phone' in data) || (data.phone is string && data.phone.size() <= 40)) &&
         (!('mahadId' in data) || (data.mahadId is string && data.mahadId.size() <= 80)) &&
         (!('mahadName' in data) || (data.mahadName is string && data.mahadName.size() <= 120)) &&
@@ -85,7 +99,8 @@ service cloud.firestore {
         )) &&
         (!('enrolledAt' in data) || (data.enrolledAt is string && data.enrolledAt.size() <= 64)) &&
         (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 64)) &&
-        (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64)) &&
+        (!('lastLoginAt' in data) || data.lastLoginAt is timestamp || (data.lastLoginAt is string && data.lastLoginAt.size() <= 64)) &&
+        (!('updatedAt' in data) || data.updatedAt is timestamp || (data.updatedAt is string && data.updatedAt.size() <= 64)) &&
         (!('hasAcknowledgedWelcomeNotice' in data) || data.hasAcknowledgedWelcomeNotice is bool);
     }
 
@@ -182,6 +197,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'studentId', 'studentName', 'mahadId', 'mahadName',
           'status', 'reopened', 'isNewCycle', 'reopenedAt',
+          'reopenExpiresAt', 'reopenExpiresAtMs',
           'cycleNumber', 'previousAssignmentIds', 'previousMemorizationIds',
           'mandatoryIds', 'readingListeningIds', 'memorizationIds', 'allAssignmentIds',
           'mandatoryItems', 'readingListeningItems', 'memorizationItems',
@@ -195,7 +211,9 @@ service cloud.firestore {
         data.status in ['confirmed', 'reopened'] &&
         data.reopened is bool &&
         (!('isNewCycle' in data) || data.isNewCycle is bool) &&
-        (!('reopenedAt' in data) || (data.reopenedAt is string && data.reopenedAt.size() <= 64)) &&
+        (!('reopenedAt' in data) || data.reopenedAt == null || (data.reopenedAt is string && data.reopenedAt.size() <= 64)) &&
+        (!('reopenExpiresAt' in data) || data.reopenExpiresAt == null || (data.reopenExpiresAt is string && data.reopenExpiresAt.size() <= 64)) &&
+        (!('reopenExpiresAtMs' in data) || data.reopenExpiresAtMs == null || (data.reopenExpiresAtMs is number && data.reopenExpiresAtMs >= 0)) &&
         (!('cycleNumber' in data) || (data.cycleNumber is number && data.cycleNumber >= 1 && data.cycleNumber <= 100)) &&
         (!('previousAssignmentIds' in data) || (
           data.previousAssignmentIds is list &&
@@ -280,11 +298,30 @@ service cloud.firestore {
         data.memorizationTotalHours is number && data.memorizationTotalHours >= 0;
     }
 
+    function isReopenWindowActive(data) {
+      return data.reopened == true && (
+        !('reopenExpiresAtMs' in data) ||
+        data.reopenExpiresAtMs == null ||
+        (data.reopenExpiresAtMs is number && request.time.toMillis() <= data.reopenExpiresAtMs)
+      );
+    }
+
+    function isReopenWindowExpiredWithChoices(data) {
+      return data.reopened == true &&
+        (!('isNewCycle' in data) || data.isNewCycle == false) &&
+        ('reopenExpiresAtMs' in data) &&
+        data.reopenExpiresAtMs is number &&
+        request.time.toMillis() > data.reopenExpiresAtMs &&
+        data.allAssignmentIds.size() > 0;
+    }
+
     function isValidStudentRegistrationConfirm(data) {
       let reqHours = getRequiredReadingListeningHours();
       return data.status == 'confirmed' &&
         data.reopened == false &&
         (!('isNewCycle' in data) || data.isNewCycle == false) &&
+        (!('reopenExpiresAt' in data) || data.reopenExpiresAt == null) &&
+        (!('reopenExpiresAtMs' in data) || data.reopenExpiresAtMs == null) &&
         math.abs(data.readingListeningTotalHours - reqHours) < 0.001 &&
         (!('requiredReadingListeningHours' in data) || math.abs(data.requiredReadingListeningHours - reqHours) < 0.001) &&
         data.memorizationIds.size() <= 3 &&
@@ -292,7 +329,7 @@ service cloud.firestore {
     }
 
     function isValidReopenedStudentConfirm(oldData, newData) {
-      return oldData.reopened == true &&
+      return isReopenWindowActive(oldData) &&
         isValidStudentRegistrationConfirm(newData) &&
         getPreviousIds(newData) == getPreviousIds(oldData) &&
         getPreviousMemIds(newData) == getPreviousMemIds(oldData) &&
@@ -304,10 +341,14 @@ service cloud.firestore {
     }
 
     function isValidMandatoryTopUp(oldData, newData) {
-      return oldData.status == 'confirmed' &&
-        oldData.reopened == false &&
+      return (
+          (oldData.status == 'confirmed' && oldData.reopened == false) ||
+          isReopenWindowExpiredWithChoices(oldData)
+        ) &&
         newData.status == 'confirmed' &&
         newData.reopened == false &&
+        (!('reopenExpiresAt' in newData) || newData.reopenExpiresAt == null) &&
+        (!('reopenExpiresAtMs' in newData) || newData.reopenExpiresAtMs == null) &&
         getPreviousIds(newData) == getPreviousIds(oldData) &&
         getPreviousMemIds(newData) == getPreviousMemIds(oldData) &&
         getCycleNumber(newData) == getCycleNumber(oldData) &&
@@ -382,7 +423,7 @@ service cloud.firestore {
         data.platform in ['android', 'ios', 'desktop'] &&
         data.permission in ['granted', 'default', 'denied'] &&
         (!('userName' in data) || (data.userName is string && data.userName.size() <= 120)) &&
-        (!('role' in data) || data.role in ['supervisor', 'admin', 'attendance', 'attendanceAdmin', 'mahad_supervisor', 'student']) &&
+        (!('role' in data) || data.role in ['supervisor', 'admin', 'tech_support', 'attendance', 'attendanceAdmin', 'mahad_supervisor', 'student']) &&
         (!('mahadId' in data) || (data.mahadId is string && data.mahadId.size() <= 80)) &&
         (!('isStandalone' in data) || data.isStandalone is bool) &&
         (!('hasPushSubscription' in data) || data.hasPushSubscription is bool) &&
@@ -521,47 +562,106 @@ service cloud.firestore {
     }
 
 
+    function isValidTechErrorLog(data) {
+      return data.keys().hasAll(['id', 'uid', 'category', 'message', 'createdAt']) &&
+        data.keys().hasOnly([
+          'id', 'uid', 'userName', 'userRole', 'category', 'code', 'message',
+          'context', 'url', 'userAgent', 'createdAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+        (!('userName' in data) || (data.userName is string && data.userName.size() <= 120)) &&
+        (!('userRole' in data) || (data.userRole is string && data.userRole.size() <= 40)) &&
+        data.category in ['runtime', 'auth', 'registration', 'progress', 'network', 'support_action'] &&
+        (!('code' in data) || (data.code is string && data.code.size() <= 80)) &&
+        data.message is string && data.message.size() >= 1 && data.message.size() <= 1000 &&
+        (!('context' in data) || (data.context is string && data.context.size() <= 1500)) &&
+        (!('url' in data) || (data.url is string && data.url.size() <= 300)) &&
+        (!('userAgent' in data) || (data.userAgent is string && data.userAgent.size() <= 300)) &&
+        data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 64;
+    }
+
+    function isValidActivityLog(data) {
+      return data.keys().hasAll(['id', 'studentId', 'studentName', 'actorUid', 'actorRole', 'type', 'title', 'createdAt']) &&
+        data.keys().hasOnly([
+          'id', 'studentId', 'studentName', 'mahadId', 'mahadName',
+          'actorUid', 'actorRole', 'type', 'title', 'details',
+          'assignmentId', 'assignmentTitle', 'assignmentType', 'createdAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.studentId) &&
+        data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 120 &&
+        (!('mahadId' in data) || (data.mahadId is string && data.mahadId.size() <= 80)) &&
+        (!('mahadName' in data) || (data.mahadName is string && data.mahadName.size() <= 120)) &&
+        isValidId(data.actorUid) &&
+        data.actorRole in ['student', 'tech_support', 'supervisor'] &&
+        data.type in [
+          'registration_confirmed', 'registration_updated',
+          'task_completed', 'task_uncompleted',
+          'assignment_completed', 'all_assignments_completed',
+          'exam_submitted'
+        ] &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 220 &&
+        (!('details' in data) || (data.details is string && data.details.size() <= 600)) &&
+        (!('assignmentId' in data) || (data.assignmentId is string && data.assignmentId.size() <= 128)) &&
+        (!('assignmentTitle' in data) || (data.assignmentTitle is string && data.assignmentTitle.size() <= 200)) &&
+        (!('assignmentType' in data) || (data.assignmentType is string && data.assignmentType.size() <= 40)) &&
+        data.createdAt == request.time;
+    }
+
+
     // ============================================
     // 1. دليل المستخدمين والطلاب (Users) - حماية PII
     // ============================================
     match /users/{userId} {
-      // القراءة الفردية لصاحب الحساب فقط أو للمشرف العام أو لمسؤولي التحضير/المحاضن لملفات الطلاب
+      // القراءة الفردية لصاحب الحساب فقط أو للمشرف العام أو للدعم الفني أو لمسؤولي التحضير/المحاضن لملفات الطلاب
       allow get: if isAuthenticated() && isValidId(userId) && (
         request.auth.uid == userId ||
         isSupervisor() ||
+        isTechSupport() ||
         (isAttendanceOfficer() && resource.data.role == 'student') ||
         (isMahadSupervisor() && resource.data.role == 'student')
       );
 
-      // استعلام القائمة مقصور على المشرف العام أو مسؤولي التحضير والمحاضن للطلاب فقط
-      allow list: if isSupervisor() || (
+      // استعلام القائمة مقصور على المشرف العام والدعم الفني أو مسؤولي التحضير والمحاضن للطلاب فقط
+      allow list: if isSupervisor() || isTechSupport() || (
         (isAttendanceOfficer() || isMahadSupervisor()) &&
         resource.data.role == 'student'
       );
 
-      // الإنشاء: للمشرف، أو لصاحب الحساب في وثيقته فقط بشرط أن يكون role == 'student'
+      // الإنشاء: للمشرف، أو للدعم الفني لحسابه/للطلاب فقط، أو لصاحب الحساب في وثيقته فقط بشرط أن يكون role == 'student'
       allow create: if isValidId(userId) && isValidUser(request.resource.data) && (
-        isSupervisor() || (
+        isSupervisor() ||
+        (isTechSupport() && (
+          request.resource.data.role == 'student' ||
+          (request.auth.uid == userId && request.resource.data.role == 'tech_support')
+        )) || (
           isAuthenticated() &&
           request.auth.uid == userId &&
-          request.resource.data.role == 'student'
+          request.resource.data.role == 'student' &&
+          (!('lastLoginAt' in request.resource.data) || request.resource.data.lastLoginAt == request.time)
         )
       );
 
       // الحذف: للمشرف فقط
       allow delete: if isSupervisor() && isValidId(userId);
 
-      // التعديل: للمشرف، أو لصاحب الحساب في وثيقته فقط بشرط بقاء الدور ثابتاً وعدم المساس بحقول الإدارة
+      // التعديل: للمشرف، أو للدعم الفني لحسابات الطلبة/حسابه دون تصعيد الدور، أو لصاحب الحساب في وثيقته فقط
       allow update: if isValidId(userId) && isValidUser(request.resource.data) && (
-        isSupervisor() || (
+        isSupervisor() ||
+        (isTechSupport() && (
+          (resource.data.role == 'student' && request.resource.data.role == 'student') ||
+          (request.auth.uid == userId && request.resource.data.role == resource.data.role)
+        )) || (
           isAuthenticated() &&
           request.auth.uid == userId &&
           request.resource.data.role == resource.data.role &&
           request.resource.data.diff(resource.data).affectedKeys().hasOnly([
             'name', 'email', 'phone', 'mahadId', 'mahadName', 'aliases', 'category',
             'enrolledAssignmentIds', 'enrolledAt',
-            'hasAcknowledgedWelcomeNotice', 'updatedAt', 'id', 'createdAt'
-          ])
+            'hasAcknowledgedWelcomeNotice', 'lastLoginAt', 'updatedAt', 'id', 'createdAt'
+          ]) &&
+          (!('lastLoginAt' in request.resource.data.diff(resource.data).affectedKeys()) || request.resource.data.lastLoginAt == request.time)
         )
       );
     }
@@ -595,16 +695,18 @@ service cloud.firestore {
 
     // ============================================
     // 2b. تسجيلات تكاليف الطلاب (Assignment Registrations)
+    // التعديل الإداري وإعادة الفتح وحذف الأرشيف محصور بالدعم الفني فقط
     // ============================================
     match /assignment_registrations/{studentId} {
       allow get: if isAuthenticated() && isValidId(studentId) && (
         request.auth.uid == studentId ||
         isSupervisor() ||
+        isTechSupport() ||
         isMahadSupervisor()
       );
-      allow list: if isSupervisor() || isMahadSupervisor();
+      allow list: if isSupervisor() || isTechSupport() || isMahadSupervisor();
 
-      // الطالب يُنشئ وثيقة تسجيله فقط (uid == studentId) بعد استيفاء نصاب المقروء/المسموع
+      // الطالب يُنشئ وثيقة تسجيله فقط (uid == studentId) بعد استيفاء نصاب المقروء/المسموع، أو الدعم الفني إدارياً
       allow create: if isValidId(studentId) &&
         isValidAssignmentRegistration(request.resource.data) &&
         request.resource.data.studentId == studentId && (
@@ -617,12 +719,11 @@ service cloud.firestore {
             getPreviousMemIds(request.resource.data).size() == 0 &&
             getCycleNumber(request.resource.data) == 1
           ) ||
-          isSupervisor()
+          isTechSupport()
         );
 
-      // لا يمكن للطالب تعديل تسجيله المؤكد إلا إذا فتحه المشرف (reopened == true)،
-      // مع منع حذف أو تعديل التكاليف المسجلة سابقاً أو إعادة اختيار أي تكليف سبق إنجازه،
-      // أو لإضافة تكاليف إجبارية جديدة دون المساس بالمقروء/المسموع والمحفوظ
+      // لا يمكن للطالب تعديل تسجيله المؤكد إلا إذا فتحه الدعم الفني (reopened == true)،
+      // أو لإضافة تكاليف إجبارية جديدة، أو التعديل الإداري المباشر من الدعم الفني فقط
       allow update: if isValidId(studentId) &&
         isValidAssignmentRegistration(request.resource.data) &&
         request.resource.data.studentId == studentId &&
@@ -635,26 +736,28 @@ service cloud.firestore {
               isValidMandatoryTopUp(resource.data, request.resource.data)
             )
           ) ||
-          isSupervisor()
+          isTechSupport()
         );
 
-      allow delete: if isSupervisor() && isValidId(studentId);
+      allow delete: if isTechSupport() && isValidId(studentId);
 
-      // سجل أرشيف الدورات السابقة (دائم ومؤمّن لكل دورة تسجيل)
+      // سجل أرشيف الدورات السابقة (دائم ومؤمّن لكل دورة تسجيل — الحذف والتعديل الإداري للدعم الفني فقط)
       match /history/{historyId} {
         allow get: if isAuthenticated() && isValidId(studentId) && isValidId(historyId) && (
           request.auth.uid == studentId ||
           isSupervisor() ||
+          isTechSupport() ||
           isMahadSupervisor()
         );
         allow list: if (isAuthenticated() && request.auth.uid == studentId) ||
           isSupervisor() ||
+          isTechSupport() ||
           isMahadSupervisor();
         allow create, update: if isValidId(studentId) && isValidId(historyId) &&
           isValidRegistrationHistoryEntry(request.resource.data) &&
           request.resource.data.id == historyId &&
           request.resource.data.studentId == studentId && (
-            isSupervisor() || (
+            isTechSupport() || (
               isAuthenticated() &&
               isRegisteredStudent() &&
               request.auth.uid == studentId &&
@@ -662,7 +765,7 @@ service cloud.firestore {
               request.resource.data.cycleNumber == getCycleNumber(get(/databases/$(database)/documents/assignment_registrations/$(studentId)).data)
             )
           );
-        allow delete: if isSupervisor() && isValidId(studentId) && isValidId(historyId);
+        allow delete: if isTechSupport() && isValidId(studentId) && isValidId(historyId);
       }
     }
 
@@ -685,16 +788,18 @@ service cloud.firestore {
     // 4. سجلات التحضير (Attendance)
     // ============================================
     match /attendance/{recordId} {
-      // القراءة للمشرفين ومسؤولي التحضير والمحاضن، أو للطالب لسجله الشخصي فقط
+      // القراءة للمشرفين والدعم الفني ومسؤولي التحضير والمحاضن، أو للطالب لسجله الشخصي فقط
       allow get: if isAuthenticated() && isValidId(recordId) && (
         resource.data.studentId == request.auth.uid ||
         isSupervisor() ||
+        isTechSupport() ||
         isAttendanceOfficer() ||
         isMahadSupervisor()
       );
 
       allow list: if (isAuthenticated() && resource.data.studentId == request.auth.uid) ||
         isSupervisor() ||
+        isTechSupport() ||
         isAttendanceOfficer() ||
         isMahadSupervisor();
 
@@ -706,22 +811,25 @@ service cloud.firestore {
 
     // ============================================
     // 5. إنجاز الطلاب للمهام (Progress)
+    // تعديل وحذف الإنجاز الإداري محصور بالدعم الفني فقط
     // ============================================
     match /progress/{progressId} {
-      // القراءة للمشرفين ومشرفي المحاضن، أو للطالب لسجلاته الشخصية فقط
+      // القراءة للمشرفين والدعم الفني ومشرفي المحاضن، أو للطالب لسجلاته الشخصية فقط
       allow get: if isAuthenticated() && isValidId(progressId) && (
         resource.data.studentId == request.auth.uid ||
         isSupervisor() ||
+        isTechSupport() ||
         isMahadSupervisor()
       );
 
       allow list: if (isAuthenticated() && resource.data.studentId == request.auth.uid) ||
         isSupervisor() ||
+        isTechSupport() ||
         isMahadSupervisor();
 
-      // المشرف ينشئ أي سجل، والطالب المعتمد يسجل إنجاز نفسه فقط مع التحقق من إرفاق الصور المطلوبة
+      // الدعم الفني ينشئ أي سجل، والطالب المعتمد يسجل إنجاز نفسه فقط مع التحقق من إرفاق الصور المطلوبة
       allow create: if isValidId(progressId) && isValidProgress(request.resource.data) && (
-        isSupervisor() || (
+        isTechSupport() || (
           isAuthenticated() &&
           request.resource.data.studentId == request.auth.uid &&
           isRegisteredStudent() &&
@@ -729,9 +837,9 @@ service cloud.firestore {
         )
       );
 
-      // التعديل: المشرف، أو الطالب لنفس سجله دون إمكانية تغيير معرف الطالب أو التكليف مع التحقق من الصور المطلوبة
+      // التعديل: الدعم الفني، أو الطالب لنفس سجله دون إمكانية تغيير معرف الطالب أو التكليف مع التحقق من الصور المطلوبة
       allow update: if isValidId(progressId) && isValidProgress(request.resource.data) && (
-        isSupervisor() || (
+        isTechSupport() || (
           isAuthenticated() &&
           resource.data.studentId == request.auth.uid &&
           request.resource.data.studentId == request.auth.uid &&
@@ -740,8 +848,8 @@ service cloud.firestore {
         )
       );
 
-      // الحذف للمشرف فقط
-      allow delete: if isSupervisor() && isValidId(progressId);
+      // الحذف للدعم الفني فقط
+      allow delete: if isTechSupport() && isValidId(progressId);
     }
 
 
@@ -752,9 +860,10 @@ service cloud.firestore {
       // يمكن للمستخدمين المسجلين قراءة إعدادات الإشعارات وإعدادات التكاليف (مثل الوزن المطلوب للمحفوظ)
       allow get: if isValidId(settingId) && (
         (isAuthenticated() && settingId in ['notifications', 'assignments_config']) ||
-        isSupervisor()
+        isSupervisor() ||
+        isTechSupport()
       );
-      allow list: if isSupervisor();
+      allow list: if isSupervisor() || isTechSupport();
       allow write: if isSupervisor() && isValidId(settingId) && (
         settingId != 'assignments_config' || isValidAssignmentsConfig(request.resource.data)
       );
@@ -887,9 +996,10 @@ service cloud.firestore {
       allow get: if isAuthenticated() && isValidId(studentId) && (
         request.auth.uid == studentId ||
         isSupervisor() ||
+        isTechSupport() ||
         isMahadSupervisor()
       );
-      allow list: if isSupervisor() || isMahadSupervisor();
+      allow list: if isSupervisor() || isTechSupport() || isMahadSupervisor();
       allow create, update: if isSupervisor() &&
         isValidId(studentId) &&
         isValidStudentAchievement(request.resource.data) &&
@@ -905,10 +1015,12 @@ service cloud.firestore {
       allow get: if isAuthenticated() && isValidId(attachmentId) && (
         resource.data.studentId == request.auth.uid ||
         isSupervisor() ||
+        isTechSupport() ||
         isMahadSupervisor()
       );
       allow list: if (isAuthenticated() && resource.data.studentId == request.auth.uid) ||
         isSupervisor() ||
+        isTechSupport() ||
         isMahadSupervisor();
       allow create: if isValidId(attachmentId) &&
         isValidSubtaskAttachment(request.resource.data) &&
@@ -919,7 +1031,8 @@ service cloud.firestore {
             request.resource.data.studentId == request.auth.uid &&
             isRegisteredStudent()
           ) ||
-          isSupervisor()
+          isSupervisor() ||
+          isTechSupport()
         );
       allow update: if isValidId(attachmentId) &&
         isValidSubtaskAttachment(request.resource.data) &&
@@ -936,7 +1049,8 @@ service cloud.firestore {
               'imageData', 'mimeType', 'fileName', 'sizeBytes', 'uploadedAt', 'updatedAt'
             ])
           ) ||
-          isSupervisor()
+          isSupervisor() ||
+          isTechSupport()
         );
       allow delete: if isValidId(attachmentId) && (
         (
@@ -944,8 +1058,46 @@ service cloud.firestore {
           resource.data.studentId == request.auth.uid &&
           isRegisteredStudent()
         ) ||
-        isSupervisor()
+        isTechSupport()
       );
+    }
+
+
+    // ============================================
+    // 11c. سجل الأخطاء التقنية وإجراءات الدعم الفني (Tech Error Logs)
+    // ============================================
+    match /tech_error_logs/{logId} {
+      allow get: if isTechSupport() && isValidId(logId);
+      allow list: if isTechSupport();
+      allow create: if isAuthenticated() &&
+        isValidId(logId) &&
+        isValidTechErrorLog(request.resource.data) &&
+        request.resource.data.id == logId &&
+        request.resource.data.uid == request.auth.uid && (
+          request.resource.data.category != 'support_action' || isTechSupport()
+        );
+      allow update: if false;
+      allow delete: if isTechSupport() && isValidId(logId);
+    }
+
+
+    // ============================================
+    // 11d. سجل نشاط الطلبة (Activity Logs)
+    // ============================================
+    match /activity_logs/{logId} {
+      allow get: if (isSupervisor() || isTechSupport()) && isValidId(logId);
+      allow list: if isSupervisor() || isTechSupport();
+      allow create: if isAuthenticated() &&
+        isValidId(logId) &&
+        isValidActivityLog(request.resource.data) &&
+        request.resource.data.id == logId &&
+        request.resource.data.actorUid == request.auth.uid && (
+          (request.resource.data.actorRole == 'student' && request.resource.data.studentId == request.auth.uid) ||
+          (request.resource.data.actorRole == 'tech_support' && isTechSupport()) ||
+          (request.resource.data.actorRole == 'supervisor' && isSupervisor())
+        );
+      allow update: if false;
+      allow delete: if isTechSupport() && isValidId(logId);
     }
 
 

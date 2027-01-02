@@ -26,6 +26,7 @@ import {
   handleFirestoreError
 } from './firebase.js';
 import { isDeletedStudent } from './storage.js';
+import { ActivityLogService, ACTIVITY_TYPES } from './activityLogService.js';
 
 const EXAMS_CACHE_KEY = 'taheel_exams_cache_v1';
 const SUBMISSIONS_CACHE_KEY = 'taheel_exam_submissions_cache_v1';
@@ -587,6 +588,22 @@ export const ExamService = {
     cached.unshift(finalSubmission);
     this._writeSubmissionsCache(cached);
     Object.keys(_subsMemCache).forEach(k => delete _subsMemCache[k]);
+
+    const maxScoreVal = Number(finalSubmission.maxScore || 0);
+    const totalScoreVal = Number(finalSubmission.totalScore || 0);
+    const examDetails = finalSubmission.gradingStatus === 'pending_review'
+      ? 'بانتظار تصحيح الأسئلة المقالية'
+      : (maxScoreVal > 0 ? `النتيجة الأولية: ${totalScoreVal} / ${maxScoreVal}` : '');
+    ActivityLogService.logActivity({
+      studentId: uid,
+      student,
+      actorRole: 'student',
+      type: ACTIVITY_TYPES.EXAM_SUBMITTED,
+      title: `سلّم اختبار «${exam.title || 'اختبار'}»`,
+      details: examDetails,
+      assignmentId: exam.id || '',
+      assignmentTitle: exam.title || ''
+    }).catch(() => {});
 
     return finalSubmission;
   },

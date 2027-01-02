@@ -357,10 +357,19 @@ export const StudentRegistrationWizard = {
   },
 
   /**
-   * Format exact hours string using full word «ساعة» (never abbreviated «س»)
+   * Convert any Arabic-Indic numerals (٠-٩) to standard Latin digits (0-9)
+   */
+  _toLatinDigits(value) {
+    if (value === null || value === undefined) return '';
+    const map = { '٠': '0', '١': '1', '٢': '2', '٣': '3', '٤': '4', '٥': '5', '٦': '6', '٧': '7', '٨': '8', '٩': '9' };
+    return String(value).replace(/[٠-٩]/g, ch => map[ch] || ch);
+  },
+
+  /**
+   * Format exact hours string using full word «ساعة» (never abbreviated «س») with Latin numerals
    */
   _formatHoursRatio(selectedHours, targetHours) {
-    return `<bdi dir="rtl">${AssignmentService.formatHoursNumber(selectedHours)} من ${AssignmentService.formatHoursNumber(targetHours)} ساعة</bdi>`;
+    return `<bdi dir="rtl">${this._toLatinDigits(AssignmentService.formatHoursNumber(selectedHours))} من ${this._toLatinDigits(AssignmentService.formatHoursNumber(targetHours))} ساعة</bdi>`;
   },
 
   /**
@@ -401,33 +410,72 @@ export const StudentRegistrationWizard = {
     // Mandatory items are ALWAYS auto-selected and locked
     const initialMandatory = new Set(catalog.mandatory.map(a => a.id));
 
-    const draft = previewMode ? null : AssignmentRegistrationService.getDraft(uid);
-    const initialRL = new Set(
-      (draft?.readingListeningIds || []).filter(id => validRLIds.has(id) && !previousAssignmentIds.has(id))
-    );
     const maxMemAllowed = Math.max(
       0,
       AssignmentRegistrationService.MAX_MEMORIZATION_COUNT - previousMemorizationIds.size
     );
-    const initialMem = new Set(
-      (draft?.memorizationIds || [])
+
+    const isEditCurrentCycle = Boolean(
+      !previewMode &&
+      evalState.isReopened &&
+      !evalState.isNewCycle &&
+      existingReg &&
+      (
+        (Array.isArray(existingReg.readingListeningIds) && existingReg.readingListeningIds.length > 0) ||
+        (Array.isArray(existingReg.memorizationIds) && existingReg.memorizationIds.length > 0) ||
+        (Array.isArray(existingReg.allAssignmentIds) && existingReg.allAssignmentIds.length > 0)
+      )
+    );
+    const reopenToken = !previewMode && evalState.isReopened
+      ? String(existingReg?.reopenedAt || existingReg?.updatedAt || `cycle_${cycleNumber}`)
+      : '';
+
+    const sanitizeRLIds = (idsArr) => {
+      const set = new Set(
+        (Array.isArray(idsArr) ? idsArr : []).filter(id => validRLIds.has(id) && !previousAssignmentIds.has(id))
+      );
+      if (set.size > 0) {
+        const map = new Map(catalog.readingListening.map(a => [a.id, AssignmentService.toHourUnits(a.hours)]));
+        let sum = 0;
+        for (const id of Array.from(set)) {
+          const u = map.get(id) || 0;
+          if (sum + u <= requiredRLUnits) {
+            sum += u;
+          } else {
+            set.delete(id);
+          }
+        }
+      }
+      return set;
+    };
+
+    const sanitizeMemIds = (idsArr) => new Set(
+      (Array.isArray(idsArr) ? idsArr : [])
         .filter(id => validMemIds.has(id) && !previousAssignmentIds.has(id) && !previousMemorizationIds.has(id))
         .slice(0, maxMemAllowed)
     );
 
-    // Trim restored draft if supervisor lowered the required RL hours
-    if (initialRL.size > 0) {
-      const map = new Map(catalog.readingListening.map(a => [a.id, AssignmentService.toHourUnits(a.hours)]));
-      let sum = 0;
-      for (const id of Array.from(initialRL)) {
-        const u = map.get(id) || 0;
-        if (sum + u <= requiredRLUnits) {
-          sum += u;
-        } else {
-          initialRL.delete(id);
-        }
-      }
-    }
+    const originalRLIds = isEditCurrentCycle ? Array.from(sanitizeRLIds(existingReg?.readingListeningIds)) : [];
+    const originalMemIds = isEditCurrentCycle ? Array.from(sanitizeMemIds(existingReg?.memorizationIds)) : [];
+
+    const draft = previewMode ? null : AssignmentRegistrationService.getDraft(uid);
+    const draftMatchesSession = Boolean(
+      draft && (
+        evalState.isReopened
+          ? (draft.reopenToken && draft.reopenToken === reopenToken)
+          : !draft.reopenToken
+      )
+    );
+
+    // Seed from session draft if student already started editing in this reopen session;
+    // otherwise pre-populate directly from the student's current cycle registration!
+    const initialRL = draftMatchesSession
+      ? sanitizeRLIds(draft?.readingListeningIds)
+      : (isEditCurrentCycle ? new Set(originalRLIds) : new Set());
+
+    const initialMem = draftMatchesSession
+      ? sanitizeMemIds(draft?.memorizationIds)
+      : (isEditCurrentCycle ? new Set(originalMemIds) : new Set());
 
     // Build ordered list of visible steps
     const steps = [];
@@ -442,14 +490,23 @@ export const StudentRegistrationWizard = {
     // Start directly on Step 2 (المقروء والمسموع) because Mandatory is auto-enrolled & locked
     const defaultStartIdx = catalog.mandatory.length > 0 ? 1 : 0;
 
-    // Preserve active UI state if re-rendering for the same user session
-    const prevSame = this._state && this._state.uid === uid && this._state.previewMode === previewMode
+    // Preserve active UI state if re-rendering for the same user & same reopen session
+    const prevSame = this._state &&
+      this._state.uid === uid &&
+      this._state.previewMode === previewMode &&
+      (this._state.reopenToken || '') === reopenToken
       ? this._state
       : null;
 
     const preservedStepIdx = typeof prevSame?.activeStepIndex === 'number'
       ? Math.min(Math.max(0, prevSame.activeStepIndex), steps.length - 1)
       : defaultStartIdx;
+
+    // When editing a reopened current cycle, open directly on the Review screen showing
+    // all current selections so the student can immediately remove or jump to add/swap.
+    const initialInReviewMode = prevSame
+      ? Boolean(prevSame.inReviewMode)
+      : Boolean(isEditCurrentCycle);
 
     this._state = {
       container,
@@ -459,12 +516,18 @@ export const StudentRegistrationWizard = {
       catalog,
       steps,
       activeStepIndex: preservedStepIdx,
-      inReviewMode: Boolean(prevSame?.inReviewMode),
+      inReviewMode: initialInReviewMode,
       returnToReviewAfterEdit: Boolean(prevSame?.returnToReviewAfterEdit),
       pledgeAccepted: Boolean(prevSame?.pledgeAccepted),
       requiredRLHours,
       requiredRLUnits,
       existingReg,
+      isEditCurrentCycle,
+      reopenToken,
+      reopenExpiresAt: evalState.reopenExpiresAt || null,
+      reopenExpiresAtMs: evalState.reopenExpiresAtMs || null,
+      originalRLIds,
+      originalMemIds,
       onConfirmed,
       previewMode: Boolean(previewMode),
       onClosePreview,
@@ -482,8 +545,8 @@ export const StudentRegistrationWizard = {
       mandatorySelected: initialMandatory,
       rlSelected: initialRL,
       memSelected: initialMem,
-      threeMemConfirmed: Boolean(prevSame?.threeMemConfirmed && initialMem.size >= 3),
-      hasSavedDraft: Boolean(prevSame?.hasSavedDraft || (!previewMode && draft)),
+      threeMemConfirmed: Boolean((prevSame?.threeMemConfirmed || isEditCurrentCycle) && initialMem.size >= 3),
+      hasSavedDraft: Boolean(prevSame?.hasSavedDraft || (!previewMode && draftMatchesSession)),
       submitting: false,
       errorMessage: ''
     };
@@ -597,7 +660,8 @@ export const StudentRegistrationWizard = {
       step: (st.activeStepIndex || 0) + 1,
       mandatoryIds: Array.from(st.mandatorySelected),
       readingListeningIds: Array.from(st.rlSelected),
-      memorizationIds: Array.from(st.memSelected)
+      memorizationIds: Array.from(st.memSelected),
+      reopenToken: st.reopenToken || ''
     });
     st.hasSavedDraft = true;
   },
@@ -896,70 +960,131 @@ export const StudentRegistrationWizard = {
   },
 
   /**
-   * STEP 3: Memorization Texts
-   * - «اختياري هذا الشهر» badge right inside step header
-   * - Blue/neutral 2-line info box, uniform weight shown once & badge removed if identical
-   * - Full-width tappable cards on mobile (no table header on mobile)
+   * STEP 3: Memorization Texts («3. المحفوظ (المتون)»)
+   * - Single badge row: «اختياري هذا الشهر» + «اخترت N من 3 للمرحلة ◯◯◯», with «10 ساعات لكل متن» lighter line below
+   * - Calm blue/slate ℹ guidance card (turns emerald only when 3/3 complete; no date-based amber state)
+   * - Generic stage deadline text without tying to any date field; limit note shown only at 3/3
+   * - No pre-selection or mandatory styling; remaining unselected items disabled cleanly once 3 texts are reached
    */
   _buildMemSectionHtml(st, memList, memSelectedCount, memCountLabel, memSelectedHours, stepNumber) {
     const uniqueWeights = new Set(memList.map(a => AssignmentService.toHourUnits(a.hours)));
     const uniformWeight = memList.length > 0 && uniqueWeights.size === 1;
-    const uniformHoursLabel = uniformWeight ? AssignmentService.formatHoursLabel(memList[0].hours) : '';
+    const uniformHoursLabel = uniformWeight ? this._toLatinDigits(AssignmentService.formatHoursLabel(memList[0].hours)) : '';
     const maxMem = AssignmentRegistrationService.MAX_MEMORIZATION_COUNT;
     const prevMemCount = st.previousMemorizationIds ? st.previousMemorizationIds.size : 0;
     const cumulativeMemCount = prevMemCount + memSelectedCount;
-    const displayMemCount = Math.min(cumulativeMemCount, maxMem);
     const reachedMemLimit = cumulativeMemCount >= maxMem;
+
+    const cardTone = reachedMemLimit
+      ? {
+          wrap: 'bg-emerald-50/85 border-emerald-200/95',
+          divider: 'border-emerald-200/75',
+          iconWrap: 'text-emerald-700',
+          title: 'text-emerald-950',
+          sub: 'text-emerald-900/90',
+          meta: 'text-emerald-900',
+          small: 'text-emerald-800/85',
+          iconSvg: `
+            <svg class="w-5 h-5 shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.1" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/>
+            </svg>
+          `
+        }
+      : {
+          wrap: 'bg-sky-50/70 border-sky-200/85',
+          divider: 'border-sky-200/70',
+          iconWrap: 'text-sky-700',
+          title: 'text-slate-900',
+          sub: 'text-slate-700',
+          meta: 'text-slate-800',
+          small: 'text-slate-600',
+          iconSvg: `
+            <svg class="w-5 h-5 shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.1" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/>
+            </svg>
+          `
+        };
+
+    const guidanceTitle = reachedMemLimit
+      ? `اكتملت ${this._toLatinDigits(maxMem)} متون على مدى مرحلة التأهيل كلها ✓`
+      : `${this._toLatinDigits(maxMem)} متون على مدى مرحلة التأهيل كلها`;
+
+    const guidanceSubtitle = reachedMemLimit
+      ? (prevMemCount >= maxMem
+          ? 'أتممت المتون الثلاثة في الدورات السابقة، ولا حاجة لاختيار المزيد.'
+          : 'اخترت المتون الثلاثة لمرحلة التأهيل. لتبديل متن، ألغِ اختيار أحد المتون المختارة أولاً.')
+      : 'ليس مطلوباً اختيارها الآن. وزّعها على الأشهر كما تناسبك.';
 
     return `
       <section class="cat-theme-memorize cat-accent-rail bg-white">
-        <div class="px-4 sm:px-5 py-3.5 space-y-3">
-          <div class="flex items-center justify-between gap-2 flex-wrap">
-            <div class="flex items-center gap-2.5 flex-wrap">
-              <span class="w-8 h-8 rounded-full cat-icon-circle flex items-center justify-center shrink-0" aria-hidden="true">
-                ${AssignmentService.getTypeIconSvg('محفوظ', 'w-4 h-4')}
+        <div class="px-4 sm:px-5 py-3.5 space-y-2.5">
+          <!-- Step Header Title -->
+          <div class="flex items-center gap-2.5 min-w-0">
+            <span class="w-8 h-8 rounded-full cat-icon-circle flex items-center justify-center shrink-0" aria-hidden="true">
+              ${AssignmentService.getTypeIconSvg('محفوظ', 'w-4 h-4')}
+            </span>
+            <h4 class="text-sm sm:text-base font-black text-slate-900 tabular-nums">${this._toLatinDigits(stepNumber)}. المحفوظ (المتون)</h4>
+          </div>
+
+          <!-- Header Instruction Badge + Lighter Uniform Hours Line Underneath -->
+          <div class="space-y-1">
+            <div>
+              <span class="inline-flex items-center px-2.5 py-0.5 rounded-md text-[11px] font-bold bg-slate-100 text-slate-700 border border-slate-200/90">
+                اختر ما ستحفظه خلال فترة الشهر الحالي
               </span>
-              <h4 class="text-sm sm:text-base font-black text-slate-900">${stepNumber}. المحفوظ (المتون)</h4>
             </div>
-            <div class="flex items-center gap-1.5 flex-wrap">
-              <span class="inline-flex items-center px-2 py-0.5 rounded-md text-xs font-extrabold tabular-nums ${
-                reachedMemLimit
-                  ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                  : 'cat-hours-badge'
-              }"><bdi dir="rtl">${displayMemCount} من ${maxMem} متون${reachedMemLimit ? ' ✓' : ''}</bdi></span>
-              ${uniformWeight ? `
-                <span class="inline-flex items-center px-2 py-0.5 rounded-md text-xs font-extrabold cat-hours-badge tabular-nums">لكل متن ${uniformHoursLabel}</span>
-              ` : (memSelectedCount > 0 ? `
-                <span class="inline-flex items-center px-2 py-0.5 rounded-md text-xs font-extrabold cat-hours-badge tabular-nums">${memCountLabel} · ${AssignmentService.formatHoursLabel(memSelectedHours)}</span>
-              ` : '')}
-            </div>
+            ${uniformWeight ? `
+              <div class="text-[11px] font-medium text-slate-500 tabular-nums"><bdi dir="rtl">${Utils.escapeHtml(uniformHoursLabel)} لكل متن</bdi></div>
+            ` : (memSelectedCount > 0 ? `
+              <div class="text-[11px] font-medium text-slate-500 tabular-nums"><bdi dir="rtl">${Utils.escapeHtml(this._toLatinDigits(memCountLabel))} · ${Utils.escapeHtml(this._toLatinDigits(AssignmentService.formatHoursLabel(memSelectedHours)))}</bdi></div>
+            ` : '')}
           </div>
 
-          <!-- Red Structured Requirement Notice -->
-          <div class="bg-red-50/80 border border-red-200 border-r-4 border-r-red-600 rounded-xl px-3.5 py-3 flex items-start gap-2.5">
-            <svg class="w-4 h-4 text-red-600 shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M12 9v2m0 4h.01M10.29 3.86l-7.5 13A1 1 0 003.65 18.5h16.7a1 1 0 00.86-1.64l-7.5-13a1 1 0 00-1.72 0z"/>
-            </svg>
-            <div class="flex-1 min-w-0 space-y-1">
-              <div class="text-xs sm:text-sm font-black text-red-900 leading-snug">
-                المطلوب: اختيار ${maxMem} متون (الحد الأقصى ${maxMem} متون)
+          <!-- Calm Informational Guidance Card (Blue/Slate default, Emerald only at 3/3) -->
+          <div class="rounded-xl border px-3.5 py-3.5 flex items-start gap-2.5 transition-colors ${cardTone.wrap}">
+            <span class="${cardTone.iconWrap} shrink-0">${cardTone.iconSvg}</span>
+            <div class="flex-1 min-w-0 space-y-2">
+              <div class="space-y-1">
+                <div class="text-xs sm:text-sm font-black leading-snug tabular-nums ${cardTone.title}">
+                  ${guidanceTitle}
+                </div>
+                <p class="text-xs font-medium leading-relaxed tabular-nums ${cardTone.sub}">
+                  ${guidanceSubtitle}
+                </p>
               </div>
-              <div class="text-xs font-bold text-red-700 leading-relaxed">
-                لزامًا عليك إنجازها قبل نهاية مرحلة التأهيل
-              </div>
-              <div class="text-xs font-medium text-red-800/80 leading-relaxed pt-1 border-t border-red-200/70">
-                توزّعها شهرياً كما تشاء، ولا يمكن تجاوز ${maxMem} متون.
+
+              ${!reachedMemLimit ? `
+                <div class="pt-2 border-t ${cardTone.divider} space-y-1">
+                  <div class="text-[11px] font-bold ${cardTone.small}">أمثلة على التوزيع:</div>
+                  <ul class="grid grid-cols-1 sm:grid-cols-3 gap-x-3 gap-y-1 text-[11px] sm:text-xs font-semibold ${cardTone.meta}">
+                    <li class="flex items-center gap-1.5">
+                      <span class="text-slate-400 shrink-0" aria-hidden="true">•</span>
+                      <span>متن واحد في كل شهر</span>
+                    </li>
+                    <li class="flex items-center gap-1.5">
+                      <span class="text-slate-400 shrink-0" aria-hidden="true">•</span>
+                      <span>الثلاثة دفعة واحدة هذا الشهر</span>
+                    </li>
+                    <li class="flex items-center gap-1.5">
+                      <span class="text-slate-400 shrink-0" aria-hidden="true">•</span>
+                      <span>لا شيء هذا الشهر وتؤجلها لما بعد</span>
+                    </li>
+                  </ul>
+                </div>
+              ` : ''}
+
+              <div class="pt-2 border-t ${cardTone.divider} space-y-0.5">
+                <div class="text-[11px] sm:text-xs font-bold leading-relaxed ${cardTone.meta}">
+                  يجب إكمال الثلاثة قبل نهاية مرحلة التأهيل
+                </div>
+                ${reachedMemLimit ? `
+                  <div class="text-[11px] font-semibold leading-relaxed tabular-nums ${cardTone.small}">
+                    بعد اختيار ${this._toLatinDigits(maxMem)} متون لا يمكن إضافة المزيد
+                  </div>
+                ` : ''}
               </div>
             </div>
           </div>
-
-          ${reachedMemLimit ? `
-            <div class="rounded-xl px-3.5 py-2.5 bg-emerald-50/90 border border-emerald-200 text-xs font-bold text-emerald-900 leading-relaxed">
-              ${prevMemCount >= maxMem
-                ? `أتممت الحد الأقصى للمحفوظ (${maxMem} متون) في الدورات السابقة — لا يمكن اختيار متون إضافية.`
-                : `اكتمل الحد الأقصى للمحفوظ (${maxMem} من ${maxMem} متون) — لاختيار متن آخر، ألغِ تحديد أحد المتون المختارة أولاً.`}
-            </div>
-          ` : ''}
         </div>
 
         <div class="p-3 sm:p-4 bg-[#f8fafc] border-t border-[#e6e9f2] space-y-[6px]">
@@ -976,8 +1101,8 @@ export const StudentRegistrationWizard = {
             const isLocked = isPrevDone || isLimitLocked;
             const isExpanded = st.expandedTitleIds.has(asg.id);
             const justChecked = isSelected && st._justCheckedMemId === asg.id;
-            const hoursShort = `${AssignmentService.formatHoursNumber(asg.hours)} س`;
-            const hoursFullLabel = AssignmentService.formatHoursLabel(asg.hours);
+            const hoursShort = `${this._toLatinDigits(AssignmentService.formatHoursNumber(asg.hours))} س`;
+            const hoursFullLabel = this._toLatinDigits(AssignmentService.formatHoursLabel(asg.hours));
             const previewBtnHtml = this._renderPreviewButtonHtml(asg);
             const extraHtml = !isLocked
               ? `${this._renderCollapsibleDescriptionHtml(asg, st)}${this._renderSourceActionHtml(asg, { skipIfInlinePreview: true })}`
@@ -986,20 +1111,20 @@ export const StudentRegistrationWizard = {
 
             return `
               <div
-                class="inline-mem-row cat-theme-memorize rounded-[12px] min-h-[50px] px-[12px] py-[11px] border flex items-start gap-[10px] transition-all duration-150 ${
+                class="inline-mem-row cat-theme-memorize rounded-[12px] min-h-[52px] px-[12px] py-[11px] border flex items-start gap-[10px] transition-all duration-150 ${
                   isPrevDone
                     ? 'bg-emerald-50/45 border-emerald-200/80 opacity-85 cursor-default'
                     : (isSelected
                         ? 'cat-box-selected cursor-pointer'
                         : (isLimitLocked
-                            ? 'bg-slate-50/95 border-slate-200/90 cursor-not-allowed'
+                            ? 'bg-slate-50/95 border-slate-200/90 opacity-80 cursor-not-allowed'
                             : 'bg-white border-[#e6e9f2] hover:border-[var(--cat-color)]/45 cursor-pointer'))
                 }"
                 data-row-id="${asg.id}"
                 data-disabled="${isLocked ? 'true' : 'false'}"
                 data-prev-done="${isPrevDone ? 'true' : 'false'}"
                 aria-expanded="${isExpanded ? 'true' : 'false'}"
-                ${isPrevDone ? 'title="سبق اختياره في دورة سابقة"' : (isLimitLocked ? `title="تم بلوغ الحد الأقصى (${maxMem} متون)"` : '')}
+                ${isPrevDone ? 'title="سبق اختياره في دورة سابقة"' : (isLimitLocked ? `title="بعد اختيار ${this._toLatinDigits(maxMem)} متون لا يمكن إضافة المزيد"` : '')}
               >
                 <!-- 44x44px Tap Area housing 22px Custom Checkbox -->
                 <button
@@ -1032,19 +1157,31 @@ export const StudentRegistrationWizard = {
                   </span>
                 </button>
 
-                <!-- Cleanly Wrapped 15px/600/1.6 Title + Optional Status & Extra Details -->
+                <!-- Cleanly Wrapped 15px/600/1.6 Title + Selected/Disabled Status & Extra Details -->
                 <div class="flex-1 min-w-0">
                   <div class="inline-row-title text-[15px] leading-[1.6] font-semibold whitespace-normal break-words ${
                     isLimitLocked ? 'text-slate-400' : (isPrevDone ? 'text-slate-600' : 'text-slate-900')
                   }">${this._renderTitleWithAuthorHtml(asg.title)}</div>
                   ${isPrevDone
                     ? '<div class="text-[11px] font-bold text-emerald-700 leading-tight mt-0.5">سبق اختياره ✓</div>'
-                    : (isLimitLocked ? `<div class="text-[11px] font-semibold text-slate-500 leading-tight mt-0.5">بلغت الحد الأقصى (${maxMem} متون)</div>` : '')}
+                    : (isSelected
+                        ? `<div class="text-[11px] font-bold cat-text leading-tight mt-0.5 tabular-nums">سيُحتسب هذا الشهر (${Utils.escapeHtml(hoursFullLabel)})</div>`
+                        : (isLimitLocked
+                            ? `<div class="text-[11px] font-semibold text-slate-500 leading-tight mt-0.5 tabular-nums">اكتمل اختيار ${this._toLatinDigits(maxMem)} متون</div>`
+                            : ''))}
                   ${hasExtra ? `<div class="inline-row-extra ${isExpanded ? '' : 'hidden'}">${extraHtml}</div>` : ''}
                 </div>
 
-                ${(previewBtnHtml || !uniformWeight) ? `
+                ${(previewBtnHtml || !uniformWeight || isSelected) ? `
                   <div class="flex items-center gap-1 flex-none self-start -mt-[4px]">
+                    ${isSelected ? `
+                      <button
+                        type="button"
+                        data-unselect-mem-id="${asg.id}"
+                        aria-label="إلغاء اختيار ${Utils.escapeHtml(asg.title)}"
+                        class="inline-mem-unselect-btn min-h-[36px] px-2.5 py-1 rounded-lg text-[11px] font-bold text-slate-600 hover:text-rose-700 hover:bg-rose-50/80 transition-colors cursor-pointer whitespace-nowrap"
+                      >إلغاء</button>
+                    ` : ''}
                     ${previewBtnHtml}
                     ${!uniformWeight ? `
                       <span
@@ -1135,12 +1272,12 @@ export const StudentRegistrationWizard = {
     )).join('');
 
     const memRemainingText = memRemainingCount === 0
-      ? 'اكتملت المتون الثلاثة ✓'
+      ? 'اكتملت 3 متون لمرحلة التأهيل ✓'
       : (memRemainingCount === 1
-          ? 'بقي متن واحد قبل نهاية المرحلة'
+          ? 'بقي لك متن واحد على مرحلة التأهيل'
           : (memRemainingCount === 2
-              ? 'بقي متنان قبل نهاية المرحلة'
-              : `بقي ${memRemainingCount} متون قبل نهاية المرحلة`));
+              ? 'بقي لك متنان على مرحلة التأهيل'
+              : `بقي لك ${this._toLatinDigits(memRemainingCount)} متون على مرحلة التأهيل`));
 
     // Status badge in summary card
     let statusBadgeHtml = '';
@@ -1160,8 +1297,8 @@ export const StudentRegistrationWizard = {
       `;
     }
 
-    // Row renderer: borderless rows separated by thin dividers, preview link + category-tinted hours badge
-    const renderReviewItemRow = (asg) => `
+    // Row renderer: borderless rows separated by thin dividers, preview link + hours badge + optional direct remove button
+    const renderReviewItemRow = (asg, removableType = null) => `
       <div class="${AssignmentService.getTypeThemeClass(asg)} flex items-center justify-between gap-2.5 py-2.5 min-w-0">
         <span class="text-xs sm:text-[13px] font-bold text-slate-900 leading-5 break-words min-w-0">${Utils.escapeHtml(asg.title)}</span>
         <div class="flex items-center gap-1.5 shrink-0">
@@ -1169,6 +1306,15 @@ export const StudentRegistrationWizard = {
           <span class="inline-flex items-center justify-center min-w-[64px] text-[11px] leading-4 font-extrabold cat-hours-badge px-2 py-1 rounded-md tabular-nums shrink-0 whitespace-nowrap">
             ${AssignmentService.formatHoursLabel(asg.hours)}
           </span>
+          ${removableType ? `
+            <button
+              type="button"
+              ${removableType === 'rl' ? `data-review-remove-rl-id="${Utils.escapeHtml(asg.id)}"` : `data-review-remove-mem-id="${Utils.escapeHtml(asg.id)}"`}
+              aria-label="حذف ${Utils.escapeHtml(asg.title)}"
+              title="حذف من الدورة الحالية"
+              class="${removableType === 'rl' ? 'inline-review-remove-rl-btn' : 'inline-review-remove-mem-btn'} min-h-[34px] px-2.5 py-1 rounded-lg border border-rose-200 bg-rose-50/70 hover:bg-rose-100 text-rose-800 text-[11px] font-extrabold transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+            >حذف</button>
+          ` : ''}
         </div>
       </div>
     `;
@@ -1214,21 +1360,61 @@ export const StudentRegistrationWizard = {
     const animClass = st._animateReviewEntrance ? 'review-card-enter' : '';
     const animDelay = (idx) => (st._animateReviewEntrance ? `style="animation-delay:${idx * 55}ms"` : '');
 
-    // Reusable 44px text «تعديل ✎» button in brand navy
-    const renderEditBtn = (stepIdx, ariaLabel) => `
+    // Reusable 44px text «تعديل ✎» / «إضافة / تعديل ✎» button in brand navy
+    const renderEditBtn = (stepIdx, ariaLabel, labelText = 'تعديل') => `
       <button
         type="button"
         data-review-edit-step="${stepIdx}"
         aria-label="${Utils.escapeHtml(ariaLabel)}"
         class="inline-review-edit-btn inline-flex items-center justify-center gap-1 min-h-[44px] px-2.5 -ml-1 rounded-xl text-xs font-extrabold text-[#1e3a8a] hover:bg-[#1e3a8a]/8 active:bg-[#1e3a8a]/12 transition-colors cursor-pointer whitespace-nowrap shrink-0"
       >
-        <span>تعديل</span>
+        <span>${Utils.escapeHtml(labelText)}</span>
         <span aria-hidden="true" class="text-[13px] leading-none">✎</span>
       </button>
     `;
 
+    const hasEditedFromOriginal = st.isEditCurrentCycle && (() => {
+      const origRL = new Set(st.originalRLIds || []);
+      const origMem = new Set(st.originalMemIds || []);
+      if (origRL.size !== st.rlSelected.size || origMem.size !== st.memSelected.size) return true;
+      for (const id of st.rlSelected) if (!origRL.has(id)) return true;
+      for (const id of st.memSelected) if (!origMem.has(id)) return true;
+      return false;
+    })();
+
     return `
       <section class="bg-[#f1f5f9] p-3.5 sm:p-5 space-y-4">
+        ${st.isEditCurrentCycle ? `
+          <div class="rounded-2xl border border-sky-300/90 bg-sky-50/90 px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div class="flex items-start gap-2.5 min-w-0">
+              <span class="w-8 h-8 rounded-xl bg-sky-600 text-white flex items-center justify-center shrink-0 mt-0.5" aria-hidden="true">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/>
+                </svg>
+              </span>
+              <div class="min-w-0 space-y-0.5">
+                <div class="text-xs sm:text-sm font-black text-sky-950">تعديل تسجيل الدورة الحالية (الدورة ${this._toLatinDigits(st.cycleNumber)})</div>
+                <p class="text-[11px] sm:text-xs font-medium text-sky-900/90 leading-relaxed">
+                  اختياراتك الحالية معروضة أدناه؛ يمكنك <strong>حذف</strong> أي تكليف مباشرة أو الضغط على <strong>«إضافة / تعديل ✎»</strong> لتبديل وإضافة تكاليف جديدة، ثم تأكيد حفظ التعديلات.
+                </p>
+                ${st.reopenExpiresAtMs && st.reopenExpiresAtMs > Date.now() ? `
+                  <div class="mt-1 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/85 border border-sky-200/90 text-[11px] font-bold text-sky-950">
+                    <span aria-hidden="true">⏱</span>
+                    <span>يُغلق التعديل تلقائياً خلال ${Utils.escapeHtml(Utils.formatDurationArabic(st.reopenExpiresAtMs - Date.now()))} (${Utils.escapeHtml(Utils.formatDateTimeArabic(st.reopenExpiresAt))}) — إن لم تعدّل تبقى اختياراتك السابقة كما هي</span>
+                  </div>
+                ` : ''}
+              </div>
+            </div>
+            ${hasEditedFromOriginal ? `
+              <button
+                type="button"
+                id="inline-edit-restore-original-btn"
+                class="min-h-[38px] px-3 py-1.5 rounded-xl bg-white hover:bg-sky-100 border border-sky-300 text-sky-950 text-xs font-extrabold transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+              >استعادة اختياراتي السابقة</button>
+            ` : ''}
+          </div>
+        ` : ''}
+
         <!-- 1. Navy & Gold Hero-Style Summary Card («ملخص تسجيلك») -->
         <div class="${animClass} bg-gradient-to-l from-slate-950 via-blue-950 to-blue-900 text-white p-4 sm:p-5 rounded-2xl border border-amber-400/45 shadow-lg shadow-blue-950/15 relative overflow-hidden" ${animDelay(0)}>
           <div class="absolute inset-0 bg-[radial-gradient(#f59e0b_1px,transparent_1px)] opacity-[0.07] [background-size:20px_20px] pointer-events-none"></div>
@@ -1315,10 +1501,10 @@ export const StudentRegistrationWizard = {
             <!-- Memorization Progress Row: ●○○ Dots + Neutral Remaining Text -->
             <div class="pt-2 border-t border-white/10 flex items-center justify-between gap-2 flex-wrap">
               <div class="inline-flex items-center gap-2">
-                <span class="text-[11px] font-bold text-blue-100/90 tabular-nums">المتون: <bdi dir="rtl">${cumulativeMemCount} من 3</bdi></span>
+                <span class="text-[11px] font-bold text-blue-100/90 tabular-nums">المتون: <bdi dir="rtl">${this._toLatinDigits(memFilledCount)} من 3</bdi></span>
                 <span class="inline-flex items-center gap-1" aria-hidden="true">${memDotsHtml}</span>
               </div>
-              <span class="text-[11px] font-medium text-slate-300/90">${memRemainingText}</span>
+              <span class="text-[11px] font-medium text-slate-300/90 tabular-nums">${memRemainingText}</span>
             </div>
           </div>
         </div>
@@ -1372,14 +1558,24 @@ export const StudentRegistrationWizard = {
                 }
               </div>
             </div>
-            ${renderEditBtn(rlStepIdx, 'تعديل المقروء والمسموع')}
+            ${renderEditBtn(rlStepIdx, 'إضافة أو تعديل المقروء والمسموع', st.isEditCurrentCycle ? 'إضافة / تعديل' : 'تعديل')}
           </div>
 
           ${totalRLCount === 0 ? `
             <div class="px-3.5 py-3 rounded-xl bg-amber-50/70 border border-amber-200 text-xs font-bold text-amber-950">
-              لم تختر أي تكليف في المقروء والمسموع بعد — اضغط «تعديل ✎» لإكمال النصاب المطلوب (${AssignmentService.formatHoursLabel(rlTargetHours)}).
+              لم تختر أي تكليف في المقروء والمسموع بعد — اضغط «${st.isEditCurrentCycle ? 'إضافة / تعديل ✎' : 'تعديل ✎'}» لإكمال النصاب المطلوب (${AssignmentService.formatHoursLabel(rlTargetHours)}).
             </div>
           ` : `
+            ${!rlDone && st.isEditCurrentCycle ? `
+              <div class="px-3.5 py-2.5 rounded-xl bg-amber-50/85 border border-amber-200 text-xs font-bold text-amber-950 flex items-center justify-between gap-2 flex-wrap">
+                <span>متبقي ${AssignmentService.formatHoursLabel(rlRemainingHours)} لإكمال النصاب المطلوب</span>
+                <button
+                  type="button"
+                  data-review-edit-step="${rlStepIdx}"
+                  class="inline-review-edit-btn min-h-[34px] px-3 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-extrabold cursor-pointer whitespace-nowrap"
+                >+ إضافة تكاليف</button>
+              </div>
+            ` : ''}
             <div class="border-t border-stone-100 pt-2.5 space-y-3">
               ${visibleReading.length > 0 ? `
                 <div class="space-y-1">
@@ -1390,7 +1586,7 @@ export const StudentRegistrationWizard = {
                     </span>
                   </div>
                   <div class="divide-y divide-stone-100 md:divide-y-0 md:grid md:grid-cols-2 md:gap-x-6">
-                    ${visibleReading.map(asg => `<div class="md:border-b md:border-stone-100">${renderReviewItemRow(asg)}</div>`).join('')}
+                    ${visibleReading.map(asg => `<div class="md:border-b md:border-stone-100">${renderReviewItemRow(asg, st.isEditCurrentCycle ? 'rl' : null)}</div>`).join('')}
                   </div>
                 </div>
               ` : ''}
@@ -1404,7 +1600,7 @@ export const StudentRegistrationWizard = {
                     </span>
                   </div>
                   <div class="divide-y divide-stone-100 md:divide-y-0 md:grid md:grid-cols-2 md:gap-x-6">
-                    ${visibleListening.map(asg => `<div class="md:border-b md:border-stone-100">${renderReviewItemRow(asg)}</div>`).join('')}
+                    ${visibleListening.map(asg => `<div class="md:border-b md:border-stone-100">${renderReviewItemRow(asg, st.isEditCurrentCycle ? 'rl' : null)}</div>`).join('')}
                   </div>
                 </div>
               ` : ''}
@@ -1422,26 +1618,30 @@ export const StudentRegistrationWizard = {
               </span>
               <div class="min-w-0">
                 <div class="flex items-center gap-1.5 flex-wrap">
-                  <h5 class="text-sm font-black text-slate-900">${memNumber}. المحفوظ (المتون)</h5>
+                  <h5 class="text-sm font-black text-slate-900 tabular-nums">${this._toLatinDigits(memNumber)}. المحفوظ (المتون)</h5>
                   ${selectedMem.length > 0 ? '<span class="text-xs font-black text-emerald-700" aria-label="مختار">✓</span>' : ''}
                 </div>
                 <div class="text-[11px] font-semibold text-stone-500 tabular-nums">
                   ${selectedMem.length > 0
-                    ? `المتون: <bdi dir="rtl">${selectedMem.length} من 3</bdi> · ${AssignmentService.formatHoursLabel(memSelectedHours)}`
+                    ? `اخترت <bdi dir="rtl">${this._toLatinDigits(memFilledCount)} من 3</bdi> (لمرحلة التأهيل) · ${this._toLatinDigits(AssignmentService.formatHoursLabel(memSelectedHours))}`
                     : 'اختياري هذا الشهر'
                   }
                 </div>
               </div>
-              ${renderEditBtn(memStepIdx, 'تعديل المحفوظ')}
+              ${renderEditBtn(memStepIdx, 'إضافة أو تعديل المحفوظ', st.isEditCurrentCycle ? 'إضافة / تعديل' : 'تعديل')}
             </div>
 
             ${selectedMem.length > 0 ? `
               <div class="border-t border-stone-100 divide-y divide-stone-100 md:divide-y-0 md:grid md:grid-cols-2 md:gap-x-6">
-                ${visibleMemList.map(asg => `<div class="md:border-b md:border-stone-100">${renderReviewItemRow(asg)}</div>`).join('')}
+                ${visibleMemList.map(asg => `<div class="md:border-b md:border-stone-100">${renderReviewItemRow(asg, st.isEditCurrentCycle ? 'mem' : null)}</div>`).join('')}
               </div>
               ${renderShowMoreToggle('mem', selectedMem.length, memExpanded)}
             ` : `
-              <p class="border-t border-stone-100 pt-2.5 text-xs font-medium text-stone-500">لم تختر متناً هذا الشهر</p>
+              <p class="border-t border-stone-100 pt-2.5 text-xs font-medium text-slate-600 tabular-nums">
+                ${memRemainingCount > 0
+                  ? `المحفوظ: لم تختر هذا الشهر · ${memRemainingText}`
+                  : 'المحفوظ: اكتملت 3 متون لمرحلة التأهيل ✓'}
+              </p>
             `}
           </article>
         ` : ''}
@@ -1708,7 +1908,7 @@ export const StudentRegistrationWizard = {
                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M9 5l7 7-7 7"/>
                 </svg>
               </button>
-              <h3 class="text-base sm:text-lg font-black text-slate-900 truncate">تسجيل التكاليف</h3>
+              <h3 class="text-base sm:text-lg font-black text-slate-900 truncate">${st.isEditCurrentCycle ? 'تعديل تسجيل الدورة الحالية' : 'تسجيل التكاليف'}</h3>
             </div>
 
             ${!st.previewMode && st.hasSavedDraft ? `
@@ -1786,7 +1986,11 @@ export const StudentRegistrationWizard = {
                 }"
               >${st.previewMode
                 ? 'إنهاء المعاينة'
-                : (st.submitting ? 'جارٍ حفظ التسجيل...' : `تأكيد التسجيل · ${AssignmentService.formatHoursLabel(grandTotalHours)}`)
+                : (st.submitting
+                    ? (st.isEditCurrentCycle ? 'جارٍ حفظ التعديلات...' : 'جارٍ حفظ التسجيل...')
+                    : (st.isEditCurrentCycle
+                        ? `حفظ التعديلات وتأكيد التسجيل · ${AssignmentService.formatHoursLabel(grandTotalHours)}`
+                        : `تأكيد التسجيل · ${AssignmentService.formatHoursLabel(grandTotalHours)}`))
               }</button>
             </div>
           ` : `
@@ -1910,7 +2114,9 @@ export const StudentRegistrationWizard = {
     const hasExtra = Boolean(extraHtml.trim());
 
     const overflowReasonText = rlRemainingHours <= 0
-      ? `اكتمل النصاب (${AssignmentService.formatHoursLabel(rlTargetHours)})`
+      ? (st.isEditCurrentCycle
+          ? 'اكتمل النصاب — احذف تكليفاً من «اختياراتي» لإضافة غيره'
+          : `اكتمل النصاب (${AssignmentService.formatHoursLabel(rlTargetHours)})`)
       : `يتجاوز المتبقي (متبقي ${AssignmentService.formatHoursLabel(rlRemainingHours)})`;
 
     const themeClass = AssignmentService.getTypeThemeClass(asg);
@@ -2407,14 +2613,60 @@ export const StudentRegistrationWizard = {
       });
     });
 
-    // Review screen: pencil «تعديل ✎» buttons -> jump to section & return to Review
+    // Review screen: pencil «تعديل ✎» / «إضافة / تعديل ✎» buttons -> jump to section & return to Review
     container.querySelectorAll('.inline-review-edit-btn').forEach(btn => {
       btn.addEventListener('click', () => {
         const idx = Number(btn.dataset.reviewEditStep);
         if (!Number.isNaN(idx) && idx >= 0) {
+          // If editing a full RL quota, open «اختياراتي» drawer automatically so removing/swapping is immediate
+          if (st.steps[idx]?.id === 'rl' && st.isEditCurrentCycle && this._isRLSatisfied(st)) {
+            st.picksDrawerOpen = true;
+          }
           goToStep(idx, { returnToReview: true });
         }
       });
+    });
+
+    // Review screen (edit current cycle): direct remove buttons for RL & Memorization items
+    container.querySelectorAll('.inline-review-remove-rl-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.reviewRemoveRlId;
+        if (!id || !st.rlSelected.has(id)) return;
+        st.rlSelected.delete(id);
+        st.pledgeAccepted = false;
+        st.errorMessage = '';
+        st._animateReviewEntrance = false;
+        this._saveDraftNow();
+        this._renderInline(container);
+      });
+    });
+
+    container.querySelectorAll('.inline-review-remove-mem-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.reviewRemoveMemId;
+        if (!id || !st.memSelected.has(id)) return;
+        st.memSelected.delete(id);
+        if (st.memSelected.size < 3) st.threeMemConfirmed = false;
+        st.pledgeAccepted = false;
+        st.errorMessage = '';
+        st._animateReviewEntrance = false;
+        this._saveDraftNow();
+        this._renderInline(container);
+      });
+    });
+
+    // Review screen (edit current cycle): restore original selections from before editing
+    container.querySelector('#inline-edit-restore-original-btn')?.addEventListener('click', () => {
+      if (!st.isEditCurrentCycle) return;
+      st.rlSelected = new Set(st.originalRLIds || []);
+      st.memSelected = new Set(st.originalMemIds || []);
+      st.threeMemConfirmed = st.memSelected.size >= 3;
+      st.pledgeAccepted = false;
+      st.errorMessage = '';
+      st._animateReviewEntrance = false;
+      this._saveDraftNow();
+      Utils.showToast('تمت استعادة اختياراتك الأصلية في الدورة الحالية', 'info');
+      this._renderInline(container);
     });
 
     // Review screen: Summary boxes -> smooth scroll to corresponding section card
@@ -2591,9 +2843,9 @@ export const StudentRegistrationWizard = {
         if (prevMemCount + st.memSelected.size >= maxMem) {
           Utils.showToast(
             prevMemCount >= maxMem
-              ? `لقد أتممت الحد الأقصى للمحفوظ (${maxMem} متون) في الدورات السابقة.`
-              : `الحد الأقصى للمحفوظ هو ${maxMem} متون فقط — ألغِ تحديد متن أولاً لتغيير اختيارك.`,
-            'warning'
+              ? `اكتملت ${this._toLatinDigits(maxMem)} متون لمرحلة التأهيل في الدورات السابقة — لا يمكن إضافة المزيد.`
+              : `بعد اختيار ${this._toLatinDigits(maxMem)} متون لا يمكن إضافة المزيد — ألغِ تحديد أحد المتون أولاً لتبديله.`,
+            'info'
           );
           return;
         }
@@ -2619,9 +2871,19 @@ export const StudentRegistrationWizard = {
       });
     });
 
+    container.querySelectorAll('.inline-mem-unselect-btn').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const id = btn.dataset.unselectMemId;
+        if (id && st.memSelected.has(id)) {
+          applyMemToggle(id, false);
+        }
+      });
+    });
+
     container.querySelectorAll('.inline-mem-row').forEach(row => {
       row.addEventListener('click', (e) => {
-        if (e.target.closest('.inline-mem-chk-btn') || e.target.closest('a') || e.target.closest('button')) return;
+        if (e.target.closest('.inline-mem-chk-btn') || e.target.closest('.inline-mem-unselect-btn') || e.target.closest('a') || e.target.closest('button')) return;
         if (row.querySelector('.inline-row-extra')) {
           this._toggleRowTitleExpand(row, st);
           return;
@@ -2684,9 +2946,17 @@ export const StudentRegistrationWizard = {
           existingRegistration: st.existingReg
         });
 
+        const wasEditCurrentCycle = Boolean(st.isEditCurrentCycle);
         const callback = st.onConfirmed;
         this.closeAll();
-        Utils.showToast('تم التسجيل وحفظ تكاليفك بنجاح ✓', 'success');
+        Utils.showToast(
+          savedReg?._recoveredExisting
+            ? 'تسجيلك معتمد ومحفوظ مسبقاً في النظام ✓ — تم استعادة خطتك الحالية'
+            : (wasEditCurrentCycle
+                ? 'تم حفظ تعديلات تسجيلك للدورة الحالية بنجاح ✓'
+                : 'تم التسجيل وحفظ تكاليفك بنجاح ✓'),
+          'success'
+        );
         if (typeof callback === 'function') {
           await callback(savedReg);
         }

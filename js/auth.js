@@ -9,6 +9,8 @@
 import { Storage, DELETED_STUDENT_UIDS } from './storage.js';
 import { UserService } from './userService.js';
 import { INITIAL_DATA } from './data.js';
+import { TechSupportService } from './techSupportService.js';
+import { Utils } from './utils.js';
 import { 
   auth, 
   signInWithEmailAndPassword, 
@@ -17,14 +19,167 @@ import {
   db,
   doc,
   getDoc,
+  getDocFromServer,
   setDoc,
-  deleteField
+  deleteField,
+  serverTimestamp
 } from './firebase.js';
+
+const TECH_SUPPORT_EMAIL = 'support@taaheeltaskforce.com';
+const TECH_SUPPORT_UIDS = ['zUokcwFxwgTZHTZqH7il15ViarI2'];
+const LAST_LOGIN_THROTTLE_MS = 15 * 60 * 1000;
+const inFlightLastLoginUids = new Set();
+
+function shouldPingLastLogin(uid) {
+  if (!uid || inFlightLastLoginUids.has(uid)) return false;
+  if (typeof localStorage === 'undefined') return true;
+  try {
+    const key = `taheel_last_login_ping_${uid}`;
+    const last = Number(localStorage.getItem(key) || 0);
+    return Date.now() - last >= LAST_LOGIN_THROTTLE_MS;
+  } catch (_) {
+    return true;
+  }
+}
+
+function markLastLoginPinged(uid) {
+  if (!uid || typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(`taheel_last_login_ping_${uid}`, String(Date.now()));
+  } catch (_) {}
+}
+
+function normalizeUserTimestamps(userObj) {
+  if (!userObj || typeof userObj !== 'object') return userObj;
+  if (userObj.lastLoginAt !== undefined) {
+    const iso = Utils.normalizeTimestampToIso(userObj.lastLoginAt);
+    if (iso) {
+      userObj.lastLoginAt = iso;
+    } else {
+      delete userObj.lastLoginAt;
+    }
+  }
+  if (userObj.updatedAt !== undefined) {
+    const iso = Utils.normalizeTimestampToIso(userObj.updatedAt);
+    if (iso) {
+      userObj.updatedAt = iso;
+    } else {
+      delete userObj.updatedAt;
+    }
+  }
+  return userObj;
+}
 
 let authStateListeners = [];
 let firebaseAuthInitialized = false;
+let visibilityListenerAttached = false;
 let authStateResolved = false;
 let lastResolvedAuthUser = null;
+
+/**
+ * Syncs official Firestore server timestamp for `lastLoginAt` (and any profile fix patches).
+ * Never writes client-device clock to Firestore and never persists a FieldValue sentinel to localStorage.
+ */
+async function syncUserLastLoginWithServer(fbUser, user, { existedInFirestore = true, extraPatch = {}, force = false } = {}) {
+  if (!fbUser || !user || user.role === 'mahad_supervisor') return null;
+
+  const shouldPing = force ? !inFlightLastLoginUids.has(fbUser.uid) : shouldPingLastLogin(fbUser.uid);
+  const hasExtra = extraPatch && Object.keys(extraPatch).length > 0;
+  if (!shouldPing && existedInFirestore && !hasExtra) {
+    return user.lastLoginAt || null;
+  }
+
+  const stampLogin = shouldPing || !existedInFirestore;
+  if (stampLogin) {
+    inFlightLastLoginUids.add(fbUser.uid);
+  }
+
+  try {
+    const userRef = doc(db, 'users', fbUser.uid);
+    let payload;
+    if (existedInFirestore) {
+      payload = { ...extraPatch };
+      if (stampLogin) {
+        payload.lastLoginAt = serverTimestamp();
+        payload.updatedAt = serverTimestamp();
+      }
+    } else {
+      const cleanBase = { ...user };
+      delete cleanBase.category;
+      delete cleanBase.lastLoginAt;
+      delete cleanBase.updatedAt;
+      payload = {
+        ...cleanBase,
+        ...extraPatch,
+        lastLoginAt: serverTimestamp(),
+        updatedAt: serverTimestamp()
+      };
+    }
+
+    await setDoc(userRef, payload, { merge: true });
+
+    if (stampLogin) {
+      markLastLoginPinged(fbUser.uid);
+      // Read back the authoritative server-stamped time for students only (staff accounts skip extra server read)
+      let resolvedServerIso = null;
+      if (user.role === 'student') {
+        try {
+          const freshSnap = await Promise.race([
+            getDocFromServer(userRef),
+            new Promise((resolve) => setTimeout(() => resolve(null), 2000))
+          ]);
+          if (freshSnap && freshSnap.exists()) {
+            resolvedServerIso = Utils.normalizeTimestampToIso(freshSnap.data()?.lastLoginAt);
+          }
+        } catch (_) {}
+      }
+
+      if (!resolvedServerIso) {
+        resolvedServerIso = Utils.normalizeTimestampToIso(fbUser.metadata?.lastSignInTime);
+      }
+
+      if (resolvedServerIso) {
+        user.lastLoginAt = resolvedServerIso;
+        user.updatedAt = resolvedServerIso;
+        Storage.addStudent(user);
+        if (lastResolvedAuthUser && lastResolvedAuthUser.id === user.id) {
+          lastResolvedAuthUser.lastLoginAt = resolvedServerIso;
+          lastResolvedAuthUser.updatedAt = resolvedServerIso;
+        }
+      }
+      return resolvedServerIso || user.lastLoginAt || null;
+    }
+    return user.lastLoginAt || null;
+  } catch (err) {
+    console.warn('Official server lastLoginAt sync warning:', err);
+    TechSupportService.logError({
+      category: 'auth',
+      code: err?.code || 'last_login_sync_failed',
+      message: err?.message || 'Failed syncing official server lastLoginAt',
+      context: `uid=${fbUser.uid}`
+    });
+    return null;
+  } finally {
+    if (stampLogin) {
+      inFlightLastLoginUids.delete(fbUser.uid);
+    }
+  }
+}
+
+function attachVisibilityLoginTracker() {
+  if (visibilityListenerAttached || typeof document === 'undefined') return;
+  visibilityListenerAttached = true;
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible') return;
+    const fbUser = auth.currentUser;
+    if (!fbUser || !lastResolvedAuthUser || lastResolvedAuthUser.id !== fbUser.uid) return;
+    if (lastResolvedAuthUser.role === 'mahad_supervisor') return;
+    syncUserLastLoginWithServer(fbUser, lastResolvedAuthUser, {
+      existedInFirestore: true,
+      force: false
+    }).catch(() => {});
+  });
+}
 
 export const Auth = {
   /**
@@ -46,6 +201,7 @@ export const Auth = {
     // Attach native Firebase Auth listener as the sole source of session truth
     if (!firebaseAuthInitialized) {
       firebaseAuthInitialized = true;
+      attachVisibilityLoginTracker();
       onAuthStateChanged(auth, async (fbUser) => {
         try {
           if (fbUser) {
@@ -65,7 +221,7 @@ export const Auth = {
               const docSnap = await getDoc(doc(db, 'users', fbUser.uid));
               if (docSnap.exists()) {
                 existedInFirestore = true;
-                user = { id: docSnap.id, ...docSnap.data() };
+                user = normalizeUserTimestamps({ id: docSnap.id, ...docSnap.data() });
               }
             } catch (_) {}
             if (!user) {
@@ -104,6 +260,20 @@ export const Auth = {
                 createdAt: user?.createdAt || '2026-09-01T08:00:00Z'
               };
             }
+            if (
+              TECH_SUPPORT_UIDS.includes(fbUser.uid) ||
+              (fbUser.email || '').toLowerCase() === TECH_SUPPORT_EMAIL ||
+              user?.role === 'tech_support'
+            ) {
+              user = {
+                ...(user || {}),
+                id: fbUser.uid,
+                name: user?.name || 'الدعم الفني',
+                email: fbUser.email || user?.email || TECH_SUPPORT_EMAIL,
+                role: 'tech_support',
+                createdAt: user?.createdAt || new Date().toISOString()
+              };
+            }
             if (user) {
               const remoteFixPatch = {};
               if (user.id === 'lNvo1cqasUZA4oct1q3BMgR0B4I3' && user.name === 'إبراهيم أنس فالته') {
@@ -128,16 +298,16 @@ export const Auth = {
                   needsRemoteNameFix = true;
                 }
               }
+              normalizeUserTimestamps(user);
               user.email = fbUser.email || user.email;
               Storage.addStudent(user);
-              if (user.role !== 'mahad_supervisor' && (!existedInFirestore || needsRemoteNameFix)) {
-                try {
-                  if (existedInFirestore && needsRemoteNameFix) {
-                    await setDoc(doc(db, 'users', fbUser.uid), remoteFixPatch, { merge: true });
-                  } else {
-                    await setDoc(doc(db, 'users', fbUser.uid), user, { merge: true });
-                  }
-                } catch (_) {}
+              if (user.role !== 'mahad_supervisor') {
+                // Sync official server timestamp without blocking app shell startup
+                syncUserLastLoginWithServer(fbUser, user, {
+                  existedInFirestore,
+                  extraPatch: needsRemoteNameFix ? remoteFixPatch : {},
+                  force: false
+                }).catch(() => {});
               }
             }
             authStateResolved = true;
@@ -241,10 +411,12 @@ export const Auth = {
       }
       // Link by UID directly: fetch users/{cred.user.uid} directly from Firestore first
       let user = null;
+      let existedInFirestore = false;
       try {
         const docSnap = await getDoc(doc(db, 'users', cred.user.uid));
         if (docSnap.exists()) {
-          user = { id: docSnap.id, ...docSnap.data() };
+          existedInFirestore = true;
+          user = normalizeUserTimestamps({ id: docSnap.id, ...docSnap.data() });
         }
       } catch (e) {
         console.warn('Direct Firestore users/{uid} fetch notice:', e);
@@ -287,36 +459,68 @@ export const Auth = {
           createdAt: user?.createdAt || '2026-09-01T08:00:00Z'
         };
       }
+      if (
+        TECH_SUPPORT_UIDS.includes(cred.user.uid) ||
+        (cred.user.email || '').toLowerCase() === TECH_SUPPORT_EMAIL ||
+        user?.role === 'tech_support'
+      ) {
+        user = {
+          ...(user || {}),
+          id: cred.user.uid,
+          name: user?.name || 'الدعم الفني',
+          email: cred.user.email || user?.email || TECH_SUPPORT_EMAIL,
+          role: 'tech_support',
+          createdAt: user?.createdAt || new Date().toISOString()
+        };
+      }
       if (!user) {
+        TechSupportService.logError({
+          category: 'auth',
+          code: 'missing_firestore_profile',
+          message: `Authenticated user missing Firestore profile: ${cred.user.uid}`,
+          context: cred.user.email || ''
+        });
         try { await fbSignOut(auth); } catch (_) {}
         throw new Error(`تمت المصادقة في Firebase بنجاح لكن لم يتم العثور على سجل بيانات للطالب في Firestore للـ UID: ${cred.user.uid}`);
       }
 
+      const extraPatch = {};
       if (user.id === 'lNvo1cqasUZA4oct1q3BMgR0B4I3' && user.name === 'إبراهيم أنس فالته') {
         user.name = 'إبراهيم أنس فلاتة';
+        extraPatch.name = user.name;
       }
       if (user.id === '9lV2DtkzTxguTjRsNOGZuhWXxsN2' && user.phone !== '+966 50 325 5030') {
         user.phone = '+966 50 325 5030';
+        extraPatch.phone = user.phone;
       }
       if (user.id === 'BxdmnHxCmTb93SrShyiUfKIL3ji2' && user.phone !== '+966 54 845 8523') {
         user.phone = '+966 54 845 8523';
+        extraPatch.phone = user.phone;
       }
       const hadLegacyCategory = user.category !== undefined;
       if (hadLegacyCategory) {
         delete user.category;
+        if (existedInFirestore) {
+          extraPatch.category = deleteField();
+        }
       }
-      user.email = cred.user.email || user.email;
+      normalizeUserTimestamps(user);
+      if (cred.user.email && user.email !== cred.user.email) {
+        user.email = cred.user.email;
+        extraPatch.email = cred.user.email;
+      } else {
+        user.email = cred.user.email || user.email;
+      }
       Storage.addStudent(user);
       Storage.setCurrentUserId(user.id);
 
-      // Self-heal document directly in Cloud Firestore (skip for read-only mahad_supervisor role)
+      // Record official Firestore server timestamp for lastLoginAt (skip for read-only mahad_supervisor role)
       if (user.role !== 'mahad_supervisor') {
-        try {
-          const syncPayload = hadLegacyCategory ? { ...user, category: deleteField() } : user;
-          await setDoc(doc(db, 'users', cred.user.uid), syncPayload, { merge: true });
-        } catch (fsErr) {
-          console.warn('Auto-sync user doc to Firestore notice:', fsErr);
-        }
+        await syncUserLastLoginWithServer(cred.user, user, {
+          existedInFirestore,
+          extraPatch,
+          force: true
+        });
       }
 
       authStateResolved = true;

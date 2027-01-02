@@ -292,9 +292,6 @@ export const SupervisorCatalogUI = {
     const isRulesExpanded = this.rulesExpanded !== null ? this.rulesExpanded : !rulesConfigured;
 
     const regsMap = supervisorView.cachedRegistrationsMap || AssignmentRegistrationService.getCachedAllRegistrations() || {};
-    const confirmedRegsCount = Object.values(regsMap).filter(
-      (r) => r && r.status === 'confirmed' && r.reopened !== true
-    ).length;
 
     // Optional Memorization summary inside the Registration Rules card when memorization texts exist
     const memAssignments = assignments.filter(a => AssignmentService.getAssignmentType(a) === 'محفوظ');
@@ -486,19 +483,6 @@ export const SupervisorCatalogUI = {
                   class="px-3 py-1.5 min-h-[36px] text-[11px] sm:text-xs font-bold text-slate-700 bg-white hover:bg-stone-100 border border-stone-200 rounded-xl transition-colors cursor-pointer whitespace-nowrap"
                 >إخفاء الكل</button>
               ` : ''}
-              ${confirmedRegsCount > 0 ? `
-                <button
-                  type="button"
-                  id="sup-catalog-new-cycle-btn"
-                  class="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] text-[11px] sm:text-xs font-bold text-blue-950 bg-white hover:bg-blue-50 border border-blue-200 rounded-xl transition-colors cursor-pointer whitespace-nowrap"
-                  title="أرشفة اختيارات الدورة الحالية للطلاب المسجلين وفتح دورة تسجيل جديدة دون تكرار ما سبق إنجازه"
-                >
-                  <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/>
-                  </svg>
-                  <span>دورة جديدة (<bdi dir="ltr">${confirmedRegsCount}</bdi>)</span>
-                </button>
-              ` : ''}
             </div>
           </section>
 
@@ -601,20 +585,6 @@ export const SupervisorCatalogUI = {
                     </svg>
                     <span>معاينة كطالب</span>
                   </button>
-                  ${confirmedRegsCount > 0 ? `
-                    <div class="my-1 border-t border-stone-100"></div>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      data-toolbar-action="new_cycle"
-                      class="sup-toolbar-menu-action w-full min-h-[42px] px-3.5 py-2 flex items-center gap-2.5 text-xs font-bold text-blue-950 hover:bg-blue-50/70 transition-colors cursor-pointer text-right tabular-nums"
-                    >
-                      <svg class="w-4 h-4 text-blue-900 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/>
-                      </svg>
-                      <span>بدء دورة جديدة (<bdi dir="ltr">${confirmedRegsCount}</bdi>)</span>
-                    </button>
-                  ` : ''}
                 </div>
               </div>
             </div>
@@ -1053,7 +1023,6 @@ export const SupervisorCatalogUI = {
         else if (act === 'publish_all') container.querySelector('#sup-catalog-publish-btn')?.click();
         else if (act === 'unpublish_all') container.querySelector('#sup-catalog-unpublish-btn')?.click();
         else if (act === 'preview') container.querySelector('#sup-catalog-preview-student-btn')?.click();
-        else if (act === 'new_cycle') container.querySelector('#sup-catalog-new-cycle-btn')?.click();
       });
     });
 
@@ -1187,34 +1156,6 @@ export const SupervisorCatalogUI = {
         if (unpubBtn) {
           unpubBtn.disabled = false;
           unpubBtn.textContent = 'إخفاء الكل';
-        }
-      }
-    });
-
-    // ---- Start new registration cycle ----
-    container.querySelector('#sup-catalog-new-cycle-btn')?.addEventListener('click', async () => {
-      const cycleBtn = container.querySelector('#sup-catalog-new-cycle-btn');
-      const ok = await Utils.confirm(
-        `سيتم أرشفة اختيارات الدورة الحالية لـ ${confirmedRegsCount} طالب/ة بشكل دائم في سجلهم، ثم فتح دورة تسجيل جديدة لهم. عند تسجيلهم مجدداً ستظهر لهم نفس القائمة مع إقفال التكاليف التي سبق لهم إنجازها تلقائياً فلا يمكنهم تكرارها.\n\nهل تريد بدء دورة تسجيل جديدة الآن؟`,
-        'بدء دورة تسجيل جديدة'
-      );
-      if (!ok) return;
-
-      const origHtml = cycleBtn?.innerHTML || '';
-      if (cycleBtn) {
-        cycleBtn.disabled = true;
-        cycleBtn.textContent = 'جارٍ أرشفة الدورة...';
-      }
-
-      try {
-        const res = await AssignmentRegistrationService.startNewCycleForAllStudents(regsMap);
-        Utils.showToast(`تمت أرشفة اختيارات ${res.archivedCount} طالب/ة وفتح الدورة الجديدة بنجاح ✓`, 'success');
-        await supervisorView.loadAll();
-      } catch (err) {
-        Utils.showToast(err?.message || 'تعذّر بدء دورة تسجيل جديدة', 'error');
-        if (cycleBtn) {
-          cycleBtn.disabled = false;
-          cycleBtn.innerHTML = origHtml;
         }
       }
     });

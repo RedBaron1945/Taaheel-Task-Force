@@ -199,6 +199,114 @@ export const Utils = {
   },
 
   /**
+   * Arabic pluralization helper:
+   * - 1: singular (one)
+   * - 2: dual (two)
+   * - 3..10: plural (few) -> "N few"
+   * - 11+: accusative singular (many) -> "N many"
+   * - 0: optional zero label or "0 few/many/one"
+   * - decimals (e.g. 1.5): "1.5 many"
+   */
+  arPlural(n, { one, two, few, many, zero } = {}) {
+    const num = Number(n);
+    if (!Number.isFinite(num)) return zero || `0 ${few || many || one || ''}`.trim();
+    const abs = Math.abs(num);
+    if (!Number.isInteger(abs)) {
+      return `${num} ${many || one || ''}`.trim();
+    }
+    if (abs === 0) {
+      return zero !== undefined ? zero : `0 ${few || many || one || ''}`.trim();
+    }
+    if (abs === 1) return one || `1 ${many || ''}`.trim();
+    if (abs === 2) return two || `2 ${few || many || one || ''}`.trim();
+    if (abs >= 3 && abs <= 10) return `${num} ${few || many || one || ''}`.trim();
+    return `${num} ${many || one || ''}`.trim();
+  },
+
+  /**
+   * Format a positive duration in milliseconds using proper genitive Arabic pluralization
+   * (suitable after «منذ», «قبل», «خلال»).
+   */
+  formatDurationArabic(diffMs) {
+    if (!Number.isFinite(diffMs) || diffMs < 60000) return 'أقل من دقيقة';
+    const mins = Math.floor(diffMs / 60000);
+    if (mins < 60) {
+      return Utils.arPlural(mins, { one: 'دقيقة', two: 'دقيقتين', few: 'دقائق', many: 'دقيقة' });
+    }
+    const hrs = Math.floor(mins / 60);
+    if (hrs < 24) {
+      return Utils.arPlural(hrs, { one: 'ساعة', two: 'ساعتين', few: 'ساعات', many: 'ساعة' });
+    }
+    const days = Math.floor(hrs / 24);
+    if (days < 30) {
+      return Utils.arPlural(days, { one: 'يوم', two: 'يومين', few: 'أيام', many: 'يوماً' });
+    }
+    const months = Math.floor(days / 30);
+    if (months < 12) {
+      return Utils.arPlural(months, { one: 'شهر', two: 'شهرين', few: 'أشهر', many: 'شهراً' });
+    }
+    const years = Math.floor(days / 365);
+    return Utils.arPlural(Math.max(1, years), { one: 'سنة', two: 'سنتين', few: 'سنوات', many: 'سنة' });
+  },
+
+  /**
+   * Normalize Firestore Timestamp, serialized { seconds, nanoseconds }, epoch ms, or date string to ISO string.
+   */
+  normalizeTimestampToIso(val) {
+    if (!val) return null;
+    try {
+      if (typeof val === 'string') {
+        const d = new Date(val);
+        return Number.isNaN(d.getTime()) ? null : d.toISOString();
+      }
+      if (typeof val === 'number' && Number.isFinite(val)) {
+        const d = new Date(val);
+        return Number.isNaN(d.getTime()) ? null : d.toISOString();
+      }
+      if (val instanceof Date) {
+        return Number.isNaN(val.getTime()) ? null : val.toISOString();
+      }
+      if (typeof val === 'object') {
+        if (typeof val.toDate === 'function') {
+          const d = val.toDate();
+          return d && !Number.isNaN(d.getTime()) ? d.toISOString() : null;
+        }
+        const secs = typeof val.seconds === 'number'
+          ? val.seconds
+          : (typeof val._seconds === 'number' ? val._seconds : null);
+        if (secs !== null) {
+          const nanos = typeof val.nanoseconds === 'number'
+            ? val.nanoseconds
+            : (typeof val._nanoseconds === 'number' ? val._nanoseconds : 0);
+          const d = new Date(secs * 1000 + Math.floor(nanos / 1e6));
+          return Number.isNaN(d.getTime()) ? null : d.toISOString();
+        }
+      }
+    } catch (_) {}
+    return null;
+  },
+
+  /**
+   * Format ISO timestamp (or Firestore Timestamp) into readable Arabic date & 12-hour time with Latin digits:
+   * e.g. «10 أكتوبر 2026 · 8:37 م»
+   */
+  formatDateTimeArabic(val) {
+    const iso = Utils.normalizeTimestampToIso(val);
+    if (!iso) return '—';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '—';
+    const day = d.getDate();
+    const month = Utils.getArabicMonthName(d.getMonth());
+    const year = d.getFullYear();
+    let hours = d.getHours();
+    const minutes = String(d.getMinutes()).padStart(2, '0');
+    const period = hours >= 12 ? 'م' : 'ص';
+    hours = hours % 12;
+    if (hours === 0) hours = 12;
+    return `${day} ${month} ${year} · ${hours}:${minutes} ${period}`;
+  },
+
+  /**
    * Robust copy text to clipboard with fallback
    */
   async copyToClipboard(text) {
@@ -228,3 +336,6 @@ export const Utils = {
     }
   }
 };
+
+export const arPlural = Utils.arPlural;
+

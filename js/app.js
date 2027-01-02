@@ -17,6 +17,8 @@ import { AttendanceView } from './attendance.js';
 import { AttendanceService } from './attendanceService.js';
 import { NotificationService } from './notificationService.js';
 import { ExamPortalView } from './examPortal.js';
+import { TechSupportService } from './techSupportService.js';
+import { TechSupportView } from './techSupportView.js';
 import { Utils } from './utils.js';
 
 export const App = {
@@ -25,6 +27,7 @@ export const App = {
 
   async init() {
     Storage.init();
+    TechSupportService.initGlobalErrorCapture();
     this.initPWAInstall();
 
     // Safe section refresh with modal guard, input protection, and debouncing
@@ -60,6 +63,8 @@ export const App = {
         if (!modalCheck) {
           if (this.currentUser?.role === 'supervisor' && this.activeSection === 'dashboard' && document.getElementById('sup-content-body')) {
             SupervisorView.refreshLiveDataSilently();
+          } else if (this.currentUser?.role === 'tech_support' && document.getElementById('ts-console-root')) {
+            TechSupportView.refreshLiveDataSilently();
           } else {
             this.mountCurrentSection();
           }
@@ -104,6 +109,12 @@ export const App = {
         });
         // Exams & submissions are fetched on-demand with TTL cache when opening the exams section
         this.realtimeUnsubs.push(u1, u2, u3, u4, u7, u8);
+      } else if (user.role === 'tech_support') {
+        // Read-economy mode for Tech Support console:
+        // Avoid 5 permanent whole-collection onSnapshot listeners (which caused 2x startup reads
+        // and continuous real-time update charges on every student action). Data loads once with
+        // TTL caching, updates locally after every Tech Support action (0 reads), and refreshes
+        // explicitly via the «تحديث» button.
       } else if (user.role === 'mahad_supervisor') {
         const triggerLivePortalRefresh = () => {
           const portalRoot = document.getElementById('mahad-portal-root');
@@ -155,10 +166,20 @@ export const App = {
         let isFirstRegSnap = true;
         const uAsgReg = AssignmentRegistrationService.subscribeToStudentRegistration(
           AssignmentRegistrationService.getEffectiveStudentUid(user),
-          () => {
+          (reg) => {
+            const isConfirmedServerReg = AssignmentRegistrationService.isEffectivelyConfirmed(reg);
+            const isReopenedServerReg = AssignmentRegistrationService.isEffectivelyReopened(reg);
             if (isFirstRegSnap) {
               isFirstRegSnap = false;
-              return;
+              // Do NOT swallow a mismatch between live server registration state and painted UI:
+              // - Confirmed on server while UI shows wizard -> restore assignments immediately
+              // - Reopened on server while UI shows confirmed dashboard -> open edit wizard immediately
+              const shouldSyncNow =
+                (isConfirmedServerReg && !StudentView._hasEnrolledAssignments) ||
+                (isReopenedServerReg && StudentView._hasEnrolledAssignments);
+              if (!shouldSyncNow) {
+                return;
+              }
             }
             if (this.currentUser && this.activeSection === 'home') {
               safeMountCurrentSection(['home']);
@@ -169,11 +190,14 @@ export const App = {
       }
 
       // Subscribe to targeted notifications (bounded with limit) & sync existing device permission
-      const uNotif = NotificationService.subscribeToUserNotifications(user, () => {
-        this.updateHeaderNotifBadge();
-      });
-      this.realtimeUnsubs.push(uNotif);
-      NotificationService.syncExistingPermissionIfGranted(user);
+      // Skip for tech_support since the Tech Support console has no notifications inbox UI
+      if (user.role !== 'tech_support') {
+        const uNotif = NotificationService.subscribeToUserNotifications(user, () => {
+          this.updateHeaderNotifBadge();
+        });
+        this.realtimeUnsubs.push(uNotif);
+        NotificationService.syncExistingPermissionIfGranted(user);
+      }
     };
 
     // Setup global auth listener with user change protection
@@ -198,6 +222,8 @@ export const App = {
       if (user) {
         if (user.role === 'supervisor') {
           if (!this.activeSection || this.activeSection === 'home') this.activeSection = 'hub';
+        } else if (user.role === 'tech_support') {
+          this.activeSection = 'tech_support';
         } else if (user.role === 'mahad_supervisor') {
           if (this.activeSection !== 'exams') this.activeSection = 'mahad_portal';
         } else if (user.role === 'attendance' || user.role === 'attendanceAdmin') {
@@ -446,6 +472,17 @@ export const App = {
     const role = this.currentUser.role;
     const customLogo = Storage.getLogoUrl();
 
+    let roleLabel = 'طالب';
+    if (role === 'supervisor') {
+      roleLabel = 'مشرف عام';
+    } else if (role === 'tech_support') {
+      roleLabel = 'الدعم الفني';
+    } else if (role === 'mahad_supervisor') {
+      roleLabel = 'مشرفو المحاضن';
+    } else if (role === 'attendance' || role === 'attendanceAdmin') {
+      roleLabel = 'مسؤول الحضور';
+    }
+
     const headerLogoHtml = customLogo
       ? `<img src="${customLogo}" alt="الشعار" class="h-10 w-10 sm:h-14 sm:w-14 md:h-16 md:w-auto max-w-[120px] sm:max-w-[180px] rounded-xl object-contain bg-white border border-amber-200/60 p-1 shrink-0 shadow-2xs select-none pointer-events-none" />`
       : `<div class="w-10 h-10 sm:w-12 sm:h-12 rounded-xl bg-gradient-to-br from-blue-900 via-blue-950 to-blue-900 text-amber-300 flex items-center justify-center font-bold text-base sm:text-lg shrink-0 shadow-sm border border-amber-400/40 select-none pointer-events-none">ت</div>`;
@@ -496,8 +533,8 @@ export const App = {
                 <span class="text-xs font-bold text-blue-900 hidden sm:inline">تثبيت</span>
               </button>
 
-              <!-- 1. Notifications Bell Icon (Hidden for supervisor since bottom/top nav includes الإشعارات) -->
-              ${role !== 'supervisor' ? `
+              <!-- 1. Notifications Bell Icon (Hidden for supervisor & tech_support) -->
+              ${role !== 'supervisor' && role !== 'tech_support' ? `
                 <button id="btn-header-notifications" type="button" class="relative h-9 w-9 sm:h-10 sm:w-10 flex items-center justify-center rounded-xl bg-stone-100/90 hover:bg-stone-200/80 active:scale-95 text-slate-700 hover:text-slate-950 border border-stone-200/90 shadow-2xs transition-all cursor-pointer focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-blue-600 shrink-0" aria-label="صندوق الإشعارات" title="صندوق الإشعارات">
                   <svg class="w-[18px] h-[18px] sm:w-5 sm:h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9"/>
@@ -532,7 +569,7 @@ export const App = {
                 >
                   <div class="px-3.5 py-2 border-b border-stone-100">
                     <div class="text-xs font-extrabold text-slate-900 truncate">${Utils.escapeHtml(this.currentUser?.name || '')}</div>
-                    <div class="text-[11px] font-medium text-stone-500 mt-0.5">${role === 'supervisor' ? 'المشرف العام' : (role === 'mahad_supervisor' ? 'مشرف المحضن' : 'طالب')}</div>
+                    <div class="text-[11px] font-medium text-stone-500 mt-0.5">${roleLabel}</div>
                   </div>
                   <button
                     id="btn-logout"
@@ -858,6 +895,8 @@ export const App = {
           </button>
         </div>
       `;
+    } else if (role === 'tech_support') {
+      return '';
     } else if (role === 'attendance' || role === 'attendanceAdmin') {
       return `
         <div class="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-sky-50 text-sky-900 border border-sky-200/90 font-bold text-xs sm:text-sm shadow-2xs">
@@ -1041,6 +1080,10 @@ export const App = {
         this.activeSection = 'mahad_portal';
         await SupervisorView.renderMahadSupervisorsPortal(container, { forceRefresh });
       }
+    } else if (role === 'tech_support') {
+      // Dedicated Technical Support Console
+      this.activeSection = 'tech_support';
+      await TechSupportView.render(container, this.currentUser, { forceRefresh });
     } else if (role === 'attendance' || role === 'attendanceAdmin') {
       // Security guard: Attendance officer is strictly directed to attendance only, never to hub or student data
       this.activeSection = 'attendance';

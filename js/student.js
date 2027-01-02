@@ -797,7 +797,56 @@ export const StudentView = {
       return;
     }
 
-    // State 2b vs State 1: Not yet confirmed — check if student started a local draft
+    // State 2b: Tech Support reopened editing on the current cycle
+    if (evalState.isReopened && !evalState.isNewCycle) {
+      const expiresMs = evalState.reopenExpiresAtMs || null;
+      const remainingMs = expiresMs ? Math.max(0, expiresMs - Date.now()) : 0;
+      const deadlineText = expiresMs
+        ? `تنتهي مهلة التعديل خلال ${Utils.formatDurationArabic(remainingMs)} (${Utils.formatDateTimeArabic(evalState.reopenExpiresAt)}) — إن لم تعدّل تبقى اختياراتك السابقة كما هي`
+        : 'مفتوح للتعديل · يمكنك حذف أو إضافة تكاليفك ثم حفظ التعديلات';
+
+      if (this._reopenExpiryTimer) {
+        clearTimeout(this._reopenExpiryTimer);
+        this._reopenExpiryTimer = null;
+      }
+      if (expiresMs && remainingMs > 0) {
+        // Schedule automatic refresh as soon as the edit window expires (capped to 24h safe setTimeout)
+        const waitMs = Math.min(remainingMs + 1000, 24 * 60 * 60 * 1000);
+        this._reopenExpiryTimer = setTimeout(() => {
+          this._reopenExpiryTimer = null;
+          if (Date.now() > expiresMs && this.currentUser) {
+            Utils.showToast('انتهت مهلة التعديل وأُغلق التسجيل تلقائياً مع الإبقاء على اختياراتك السابقة.', 'info', 4500);
+            window.dispatchEvent(new CustomEvent('assignment-registration-updated', { detail: { autoClosed: true } }));
+            if (window.App && typeof window.App.mountCurrentSection === 'function') {
+              window.App.mountCurrentSection();
+            }
+          }
+        }, waitMs);
+      }
+
+      slot.innerHTML = `
+        <div class="rounded-2xl bg-sky-50/90 border border-sky-300/90 px-4 py-3.5 shadow-xs flex items-center justify-between gap-3">
+          <div class="flex items-center gap-3 min-w-0">
+            <div class="w-9 h-9 rounded-full bg-sky-600 text-white flex items-center justify-center shrink-0">
+              <svg class="w-4.5 h-4.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/>
+              </svg>
+            </div>
+            <div class="min-w-0 space-y-0.5">
+              <div class="text-[11px] font-bold text-sky-800">حالة التسجيل · الدورة ${evalState.cycleNumber || 1}</div>
+              <div class="text-xs sm:text-sm font-extrabold text-sky-950 leading-snug">${Utils.escapeHtml(deadlineText)}</div>
+            </div>
+          </div>
+          <button type="button" id="student-reg-card-action-btn" class="px-4 py-2 min-h-[38px] rounded-xl text-xs font-extrabold text-white bg-blue-950 hover:bg-blue-900 transition-colors cursor-pointer active:scale-95 shrink-0 whitespace-nowrap">تعديل التسجيل</button>
+        </div>
+      `;
+      slot.querySelector('#student-reg-card-action-btn')?.addEventListener('click', () => {
+        document.getElementById('student-registration-slot')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+      return;
+    }
+
+    // State 2c vs State 1: Not yet confirmed — check if student started a local draft
     const draft = AssignmentRegistrationService.getDraft(uid);
     const hasDraftSelections = Boolean(
       draft && (
@@ -1001,6 +1050,10 @@ export const StudentView = {
     if (didOneTimeReset) {
       forceRefresh = true;
     }
+    // Flush any queued offline/interrupted progress writes before reading fresh data
+    if (ProgressService.hasPendingWrites(uid)) {
+      await ProgressService.flushPendingProgressWrites(uid).catch(() => {});
+    }
     // Paint cached attendance counts & achievement summary immediately so UI feels instant
     this.renderAttendanceCounter(AttendanceService.getCachedStudentAttendanceSummary(uid));
     this.renderAchievementSummary(AchievementService.getCachedRecord(uid));
@@ -1169,7 +1222,7 @@ export const StudentView = {
 
     // 4. Student is confirmed -> compute stats using student's saved snapshot & render dashboard
     this._hasEnrolledAssignments = true;
-    const stats = await ProgressService.getStudentOverallStats(student.id, allAssignments, student, evalState.registration);
+    const stats = await ProgressService.getStudentOverallStats(uid, allAssignments, student, evalState.registration);
 
     const completedAssignments = stats.completedAssignmentsCount || 0;
     const totalAssignments = (stats.assignmentDetails || []).length;
@@ -1557,11 +1610,12 @@ export const StudentView = {
     const deadlinePillEl = document.getElementById('student-deadline-pill');
     if (!listEl) return;
 
-    const cachedReg = preloadedStats ? null : AssignmentRegistrationService.getCachedStudentRegistration(student.id);
+    const effectiveUid = AssignmentRegistrationService.getEffectiveStudentUid(student);
+    const cachedReg = preloadedStats ? null : AssignmentRegistrationService.getCachedStudentRegistration(effectiveUid);
     const stats = preloadedStats
       ? preloadedStats
-      : await ProgressService.getStudentOverallStats(student.id, null, student, cachedReg);
-    const loadedAttachedIds = await ProgressService.getStudentAttachedSubtaskIds(student.id);
+      : await ProgressService.getStudentOverallStats(effectiveUid, null, student, cachedReg);
+    const loadedAttachedIds = await ProgressService.getStudentAttachedSubtaskIds(effectiveUid);
     const attachedIdsByAsg = {};
     for (const [aId, ids] of Object.entries(loadedAttachedIds || {})) {
       attachedIdsByAsg[aId] = new Set(Array.isArray(ids) ? ids : []);
@@ -2195,7 +2249,112 @@ export const StudentView = {
       });
     };
 
-    // Attach checkbox event listeners with INSTANT OPTIMISTIC IN-PLACE UI UPDATES & SEQUENTIAL ENFORCEMENT
+    let lastDeferredSyncToastAt = 0;
+    const syncCardAndHeroFromCheckboxes = (card, { allowCelebration = true } = {}) => {
+      const allCardCheckboxes = Array.from(card.querySelectorAll('.subtask-checkbox'));
+      const checkedCardCheckboxes = allCardCheckboxes.filter(c => c.checked);
+      const totalSub = allCardCheckboxes.length;
+      const doneSub = checkedCardCheckboxes.length;
+      const percentage = totalSub > 0 ? Math.round((doneSub / totalSub) * 100) : 0;
+      const isAllDone = totalSub > 0 && doneSub === totalSub;
+
+      const previousDoneState = card.dataset.isDone === '1';
+      card.dataset.isDone = isAllDone ? '1' : '0';
+
+      updateCardStepsVisualState(card);
+
+      if (isAllDone) {
+        card.className = 'assignment-card card rounded-2xl border transition-all duration-300 overflow-hidden border-emerald-200/80 bg-stone-50/50 shadow-2xs';
+      } else {
+        card.className = 'assignment-card card rounded-2xl border transition-all duration-300 overflow-hidden border-stone-200/90 bg-white shadow-xs hover:border-blue-300 hover:shadow-md';
+      }
+
+      const counterText = card.querySelector('.card-step-counter');
+      if (counterText) {
+        counterText.textContent = `${doneSub} من ${totalSub} خطوات`;
+        counterText.className = `card-step-counter ${isAllDone ? 'text-emerald-700' : 'text-blue-900'} font-extrabold`;
+      }
+
+      const tipCounter = card.querySelector('.tip-step-counter');
+      if (tipCounter) tipCounter.textContent = `${doneSub} / ${totalSub}`;
+
+      const bar = card.querySelector('.card-progress-bar');
+      if (bar) {
+        bar.style.width = `${percentage}%`;
+        bar.className = `card-progress-bar h-full rounded-full transition-all duration-500 ease-out ${isAllDone ? 'bg-emerald-600' : 'bg-blue-700'}`;
+      }
+
+      const badgeWrapper = card.querySelector('.card-status-badge');
+      if (badgeWrapper) {
+        badgeWrapper.innerHTML = isAllDone
+          ? `<span class="w-2 h-2 rounded-full bg-emerald-600 inline-block"></span><span>مكتمل</span>`
+          : `<span class="w-2 h-2 rounded-full bg-amber-500 inline-block animate-pulse"></span><span>قيد الإنجاز</span>`;
+        badgeWrapper.className = `card-status-badge inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1 rounded-full border shadow-2xs shrink-0 ${isAllDone ? 'text-emerald-800 bg-emerald-50 border-emerald-200' : 'text-amber-800 bg-amber-50 border-amber-200/90'}`;
+      }
+
+      const cardTitle = card.querySelector('.card-asg-title');
+      if (cardTitle) {
+        if (isAllDone) {
+          cardTitle.classList.add('line-through', 'decoration-emerald-500/50');
+        } else {
+          cardTitle.classList.remove('line-through', 'decoration-emerald-500/50');
+        }
+      }
+
+      const celebCard = card.querySelector('.card-celebration');
+      if (celebCard && !isAllDone) {
+        celebCard.classList.add('hidden');
+        celebCard.style.opacity = '';
+        celebCard.style.maxHeight = '';
+        if (card._celebTimer) {
+          clearTimeout(card._celebTimer);
+          card._celebTimer = null;
+        }
+      }
+
+      if (allowCelebration && isAllDone && !previousDoneState) {
+        StudentView.triggerCompletionFireworks();
+        StudentView.showCompletionCelebrationMessage(card);
+      }
+
+      if (previousDoneState !== isAllDone) {
+        if (this._reorderTimeout) clearTimeout(this._reorderTimeout);
+        this._reorderTimeout = setTimeout(() => {
+          updateListOrder();
+        }, isAllDone ? 600 : 250);
+      }
+
+      // Accurate in-place Overall Hero Progress Bar & Passed Count Update (0ms)
+      let totalAllPoints = 0;
+      let earnedAllPoints = 0;
+      const allCheckboxes = Array.from(listEl.querySelectorAll('.subtask-checkbox'));
+      allCheckboxes.forEach(c => {
+        const parsedPts = Number(c.dataset.points);
+        const pts = Number.isFinite(parsedPts) ? parsedPts : 0;
+        totalAllPoints += pts;
+        if (c.checked) {
+          earnedAllPoints += pts;
+        }
+      });
+
+      const overallPct = totalAllPoints > 0 ? Math.round((earnedAllPoints / totalAllPoints) * 100) : 0;
+      const renderedCards = Array.from(listEl.querySelectorAll('.assignment-card'));
+      const completedAssignmentsCount = renderedCards.filter(cardEl => {
+        const cbs = Array.from(cardEl.querySelectorAll('.subtask-checkbox'));
+        return cbs.length > 0 && cbs.every(cb => cb.checked);
+      }).length;
+
+      this.updateHeroProgress({
+        mode: (overallPct > 0 || completedAssignmentsCount > 0) ? 'started' : 'ready',
+        completedCount: completedAssignmentsCount,
+        totalCount: renderedCards.length,
+        percentage: overallPct
+      });
+
+      return checkedCardCheckboxes.map(c => c.dataset.subId);
+    };
+
+    // Attach checkbox event listeners with INSTANT OPTIMISTIC IN-PLACE UI UPDATES & CONFIRMED FIRESTORE PERSISTENCE
     listEl.querySelectorAll('.subtask-checkbox').forEach(chk => {
       chk.addEventListener('change', async () => {
         const asgId = chk.dataset.asgId;
@@ -2205,6 +2364,10 @@ export const StudentView = {
 
         const allCardCheckboxes = Array.from(card.querySelectorAll('.subtask-checkbox'));
         const currentIndex = allCardCheckboxes.indexOf(chk);
+
+        // Snapshot previous confirmed checked IDs before applying optimistic change (used if server rejects write)
+        const storedBefore = (Storage.getProgress() || {})[effectiveUid]?.[asgId];
+        const prevCheckedIds = Array.isArray(storedBefore) ? [...storedBefore] : [];
 
         // Sequential Step Completion & Required Image Validation:
         if (isChecked) {
@@ -2255,115 +2418,33 @@ export const StudentView = {
           }
         }
 
-        // 1. Instant in-place Visual Update for all rows in this card (0ms)
-        // Moves the active blue highlight immediately to the next step, keeps number in circle!
-        updateCardStepsVisualState(card);
+        // 1-3. Instant in-place Visual, Card & Hero Progress Update (0ms)
+        const currentlyCheckedIds = syncCardAndHeroFromCheckboxes(card, { allowCelebration: true });
 
-        // 2. Instant in-place Card Progress Calculation (0ms)
-        const checkedCardCheckboxes = Array.from(card.querySelectorAll('.subtask-checkbox:checked'));
-        const totalSub = allCardCheckboxes.length;
-        const doneSub = checkedCardCheckboxes.length;
-        const percentage = totalSub > 0 ? Math.round((doneSub / totalSub) * 100) : 0;
-        const isAllDone = totalSub > 0 && doneSub === totalSub;
-
-        const previousDoneState = card.dataset.isDone === '1';
-        card.dataset.isDone = isAllDone ? '1' : '0';
-
-        if (isAllDone) {
-          card.className = 'assignment-card card rounded-2xl border transition-all duration-300 overflow-hidden border-emerald-200/80 bg-stone-50/50 shadow-2xs';
-        } else {
-          card.className = 'assignment-card card rounded-2xl border transition-all duration-300 overflow-hidden border-stone-200/90 bg-white shadow-xs hover:border-blue-300 hover:shadow-md';
-        }
-
-        const counterText = card.querySelector('.card-step-counter');
-        if (counterText) {
-          counterText.textContent = `${doneSub} من ${totalSub} خطوات`;
-          counterText.className = `card-step-counter ${isAllDone ? 'text-emerald-700' : 'text-blue-900'} font-extrabold`;
-        }
-
-        const tipCounter = card.querySelector('.tip-step-counter');
-        if (tipCounter) tipCounter.textContent = `${doneSub} / ${totalSub}`;
-
-        const bar = card.querySelector('.card-progress-bar');
-        if (bar) {
-          bar.style.width = `${percentage}%`;
-          bar.className = `card-progress-bar h-full rounded-full transition-all duration-500 ease-out ${isAllDone ? 'bg-emerald-600' : 'bg-blue-700'}`;
-        }
-
-        const badgeWrapper = card.querySelector('.card-status-badge');
-        if (badgeWrapper) {
-          badgeWrapper.innerHTML = isAllDone
-            ? `<span class="w-2 h-2 rounded-full bg-emerald-600 inline-block"></span><span>مكتمل</span>`
-            : `<span class="w-2 h-2 rounded-full bg-amber-500 inline-block animate-pulse"></span><span>قيد الإنجاز</span>`;
-          badgeWrapper.className = `card-status-badge inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1 rounded-full border shadow-2xs shrink-0 ${isAllDone ? 'text-emerald-800 bg-emerald-50 border-emerald-200' : 'text-amber-800 bg-amber-50 border-amber-200/90'}`;
-        }
-
-        const cardTitle = card.querySelector('.card-asg-title');
-        if (cardTitle) {
-          if (isAllDone) {
-            cardTitle.classList.add('line-through', 'decoration-emerald-500/50');
-          } else {
-            cardTitle.classList.remove('line-through', 'decoration-emerald-500/50');
+        // 4. Confirmed Firestore Persistence with Automatic Self-Heal & Error Rollback
+        try {
+          const saveRes = await ProgressService.saveAssignmentSubtasks(effectiveUid, asgId, currentlyCheckedIds, { student });
+          if (saveRes && saveRes.pending && !saveRes.synced) {
+            const nowTs = Date.now();
+            if (nowTs - lastDeferredSyncToastAt > 4000) {
+              lastDeferredSyncToastAt = nowTs;
+              Utils.showToast('تم حفظ الإنجاز محلياً وسيتم مزامنته مع الخادم فور تحسّن الاتصال.', 'warning', 4000);
+            }
           }
+        } catch (err) {
+          console.error('Progress save rejected by server:', err);
+          // Revert UI checkboxes back to previous confirmed state so student is never misled
+          const prevSet = new Set(prevCheckedIds);
+          allCardCheckboxes.forEach(c => {
+            c.checked = prevSet.has(c.dataset.subId);
+          });
+          syncCardAndHeroFromCheckboxes(card, { allowCelebration: false });
+          Utils.showToast(
+            err?.message || 'تعذّر حفظ الإنجاز في الخادم، يرجى التحقق من الاتصال والمحاولة مرة أخرى.',
+            'error',
+            5500
+          );
         }
-
-        const celebCard = card.querySelector('.card-celebration');
-        if (celebCard && !isAllDone) {
-          celebCard.classList.add('hidden');
-          celebCard.style.opacity = '';
-          celebCard.style.maxHeight = '';
-          if (card._celebTimer) {
-            clearTimeout(card._celebTimer);
-            card._celebTimer = null;
-          }
-        }
-
-        // Trigger celebratory fireworks and show congratulatory phrase once then disappear
-        if (isAllDone && !previousDoneState) {
-          StudentView.triggerCompletionFireworks();
-          StudentView.showCompletionCelebrationMessage(card);
-        }
-
-        // Live Reordering: Incomplete assignments stay at the top, completed assignments drop to the bottom in order
-        if (previousDoneState !== isAllDone) {
-          if (this._reorderTimeout) clearTimeout(this._reorderTimeout);
-          this._reorderTimeout = setTimeout(() => {
-            updateListOrder();
-          }, isAllDone ? 600 : 250);
-        }
-
-        // 3. Accurate in-place Overall Hero Progress Bar & Passed Count Update (0ms)
-        let totalAllPoints = 0;
-        let earnedAllPoints = 0;
-        const allCheckboxes = Array.from(listEl.querySelectorAll('.subtask-checkbox'));
-        allCheckboxes.forEach(c => {
-          const parsedPts = Number(c.dataset.points);
-          const pts = Number.isFinite(parsedPts) ? parsedPts : 0;
-          totalAllPoints += pts;
-          if (c.checked) {
-            earnedAllPoints += pts;
-          }
-        });
-
-        const overallPct = totalAllPoints > 0 ? Math.round((earnedAllPoints / totalAllPoints) * 100) : 0;
-        const renderedCards = Array.from(listEl.querySelectorAll('.assignment-card'));
-        const completedAssignmentsCount = renderedCards.filter(cardEl => {
-          const cbs = Array.from(cardEl.querySelectorAll('.subtask-checkbox'));
-          return cbs.length > 0 && cbs.every(cb => cb.checked);
-        }).length;
-
-        this.updateHeroProgress({
-          mode: (overallPct > 0 || completedAssignmentsCount > 0) ? 'started' : 'ready',
-          completedCount: completedAssignmentsCount,
-          totalCount: renderedCards.length,
-          percentage: overallPct
-        });
-
-        // 4. Background Persistence with Direct Exact Subtask List (Non-blocking async)
-        const currentlyCheckedIds = checkedCardCheckboxes.map(c => c.dataset.subId);
-        ProgressService.saveAssignmentSubtasks(student.id, asgId, currentlyCheckedIds).catch(err => {
-          console.warn('Progress save notice:', err);
-        });
       });
     });
 
@@ -2420,7 +2501,7 @@ export const StudentView = {
           btn.disabled = true;
           btn.textContent = 'جارٍ تحميل الصورة...';
           try {
-            const currentAtt = await ProgressService.getSubtaskAttachment(student.id, asgId, subId);
+            const currentAtt = await ProgressService.getSubtaskAttachment(effectiveUid, asgId, subId);
             if (!currentAtt?.imageData) {
               if (attachedIdsByAsg[asgId]) attachedIdsByAsg[asgId].delete(subId);
               Utils.showToast('لم يتم العثور على الصورة المرفقة.', 'warning');
@@ -2462,7 +2543,7 @@ export const StudentView = {
         }
         try {
           await ProgressService.deleteSubtaskAttachment({
-            studentId: student.id,
+            studentId: effectiveUid,
             assignmentId: asgId,
             subtaskId: subId
           });
@@ -2495,7 +2576,7 @@ export const StudentView = {
 
         try {
           await ProgressService.saveSubtaskAttachment({
-            studentId: student.id,
+            studentId: effectiveUid,
             assignmentId: asgId,
             subtaskId: subId,
             file,
